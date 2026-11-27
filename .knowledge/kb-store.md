@@ -1,6 +1,6 @@
 # 存储
 
-`updated: 2026-11-20`
+`updated: 2026-11-28`
 
 ## 这个模块是干什么的
 
@@ -144,9 +144,9 @@ CREATE TABLE blobs (
 | `sweepBlobs(db)` | 删没人引用的 `blobs` 行，返回删掉的行数 | 抛出时整个事务回滚 |
 | `writeMemory(db, memory, ops, now)` | 按顺序执行一批记忆写入（`MemoryOp`：`set` 带 `value`、可选的 `brief`（缺省 `briefOf(value)`）和 `expected`（`null` 或版本号），`delete` 带版本号），整批一个事务，更新时间都是 `now`。成功返回每一项的版本，`delete` 是 `null`。不写进程记录、段、信箱、`effects`，不看预设存不存在、有没有 `memory` | 第一个失败（版本冲突或超出上限）：整批回滚，包括前面已成功的，`AUTOINCREMENT` 的版本号序列也不前进。事务内抛一个私有错误触发回滚，在 `tx` 之外捕获，返回 `{ ok: false, index, result }`，`result` 是 `Memory` 的失败形状。失败是返回值，不抛。其它异常照常抛出 |
 
-`Env` 怎样算：`now` 由调用方传入；预设 `tools` 含 `memory` 时，`memoryView` 是 `memory.view(preset.id)`，否则是空串，不碰记忆。
+`Env` 怎样算：`now` 由调用方传入；`ns = memoryNs(preset)` 有值时，`memoryView` 是 `memory.view(ns)`，否则是空串，不碰记忆（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 
-`Env.fresh`（`instore.ts` 的 `freshFor(memory, old, input, now)`，`old` 是处理前的进程记录）是可能被采用的那份快照的开段视图：记忆视图（算法同上，按那份快照的 `tools` 判断有没有记忆）和上下文视图（读文件，见[上下文文件视图](#上下文文件视图)）。只在两种输入上算，别的输入不算，`env.fresh` 缺省：
+`Env.fresh`（`instore.ts` 的 `freshFor(memory, old, input, now)`，`old` 是处理前的进程记录）是可能被采用的那份快照的开段视图：记忆视图（算法同上，按那份快照的 `memoryNs` 判断有没有记忆）和上下文视图（读文件，见[上下文文件视图](#上下文文件视图)）。只在两种输入上算，别的输入不算，`env.fresh` 缺省：
 
 | 输入 | 给哪份快照算 |
 |---|---|
@@ -230,7 +230,7 @@ CREATE TABLE blobs (
 | 信箱最早的一行 | 每次 |
 | 这个进程的进程记录 | 每次 |
 | 这个进程当前段的全部消息 | 每次 |
-| 记忆视图 `memory.view(preset.id)` | 预设含 `memory` 时，每次；要算 `fresh` 时，按那份快照再读一次 |
+| 记忆视图 `memory.view(ns)` | `ns = memoryNs(preset)` 有值时，每次；要算 `fresh` 时，按那份快照再读一次 |
 | 上下文文件：快照 `context` 声明的每个文件，每个只读“这一段还能放的字节 + 1”，读取量以 `CONTEXT_VIEW_MAX_BYTES` 为界 | 只在要算 `fresh` 时：输入是 `reconfigure`，或是编号对得上、`ok` 的模型结果且旧记录在等交接（`purpose` 是 `handoff`）。别的输入不读 |
 | 被删掉的 `effects` 行 | 在等的编号变了，并且 `before` 存在 |
 | 一个记忆键 | 库内工具是 `memory_*` 时（包括声明的） |
@@ -367,7 +367,7 @@ CREATE TABLE blobs (
 |---|---|
 | `self` | 总有 |
 | `handoff` | 总有 |
-| `memory_get`、`memory_set`、`memory_edit`、`memory_delete` | 预设 `tools` 含 `memory` 时 |
+| `memory_get`、`memory_set`、`memory_edit`、`memory_delete` | `memoryNs(preset)` 有值时（挂了 `memory` 或旧快照 `tools` 含 `memory`） |
 | `post`、`spawn`、`stop_process` | 预设 `tools` 含 `agents` 时 |
 
 共同规则（`src/store/instore.ts` 的 `runInStore`）：
@@ -376,7 +376,7 @@ CREATE TABLE blobs (
 - 兜底照做时，结果末尾另起一行写 `注：…。`，几处用 `；` 合成一行，`isError` 跟着真实结果走（`noted`）。工具名的说明在前，参数整理的说明在中间，记忆分支的说明在最后；记忆分支的注只在写成功时有。声明的动作也这样，注跟在 `[name] …` 那一段里。
 - 参数不是对象时（包括 `null`），当作空对象。`self`、`handoff` 没有参数：多余的参数丢掉，参数的 JSON 坏了也照常执行，各注一句。别的工具的 `argumentsError` 是固定的一句，说清楚怎样写对。
 - 结果和其它工具结果一样，在 `decide` 里按字节上限裁剪（[kb-kernel.md](kb-kernel.md)）。
-- 记忆的 `ns` 是进程快照里的预设 ID。
+- 记忆的 `ns` 是 `memoryNs(p.preset)`；工具定义声明的库内动作在未挂记忆时退回 `p.preset.id`（[D64](kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)、[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 
 ### 记忆工具
 
@@ -421,7 +421,7 @@ CREATE TABLE blobs (
 
 ```text
 现在：<本地时间>（<IANA 时区>）
-进程：<id>，预设 <预设 ID>，模型 <模型>，已运行 <时长>
+进程：<id>，预设 <预设 ID>[，记忆 <ns>]，模型 <模型>，已运行 <时长>
 父进程：<id>
 阶段：<阶段>
 工作段：第 <n> 段，开始于 <时长>前，共 <m> 条消息
@@ -431,8 +431,8 @@ CREATE TABLE blobs (
 当前段仍在运行的后台命令：
 - <任务号>（已转后台 <时长>）
 累计用量：输入 <a>，输出 <b>，缓存读 <c>，缓存写 <d>（token）
-同一个预设下运行中的其他进程：
-- <id>：<阶段>，已运行 <时长>
+同一个记忆库（<ns>）下运行中的其他进程：  （无记忆时为：同一个预设（无记忆）下运行中的其他进程：）
+- <id>：[预设 <预设 ID>，]<阶段>，已运行 <时长>
 同一个工作目录下运行中的其他进程：
 - <id>：预设 <预设 ID>，<阶段>，已运行 <时长>
 运行中的子进程：
@@ -441,16 +441,16 @@ CREATE TABLE blobs (
 全部运行中的进程：<n> 个（含自己）
 ```
 
-- `父进程` 一行只在有父进程时出现。`运行中的子进程` 和它的各行只在有运行中的子进程时出现；`空闲的子进程` 一行只在个数大于 0 时出现。
-- `同一个工作目录下运行中的其他进程` 一段只在有这样的进程时出现：同工作目录、运行中，不是同预设的（已在兄弟段），也不是自己的子进程（已在子进程段），所以不重复列。工作目录不分大小写比较。`全部运行中的进程` 一行只在个数大于 1 时出现，含自己，不分预设和目录（[D78](kb-decisions.md#d78-self-多看同目录和全局的进程)）。
+- `父进程` 一行只在有父进程时出现。`运行中的子进程` 和它的各行只在有运行中的子进程时出现；`空闲的子进程` 一行只在个数大于 0 时出现。进程行里的 `，记忆 <ns>` 只在挂了记忆库时出现；兄弟行里的 `预设 <预设 ID>，` 只在跨预设同记忆库时出现（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
+- `同一个工作目录下运行中的其他进程` 一段只在有这样的进程时出现：同工作目录、运行中，不在兄弟段（同记忆库，或同预设无记忆），也不是自己的子进程（已在子进程段），所以不重复列。工作目录不分大小写比较。`全部运行中的进程` 一行只在个数大于 1 时出现，含自己，不分预设和目录（[D78](kb-decisions.md#d78-self-多看同目录和全局的进程)）。
 - 换段阈值一行是 `context.threshold`：`handoffThreshold`，含预设的 `handoff`。
-- `待换配置` 一行只在有待换配置时出现：`pending.fields` 的键名用顿号连接。进程自己由此知道，模型、提示词、工具这些要等下一次换段才换（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。
+- `待换配置` 一行只在有待换配置时出现：`pending.fields` 的键名用顿号连接。进程自己由此知道，模型、提示词、工具、工作目录、上下文文件、记忆库这些要等下一次换段才换（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)、[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 - `当前段仍在运行的后台命令` 一段只在 `self.bgJobs` 非空时出现（[D90](kb-decisions.md#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信)第 2 阶段）。
 - 工作段一行：段里还没有消息时没有“开始于”。消息条数是当前段的。累计用量跨段。
 - 空闲子进程的 ID 不在文字里，要找就用协议 `ps` 的投影按 `parent` 挑。
 
 - 本地时间用 `toLocaleString("zh-CN", { hour12: false })`，时区用 `Intl.DateTimeFormat().resolvedOptions().timeZone`。两者都取服务所在机器的设置，在纯函数层外格式化。
-- 没有兄弟进程时，`同一个预设下运行中的其他进程：` 和它下面的各行，换成一行 `同一个预设下没有其他运行中的进程。`。兄弟按进程 ID 排序。
+- 没有兄弟进程时，兄弟段换成一行 `同一个记忆库（<ns>）下没有其他运行中的进程。`（无记忆时是 `同一个预设（无记忆）下没有其他运行中的进程。`）。兄弟按进程 ID 排序。
 - 时长取最大的两个非零单位（天、小时、分、秒）。全为零时是 `0 秒`。
 - 阶段的写法：
 
@@ -473,7 +473,7 @@ CREATE TABLE blobs (
 | 工具 | 参数 | 做什么 |
 |---|---|---|
 | `post` | `to`、`text`、`reply?` | 往 `to` 的信箱放一封信。`reply` 为真时，信带 `replyTo` = 自己 |
-| `spawn` | `preset`、`text`、`workdir?`（字符串、`null` 或省略） | 读预设，建新进程（`parent` = 自己），第一封信带 `replyTo` = 自己。带 `workdir` 就替换预设里的工作目录，检查和预设里的一样（[D77](kb-decisions.md#d77-spawnstartcheck-带-workdir)）。`workdir` 先只换写法（`~`、`/c/x`、被 JSON 吃掉的反斜杠、引号等，[kb-tools 的路径](kb-tools.md#路径)的 `rewrite`），不按工作目录解析、不换 `/tmp`；换过就在结果后注一句 `参数 workdir <原文的 JSON 写法> 当作 <结果>`。空串当没写。相对路径、`/tmp`、`/` 这类仍交给读预设拒绝，文字给盘符写法和 `cygpath -m` |
+| `spawn` | `preset`、`text`、`workdir?`、`memory?`（字符串、`null` 或省略） | 读预设，建新进程（`parent` = 自己），第一封信带 `replyTo` = 自己。带 `workdir` 就替换预设里的工作目录；预设本身省略 `workdir` 且这里没传时，默认继承父进程的 `workdir`（[D77](kb-decisions.md#d77-spawnstartcheck-带-workdir)、[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。`workdir` 先只换写法（`~`、`/c/x`、被 JSON 吃掉的反斜杠、引号等，[kb-tools 的路径](kb-tools.md#路径)的 `rewrite`），不按工作目录解析、不换 `/tmp`；换过就在结果后注一句 `参数 workdir <原文的 JSON 写法> 当作 <结果>`。空串当没写。相对路径、`/tmp`、`/` 这类仍交给读预设拒绝，文字给盘符写法和 `cygpath -m`。`memory` 省略时不改预设默认；传空串 `""` 卸下记忆（`args.ts` 会丢弃可选的 `null`，所以用空串显式表达无记忆）；非空字符串按 `checkPresetId` 校验并挂载那个记忆库，首尾有空白时去掉并在结果末尾注一句（D109） |
 | `stop_process` | `process` | 往目标的信箱放一个 `stop` |
 
 信的 `from` 是 `{ kind: "process", id: 自己, preset: 自己的预设 ID }`，内容是一个文本块，`hops` = `turn.hops + 1`。
@@ -567,6 +567,7 @@ CREATE TABLE blobs (
 | `test/store/longrun.test.ts` | 多次换段后，处理一条输入读取的行数不增长 |
 | `test/store/replies.test.ts` | 回信在处理那条输入的事务里投递（回滚时一起撤销）；同一轮合并的几封信只回一封 |
 | `test/store/agents.test.ts` | `post`、`spawn`、`stop_process` 的结果和失败；A 问 B、B 被停止；互相寄信停在 `HOPS_MAX`；顺序委派 512 次；`spawn` 的 ID 和记忆视图；回滚；在每一步之后崩溃，结果和不崩溃时一样 |
+| `test/store/memory-ns.test.ts` | D112：按 `memoryNs` 隔离与跨预设共享记忆库、`spawn` 继承父 `workdir` 与指定/卸下 `memory`、`self` 兄弟分组和文字 |
 | `test/store/executor.test.ts` | 执行器和竞态（见 [kb-executor.md](kb-executor.md)） |
 | `test/store/fixtures.ts` | 临时库、假记忆库、`countReads`、带种子的随机数 |
 

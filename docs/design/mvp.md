@@ -1,6 +1,6 @@
 # tau MVP 设计稿
 
-`status: 草稿` · `updated: 2026-11-18`
+`status: 草稿` · `updated: 2026-11-28`
 
 本稿负责还没有模块页的模块细节：目标、预设、总体结构、自省，以及“MVP 不做”清单和风险。第 4 到 8 节、第 10 节和第 11 节的细节已经交给 [kb-kernel](../../.knowledge/kb-kernel.md)、[kb-store](../../.knowledge/kb-store.md)、[kb-executor](../../.knowledge/kb-executor.md)、[kb-memory](../../.knowledge/kb-memory.md)、[kb-tools](../../.knowledge/kb-tools.md) 和 [kb-service](../../.knowledge/kb-service.md)，这里只留链接。规则的摘要在 [AGENTS.md](../../AGENTS.md)，理由和核实证据在[决策记录](../../.knowledge/kb-decisions.md)，构建顺序在[执行清单](../plan/mvp-checklist.md)。
 
@@ -21,52 +21,55 @@ MVP 只支持 Windows。结束时，这些事要能做到：
 
 ## 2. 预设
 
-预设是 `~/.tau/presets/<id>.md`。文件名（不含扩展名）就是预设 ID，也就是 Agent 的身份。
+预设是 `~/.tau/presets/<id>.md`。文件名（不含扩展名）就是预设 ID，是可复用的角色模板；预设和工作目录、记忆库自由组合，就是一个具体的 Agent（[D112](../../.knowledge/kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 
 ```markdown
 ---
 workdir: E:/piweb
+memory: piweb-dev
 model: <provider>/<model-id>
 tools: read, write, edit, bash, memory
 ---
 你是……（角色提示词）
 ```
 
-- 前置信息有 `workdir`、`model`、`tools` 和可选的 `thinking`、`handoff`，每行一个 `key: value`。`thinking` 只收 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`（pi-ai 的思考级别）；不写就不传给模型，值不对就报错。怎么用见 [kb-executor](../../.knowledge/kb-executor.md#调用模型actionsts)。
+- 前置信息必填 `model`、`tools`，可选 `workdir`、`memory`、`thinking`、`handoff`、`options`、`context`，每行一个 `key: value`。`thinking` 只收 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`（pi-ai 的思考级别）；不写就不传给模型，值不对就报错。怎么用见 [kb-executor](../../.knowledge/kb-executor.md#调用模型actionsts)。
+- `workdir` 是可选的默认工作目录。省略这一行就是通用预设，不绑定任何项目，启动时由调用方传 `workdir`（`spawn` 缺省继承父进程的 `workdir`）。
+- `memory` 是可选的默认记忆库命名空间。写了 `memory: <ns>` 就挂那个记忆库，并自动拥有四个 `memory_*` 工具；不写这一行而 `tools` 含 `memory` 时，默认 `ns` 等于预设 ID（兼容老预设）。启动、`fork`、`spawn`、`reconfigure` 可以覆盖或卸下记忆库（[D112](../../.knowledge/kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 - `handoff` 是正整数，单位 token：把换段阈值调低到它。写得比算出的阈值大就等于没写；不写就用算出的阈值；不是正整数就报错。怎么用见 [kb-kernel 的换段阈值](../../.knowledge/kb-kernel.md#换段阈值)。
 - `options` 是可选的一行 JSON 对象：调用模型的其它参数，原样交给 pi-ai。只收白名单里的键，键的类型不对、白名单外的键、超过 4096 字节都报错；`{}` 等于不写。白名单和理由见 [D64](../../.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作) 的第 11 组。
 - `context` 是可选的一行文件列表：每次开段（建进程和每次换段被接受）重读这些文件，拼进系统提示词的上下文一节，例如项目的 `AGENTS.md`。怎么读、怎么拼见 [kb-store 的上下文文件视图](../../.knowledge/kb-store.md#上下文文件视图)和 [kb-kernel 的上下文文件](../../.knowledge/kb-kernel.md#上下文文件开段重读)，理由见 [D72](../../.knowledge/kb-decisions.md#d72-上下文文件开段重读)。
 - `tools` 里除了内置工具和工具组，还能写工具定义的名字（`~/.tau/tools/<name>.json`，格式见 [kb-tools](../../.knowledge/kb-tools.md#工具定义)）。
-- `tools` 里的 `memory` 表示进程有记忆库。`agents` 表示模型能调用 `post`、`spawn`、`stop_process` 给别的进程寄信、建进程、停进程（[kb-store](../../.knowledge/kb-store.md#进程之间的工具)）。工具定义在结果里声明这些动作，不看 `agents`（[D64](../../.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
+- `tools` 里的 `memory` 或头部的 `memory:` 表示进程有记忆库。`agents` 表示模型能调用 `post`、`spawn`、`stop_process` 给别的进程寄信、建进程、停进程（[kb-store](../../.knowledge/kb-store.md#进程之间的工具)）。工具定义在结果里声明这些动作，不看 `agents`（[D64](../../.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
 - 进程出生时，预设被读成会话快照，存进进程记录，用到的工具定义也一起读进去（快照的 `toolDefs`）。之后修改预设文件或工具定义文件，只影响新出生的会话。会话自己的快照只经 `reconfigure` 改，规则见 [kb-kernel 的流程：会话配置](../../.knowledge/kb-kernel.md#流程会话配置reconfigure)和 [D71](../../.knowledge/kb-decisions.md#d71-会话配置reconfigure会话快照可改)。
-- 快照里还有两项：从模型目录查到的这个模型的 `contextWindow` 和 `input`（模型能收的输入）。模型目录是 pi-ai 的目录叠上模型补充文件（[kb-service 的模型补充文件](../../.knowledge/kb-service.md#模型补充文件d105)）。查不到就启动失败。存进快照，是为了让 `decide` 不做 I/O。预设写了的 `thinking`、`handoff`、`options`、`context` 也进快照。调用模型时，执行器仍从模型目录取模型（第 6 节）。
+- 快照里还有两项：从模型目录查到的这个模型的 `contextWindow` 和 `input`（模型能收的输入）。模型目录是 pi-ai 的目录叠上模型补充文件（[kb-service 的模型补充文件](../../.knowledge/kb-service.md#模型补充文件d105)）。查不到就启动失败。存进快照，是为了让 `decide` 不做 I/O。预设写了的 `memory`、`thinking`、`handoff`、`options`、`context` 也进快照。调用模型时，执行器仍从模型目录取模型（第 6 节）。
 
 读取预设（`src/presets/load.ts`）的规则：
 
 - 预设 ID 必须和 `presets/` 里的一个文件名（去掉 `.md`）完全相同，大小写也要相同，8.3 短名也不行。理由见 [D20](../../.knowledge/kb-decisions.md#d20-实现第-0-到-2-步时定下的事)。
-- 预设 ID 为空，或者含 `/`、`\`、`:`、`..` 时，拒绝。
+- 预设 ID 和记忆库名为空，或者含 `/`、`\`、`:`、`..`、空白或 ASCII 控制字符时，拒绝（`checkPresetId`，[D112](../../.knowledge/kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 - 文件开头的 UTF-8 BOM 被忽略。行尾可以是 LF，也可以是 CRLF。
 - 第一行必须是 `---`。前置信息到下一行 `---` 为止。
 - 每行在第一个 `:` 处拆成键和值，两边去掉空白。空行跳过。
-- 没有 `:` 的行、未知字段、重复字段、缺少的字段，都报错。`thinking`、`handoff`、`options`、`context` 可以不写，其余字段缺了报错。
-- 读预设时的一切拒绝，只在 `loadPreset`、`loadToolDefs` 和启动检查里做。协议的 `check` 走同一条路径，所以它和 `start` 的结论永远一致（D64）。
+- 没有 `:` 的行、未知字段、重复字段、缺少的字段，都报错。`workdir`、`memory`、`thinking`、`handoff`、`options`、`context` 可以不写，其余字段（`model`、`tools`）缺了报错。
+- 读预设时的一切拒绝，只在 `loadPreset`、`loadToolDefs` 和启动检查里做。协议的 `check` 走同一条路径，所以它和 `start` 的结论永远一致（D64）；例外是省略 `workdir` 的通用预设做 `check` 时允许不带 `workdir`（返回 `snapshot.workdir === ""`，D112）。
 - `workdir` 必须是绝对路径，而且是一个存在的目录。绝对路径只认两种：盘符开头（`E:/x`、`E:\x`）和 UNC（`\\server\share`）。不带盘符的 `/foo` 会落在服务当前目录所在的盘上，所以拒绝。拒绝的文字给出盘符写法，并提示 bash 里的 `/tmp` 这类路径先用 `cygpath -m` 换算。`spawn` 的 `workdir` 先换 `~`、`/c/x` 这两种 bash 写法再做同样的检查。
-  - 预设里的 `workdir` 是默认值。`spawn`、协议的 `start` 和 `check` 可以带一个 `workdir` 替换它，检查一样，预设里写的那个这时不再检查：角色和项目是两件事，一个角色用在多个项目，不必每个项目一个预设（[D77](../../.knowledge/kb-decisions.md#d77-spawnstartcheck-带-workdir)）。`fork` 和 CLI 不带。
+  - 预设里的 `workdir` 是默认值，可以省略。`spawn`、协议的 `start`、`fork` 和 `check` 可以带一个 `workdir` 替换它，检查一样，预设里写的那个这时不再检查：角色和项目是两件事，一个角色用在多个项目，不必每个项目一个预设（[D77](../../.knowledge/kb-decisions.md#d77-spawnstartcheck-带-workdir)、[D112](../../.knowledge/kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。CLI 不带。
 - `model` 在第一个 `/` 处拆成 provider 和模型 ID，两边都不能为空。模型 ID 里可以再有 `/`。
 - `tools` 按逗号拆开，去掉空白，跳过空项。不是内置工具和工具组的名字，都按工具定义读，读不出就报错（找不到、格式不对、重名、超过大小上限）。重复的去掉，保留第一次出现的顺序。
-- `tools` 可以为空。这时进程只有 `self` 和 `handoff`。
+- `tools` 可以为空。这时进程只有 `self` 和 `handoff`（挂了 `memory` 时再加四个记忆工具）。
 - `context` 的写法和 `tools` 一样：按逗号拆开，去掉空白，跳过空项，重复的去掉，保留第一次出现的顺序。最多 8 项，每项 1 到 260 个字符，不含控制字符。相对路径按 `workdir` 解析。绝对路径只认两种，和 `workdir` 一样：盘符开头和 UNC，`/e/x` 不认；`C:x`（只有盘符没有斜杠）也不认。读预设时只查写法，不查文件在不在：文件可以晚点才有。不写就没有这个键。
   - 还有两条拒绝：一项里不能含逗号，首尾不能有空白。预设文件里一行用逗号分隔，空白会被去掉，所以带逗号或首尾有空白的路径写不进去；`reconfigure` 给的是数组，用同一个函数检查，拒绝同样的写法，这样数组形式的会话快照写回预设文件时能原样读回。数组里的空串报“每项 1 到 260 个字符”（预设文件里的空项直接跳过，不会出现这条）。整个上下文视图的大小上限见 [kb-kernel 的常量](../../.knowledge/kb-kernel.md#常量)。
 - 第二个 `---` 之后的正文去掉首尾空白，就是角色提示词。它可以为空。
 - 任何一条不满足，启动就失败，库里什么都不写。工具定义读不出和启动检查（[kb-kernel](../../.knowledge/kb-kernel.md#启动检查和交接以后的检查)）不通过也一样（[kb-service](../../.knowledge/kb-service.md#请求的校验parserequest)）。
 
-用户要的三种 Agent 是写预设的三种方式，代码里没有这些类型：
+用户要的三种 Agent 是预设、工作目录和记忆库的不同组合，代码里没有这些类型：
 
-| 用法 | 预设怎么写 |
+| 用法 | 怎么组合 |
 |---|---|
-| 全局助手 | `tools` 含 `memory`，`workdir` 不是某个项目 |
-| 项目 Agent | `tools` 含 `memory`，`workdir` 是项目目录；一个项目可以写多个 |
-| 临时 Agent | `tools` 不含 `memory` |
+| 全局助手 | 挂独立记忆库，`workdir` 不是某个项目（可在预设里写默认值） |
+| 长期项目 Agent | 通用或项目预设 + 项目 `workdir` + 该 Agent 自己的记忆库名 `ns` |
+| 临时 Agent | 任意预设 + 项目 `workdir` + 不挂记忆库（`memory: null` 或未开记忆） |
 
 ## 3. 总体结构
 
@@ -161,9 +164,9 @@ src/
 
 | 范围 | 内容 |
 |---|---|
-| 自己 | 进程 ID、预设 ID、模型、父进程、阶段（运行中含本轮步数和排队消息数；`idle` 含上一轮的结束原因，出错的原因截短）、第几段、本段开始多久、当前段的消息条数、上下文已用和窗口、累计用量 |
+| 自己 | 进程 ID、预设 ID、记忆库（挂了记忆时，D112）、模型、父进程、阶段（运行中含本轮步数和排队消息数；`idle` 含上一轮的结束原因，出错的原因截短）、第几段、本段开始多久、当前段的消息条数、上下文已用和窗口、累计用量 |
 | 时间 | 现在的时间和时区、进程运行多久 |
-| 兄弟 | 同一个预设下不处于 `idle` 的其他进程：ID、阶段、运行多久 |
+| 兄弟 | 挂记忆时同一个记忆库下（可跨预设）、无记忆时同一个预设且无记忆的不处于 `idle` 的其他进程：ID、预设（跨预设时）、阶段、运行多久（D112） |
 | 同目录 | 同一个工作目录下不处于 `idle` 的别的预设的进程：ID、预设、阶段、运行多久。兄弟和子进程不重复列（[D78](../../.knowledge/kb-decisions.md#d78-self-多看同目录和全局的进程)） |
 | 全局 | 全部进程里不处于 `idle` 的个数，含自己（D78） |
 | 子进程 | 运行中的各一份，同兄弟；空闲的只给个数 |

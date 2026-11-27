@@ -1,6 +1,6 @@
 # 记忆
 
-`updated: 2026-11-22`
+`updated: 2026-11-28`
 
 ## 这个模块是干什么的
 
@@ -70,13 +70,14 @@ interface Memory {
 
 ### 谁有记忆库
 
-- 预设 `tools` 含 `memory` 的进程有记忆库，`ns` 等于预设 ID。它有四个记忆工具：读、整条写、换一段（`memory_edit`，[D89](kb-decisions.md#d89-memory_edit记忆工具的另一半只换一段不重发整个值)）、删。
-- 不含 `memory` 时，模型没有记忆工具，`Env.memoryView` 为空，提示词里不挂记忆。但工具定义仍能在结果里声明 `memory_get`、`memory_set`、`memory_edit`、`memory_delete`，在处理这条结果的事务里读写 `ns` 等于预设 ID 的库，不看预设有没有 `memory`（[kb-store](kb-store.md#声明的库内动作)，[D64](kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
-- 同一个预设的进程共用一个库。并行写同一个键，靠版本号发现冲突。
+- 会话快照挂了记忆库（`memoryNs(preset)` 有值，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）的进程有记忆库，`ns` 就是这个值。它有四个记忆工具：读、整条写、换一段（`memory_edit`，[D89](kb-decisions.md#d89-memory_edit记忆工具的另一半只换一段不重发整个值)）、删。
+- 预设文件写了 `memory: <ns>` 就挂那个库，自动带记忆工具；没写 `memory:` 但 `tools` 含 `memory` 时，默认 `ns` 等于预设 ID（老预设和旧库照常兼容）。启动、`fork`、`spawn`、`reconfigure` 可以覆盖或卸下记忆库。
+- 没挂记忆库时（如传入 `memory: null` 或预设未开记忆），模型没有记忆工具，`Env.memoryView` 为空，提示词里不挂记忆。但工具定义仍能在结果里声明 `memory_get`、`memory_set`、`memory_edit`、`memory_delete`，在处理这条结果的事务里读写 `memoryNs(preset) ?? preset.id` 的库，不看预设有没有 `memory`（[kb-store](kb-store.md#声明的库内动作)，[D64](kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
+- 同一个 `ns` 的进程共用一个库，哪怕用的是不同预设。并行写同一个键，靠版本号发现冲突。
 - 视图是开段时的索引快照。要看一个值，或者拿到现在的版本号，用 `memory_get`。
 - 记忆变化不通知兄弟进程。
-- 协议也能读写任何 `ns` 的记忆（D64 第 6 组），不要求预设存在、也不要求有 `memory`：`memory`、`memory_write`（[kb-service](kb-service.md#读写记忆memorymemory_write)）。`ns` 过预设 ID 的检查（`checkPresetId`，和 `loadPreset` 同一个函数）。管道不认调用方是谁：有 bash 或能连管道的工具定义的进程，都能写任何预设的库。`memory` 给全部值、摘要和更新时间；`memory_write` 的 `set` 的 `brief` 可选，缺省是 `briefOf(value)`（[D81](kb-decisions.md#d81-记忆视图改成索引键更新日期字节数摘要)）。
-- 协议写入和兄弟进程的 `memory_set` 效果一样：改库，不写任何进程记录、段和信箱。已有进程当前段的 `memoryView` 不变；同预设之后开的新段（`start`、换段、`spawn`、带 `preset` 的 `fork`，以及 `reconfigure` 直接采用新快照时，条件见 [kb-kernel](kb-kernel.md#流程会话配置reconfigure)）看得到，前提是快照含 `memory`；不带 `preset` 的 `fork` 复制源进程段里的视图，看不到。记忆不是进程状态，它像 `now` 一样经 `Env` 进 `decide`。
+- 协议也能读写任何 `ns` 的记忆（D64 第 6 组），不要求预设存在、也不要求有 `memory`：`memory`、`memory_write`（[kb-service](kb-service.md#读写记忆memorymemory_write)）。`ns` 过预设 ID 的检查（`checkPresetId`，和 `loadPreset` 同一个函数）。管道不认调用方是谁：有 bash 或能连管道的工具定义的进程，都能写任何库。`memory` 给全部值、摘要和更新时间；`memory_write` 的 `set` 的 `brief` 可选，缺省是 `briefOf(value)`（[D81](kb-decisions.md#d81-记忆视图改成索引键更新日期字节数摘要)）。
+- 协议写入和兄弟进程的 `memory_set` 效果一样：改库，不写任何进程记录、段和信箱。已有进程当前段的 `memoryView` 不变；同记忆库之后开的新段（`start`、换段、`spawn`、带 `preset` 或改了 `memory` 的 `fork`，以及 `reconfigure` 直接采用新快照时，条件见 [kb-kernel](kb-kernel.md#流程会话配置reconfigure)）看得到，前提是快照挂着该库；未改预设和记忆库的 `fork` 复制源进程段里的视图，看不到。记忆不是进程状态，它像 `now` 一样经 `Env` 进 `decide`。
 - 没有不带版本号的强写，没有 `memory_view`（视图是渲染的结论，进程的在 `segment.memoryView`，`inspect` 能给），没有单键的读（`entries` 一次全给，带版本）。
 
 ### 上限
@@ -281,4 +282,4 @@ interface Memory {
 - [kb-store.md](kb-store.md)：`memory` 表；处理输入的事务；记忆工具的参数、结果和文字。
 - [kb-kernel.md](kb-kernel.md)：视图进系统提示词；开段时的快照；换段阈值。
 - [kb-service.md](kb-service.md)：服务启动时建 `sqliteMemory`。
-- [kb-decisions.md](kb-decisions.md)：D6、D18、D19、D22、D80、D81、D82。
+- [kb-decisions.md](kb-decisions.md)：D6、D18、D19、D22、D80、D81、D82、D112。

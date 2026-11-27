@@ -2971,13 +2971,39 @@ fork 原来在这张表里，已进内核，见 [D49](#d49-fork-进内核)。
 - 验证：`test/extras/tx.test.ts`，真的服务、真的 node 子进程、Git Bash 里真跑启动脚本：每个命令的正常路径和退出码、`start` 立即返回、`post` 后紧接着 `wait` 拿到新一轮、`wait` 的全部、任一、超时、`result` 的运行中、正常结束、步数用完、`req` 的普通请求、`error` 回复、`watch` 加 `--timeout`、路径转换、选项写在位置参数后面、标准输入的 `-`。
 - 写在这里的页：[kb-extras](kb-extras.md#上层的命令行-tx)。
 
+### D112 预设、工作目录与记忆库解耦，自由组合长期 Agent
+
+- 状态：已做（2026-11-28），改契约（第十三次）。用户先指出预设与项目、记忆库绑定的差距，并确认全部四个推荐方案（“按推荐”），未做推导测试（先例同 D108–D110；一次性破例，[改契约的程序](kb-contract.md#改契约的程序)不变）。
+- 起因：原先预设文件同时绑死 `workdir` 和记忆库（`ns === preset.id`）。每换一个项目、或在同项目里多开一个角色，都要复制一份预设；改通用角色提示词要同步多份文件；通用预设无法自由挂接不同项目和记忆库。
+- 为什么进内核：记忆库命名空间和工具清单由会话快照决定；`start`、`fork`、`spawn`、`reconfigure` 只能由内核把 `memory` 和 `workdir` 写进快照，并在事务和纯函数层按 `memoryNs` 读视图、做启动检查、分组兄弟和产出投影。上层做不到（[取舍顺序](kb-extending.md#取舍顺序)第 4 条第 3 支）。
+- 四个决定（用户按推荐全部确认）：
+  1. **记忆开关与命名空间合一（方案 A）**：`PresetSnapshot` 加可选键 `memory?: string`；`memoryNs(preset)` 在 `memory` 非空时返回它，否则旧快照 `tools` 含 `"memory"` 时退回 `preset.id`，否则 `undefined`。挂上 `memory: <ns>` 自动拥有 4 个 `memory_*` 工具；不挂或传 `null`（`spawn` 传 `""`）就是临时进程，没有 `memory_*` 工具。旧库 `state_json` 和只写 `tools: memory` 的老预设原样兼容，不改表结构、不用迁移。
+  2. **预设里的 `workdir` 和 `memory` 改为可选默认值**：`workdir` 不再必填，省略就是通用预设（任意项目都能用，`start` 时传 `workdir`，`spawn` 缺省继承父进程的 `workdir`）；`memory` 是可选头字段，不写而 `tools` 含 `memory` 时默认等于预设 ID。固定身份的预设（例如总管）仍可写默认 `workdir` 和 `memory`。`check` 对省略 `workdir` 的通用预设放行，返回 `snapshot.workdir === ""`；有 `workdir` 时仍与 `start` 走同一条检查路径。
+  3. **长期 Agent 组合放在 GUI，不加内核表**：内核不加“项目”或“Agent 槽位”表；GUI 在 `~/.tau/extras/gui/state.json` 里新增 `agents: { workdir, memory, preset, name? }[]` 记录每个项目的长期 Agent 槽位，进程删光后团队行和一键新建入口仍在。
+  4. **GUI 身份键改为记忆库名 `ns`**：GUI 的 `current`、`names`、团队行分组和领地目录 `~/.tau/extras/home/<ns>/` 都按记忆库名 `ns` 记（老预设 `ns === preset.id`，无缝兼容）。
+- 内核与协议改动：
+  - 类型与纯函数：`PresetSnapshot`、`ProcessView` 各加可选 `memory?: string`；`memoryNs(preset)` 统一判定；`pendingFields` 加入 `"memory"` 并按 `memoryNs` 归一比较（旧快照 `reconfigure` 不误报差异）；`observe` 的 `siblings` 挂记忆时按 `memoryNs` 跨预设分组，无记忆时按 `(preset.id, 无记忆)` 分组。
+  - 预设与协议：`start`、`check`、`fork`、`reconfigure.fields` 加可选 `memory?: string | null`；`fork` 加可选 `workdir?: string`；不换预设的 `fork` 经 `overridePreset` 保留原 `toolDefs` 和模型信息、不重读盘。`checkPresetId` 同时拒绝空白和 ASCII 控制字符（`/[/\\:\s\x00-\x1f\x7f]|\.\./`），预设头、协议与 `spawn` 口径统一。
+  - 库内工具：`spawn` 加可选 `memory?: string`（空串 `""` 卸下记忆，因为 `args.ts` 丢弃可选的 `null`；去首尾空白并按 D109 注一句），通用预设省略 `workdir` 时继承父进程工作目录。`self` 文字在进程行加 `记忆 <ns>`，兄弟段区分 `同一个记忆库（<ns>）` 与 `同一个预设（无记忆）`。声明的 `memory_*` 在未挂记忆时仍退回 `preset.id`（保 D64 行为）。
+- 上层改动：
+  - 共享手册（`extras/handbook/handbook.md`）：领地按 `<你的记忆库名>`，`## 团队` 补通用预设与 `spawn` 的 `workdir`/`memory` 说明。
+  - 工具库（`extras/tools/`）：`create_preset` 的 `workdir` 改为可选、加可选 `memory`；`list_presets` 显示 `workdir 通用` 与 `memory <ns>`。
+  - `tx`（`extras/tx/`）：`start`、`fork` 加 `--memory NS` / `--no-memory`（互斥），`fork` 加 `--workdir D`，`ps` 增 `记忆 <ns>` 列。
+  - GUI（`extras/gui/`）：新预设、改预设支持留空 `workdir`（通用预设）和设/清 `memory`；新进程自由选预设、切临时/长期记忆库（通用预设按 `<项目>-<预设>` 建议库名）；团队行、显示名、当前进程改按 `memoryNs`；换模型/换预设分叉保留当前工作目录和记忆库；`state.json` 新增 `agents` 槽位。
+- 代价与预算：
+  - `src/` 实测 4543 行，代码量预算从 4460 放宽到 4550。
+  - `checkPresetId` 拒绝空白与控制字符属于收紧入口条件（改契约）。
+  - `check` 对省略 `workdir` 的通用预设返回 `snapshot.workdir === ""`，此时只过格式和启动检查，真正 `start` 没传 `workdir` 时才会拒绝。
+- 验证：`test/kernel/memory-ns.test.ts`、`test/store/memory-ns.test.ts`、`test/presets/load.test.ts`、`test/server/protocol.test.ts`、`test/extras/handbook.test.ts`、`test/extras/tx.test.ts`、`test/extras/tools/`、`test/extras/gui/` 均补齐反例并绿；主树全量 `npm test`、`npm run typecheck`、`npm run loc`、`git diff --check` 通过。
+- 写在这里的页：[AGENTS.md](../AGENTS.md)、[kb-overview.md](kb-overview.md)、[kb-contract.md](kb-contract.md)、[kb-kernel.md](kb-kernel.md)、[kb-store.md](kb-store.md)、[kb-memory.md](kb-memory.md)、[kb-service.md](kb-service.md)、[kb-extras.md](kb-extras.md)、[kb-gui.md](kb-gui.md)、[设计稿第 2、9 节](../docs/design/mvp.md#2-预设)、[界面设计稿](../docs/design/gui.md)。
+
 ## 未确认的默认值
 
 这些都不影响开工，写代码时可以随时改：
 
 | 默认值 | 理由 |
 |---|---|
-| 代码量预算：不算测试，`src/` 不超过 4460 行（[D64](#d64-内核的自由度给上层事实对称的控制和可组合的动作) 从 3000 放宽到 3600，[D87](#d87-一次回复的工具调用放不下时截断不再作废整条回复) 到 3610，[D88](#d88-命令边跑边写的输出走流式预览推给界面) 到 3640，[D89](#d89-memory_edit记忆工具的另一半只换一段不重发整个值) 到 3670，[D90](#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信) 到 3950，[D92](#d92-弱模型兜底可恢复的模型失败重试不结束这一轮) 到 4100，[D103](#d103-换段时带上旧段的简略视图) 到 4120，[D104](#d104-bash-前台等待时有信排队最多再等-1-秒就转后台) 到 4150，[D105](#d105-模型补充文件copilot-的模型列表跟着账号走) 到 4210，[D108](#d108-同样的错误连续出现时提醒模型换做法) 到 4280，[D109](#d109-弱模型兜底意图唯一就照做结果里说一句) 到 4460） | 逼着做取舍；写到一半时校准 |
+| 代码量预算：不算测试，`src/` 不超过 4550 行（[D64](#d64-内核的自由度给上层事实对称的控制和可组合的动作) 从 3000 放宽到 3600，[D87](#d87-一次回复的工具调用放不下时截断不再作废整条回复) 到 3610，[D88](#d88-命令边跑边写的输出走流式预览推给界面) 到 3640，[D89](#d89-memory_edit记忆工具的另一半只换一段不重发整个值) 到 3670，[D90](#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信) 到 3950，[D92](#d92-弱模型兜底可恢复的模型失败重试不结束这一轮) 到 4100，[D103](#d103-换段时带上旧段的简略视图) 到 4120，[D104](#d104-bash-前台等待时有信排队最多再等-1-秒就转后台) 到 4150，[D105](#d105-模型补充文件copilot-的模型列表跟着账号走) 到 4210，[D108](#d108-同样的错误连续出现时提醒模型换做法) 到 4280，[D109](#d109-弱模型兜底意图唯一就照做结果里说一句) 到 4460，[D112](#d112-预设工作目录与记忆库解耦自由组合长期-agent) 到 4550） | 逼着做取舍；写到一半时校准 |
 | 修改 harness 自身代码，按普通项目工作，用户审核后再加载 | 不需要特殊机制 |
 | 工具顺序执行，不并行 | 简单、确定。它已随契约冻结：进程一次只等一个副作用，`effects` 每个进程最多一行（[kb-contract 的契约清单](kb-contract.md#契约清单)）。要改按改契约的程序做，不受上面“随时可以改”约束 |
 | 工具定义的两个大小上限：一个定义 `TOOL_DEF_MAX_BYTES` 16 KiB，一个预设用到的全部定义 `TOOL_DEFS_MAX_BYTES` 64 KiB（[kb-tools](kb-tools.md#工具定义)） | 定义存在每个 `state_json` 里，每条输入整行重写，还占每次请求的上下文。放宽不算改契约，先在决策记录写理由；收紧算改契约，不受上面“随时可以改”约束（[kb-contract](kb-contract.md#契约清单)） |

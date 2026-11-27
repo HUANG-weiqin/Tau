@@ -1,6 +1,6 @@
 # 图形界面的实现
 
-`updated: 2026-11-24`
+`updated: 2026-11-28`
 
 ## 这个模块是干什么的
 
@@ -100,8 +100,8 @@
 |---|---|---|
 | `/api/tau` | 一条协议请求 | 管道回的每一行原样分块写回，管道关闭就结束。浏览器断开，桥就断开管道。连不上管道回 503。`reconfigure` 和 `backup` 也是协议请求，原样转发，不要新路由 |
 | `/api/presets` | `{}` | `{ presets }`，见下。服务不在回 503 |
-| `/api/presets/create` | `{ id, workdir, model, tools, thinking?, handoff?, options?, context?, prompt }` | `{ ok: true }`。文件已经存在回 409，不覆盖 |
-| `/api/presets/update` | `{ id, model?, thinking?, tools?, handoff?, options?, context?, prompt?, agentsMd? }` | `{ ok: true, preset }`，`preset` 是改完 `check` 读到的样子。见下。`agentsMd` 只接受 `false`（去掉旧的拼接块） |
+| `/api/presets/create` | `{ id, workdir?, memory?, model, tools, thinking?, handoff?, options?, context?, prompt }` | `{ ok: true }`。`workdir`、`memory` 均可选（不写 `workdir` 是通用预设，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。文件已经存在回 409，不覆盖 |
+| `/api/presets/update` | `{ id, workdir?, memory?, model?, thinking?, tools?, handoff?, options?, context?, prompt?, agentsMd? }` | `{ ok: true, preset }`，`preset` 是改完 `check` 读到的样子。见下。`agentsMd` 只接受 `false`（去掉旧的拼接块） |
 | `/api/agents-md` | `{ workdir }` | `{ exists, bytes? }`。工作目录要是存在的绝对路径，否则 400。表单靠它决定“用项目的 AGENTS.md”勾选可不可用、默认勾不勾 |
 | `/api/models` | `{}` | `{ providers, auth }`，见下 |
 | `/api/presets/delete` | `{ id }` | `{ ok: true }`。ID 的检查和新建一样；没有这个文件回 404。只删 `presets/<ID>.md`，记忆库不动。桥不查这个预设还有没有进程，由页面拦：连着服务、这次连上以后收到过进程表，才让删 |
@@ -124,13 +124,14 @@
 预设：
 
 - 读预设不自己解析：列出 `presets/` 下的每个 `.md`，对每个文件名发一次 `check`（经管道，和 `/api/tau` 同一条管道）。读得出、能不能启动、错误文字都和 `start` 一致（[kb-service 的 `check`](kb-service.md#读记录和干跑inspectcheck)），预设以后加字段（例如 `options`）桥不用改。
-- 每个预设回 `{ id, ok: true, workdir, model, tools, memory, prompt, agentsMd, thinking?, handoff?, options?, context? }`。`prompt` 是改预设时要显示的提示词，只有用户写的部分，不含旧的 AGENTS.md 拼接块。`agentsMd` 是旧块的状态：`none` 或 `legacy`，见[上下文文件](#上下文文件)。`context` 是预设里写的上下文文件，原样。`tools` 是内置工具加工具定义的名字，`memory` 是 `tools` 里有没有 `memory`。读不出，或者读得出但此刻起不来（`check` 的 `error` 不是 `null`，例如窗口装不下），回 `{ id, ok: false, error }`，照样列出，`error` 是服务给的原文。
+- 每个预设回 `{ id, ok: true, workdir, model, tools, memory, memoryNs?, prompt, agentsMd, thinking?, handoff?, options?, context? }`。通用预设没有写 `workdir:` 行时 `workdir` 是空串 `""`。`memoryNs` 是有效记忆库名（快照里的 `memory`，或老预设 `tools` 含 `memory` 时按预设 ID），不带记忆时没有这个键，`memory` 等价于 `memoryNs !== undefined`（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。`prompt` 是改预设时要显示的提示词，只有用户写的部分，不含旧的 AGENTS.md 拼接块。`agentsMd` 是旧块的状态：`none` 或 `legacy`，见[上下文文件](#上下文文件)。`context` 是预设里写的上下文文件，原样。`tools` 是内置工具加工具定义的名字。读不出，或者读得出但此刻起不来（`check` 的 `error` 不是 `null`，例如窗口装不下），回 `{ id, ok: false, error }`，照样列出，`error` 是服务给的原文。
 - 保存预设（新建和改）时，`tools` 里点到工具库（`extras/tools/catalog.ts`）里的名字，而 `<home>/tools/<名字>.json` 还没有，桥先装上（`bridge/tools.ts` 的 `installTool`）。已经有的不动，包括用户改过内容的。这样模型一看到预设就有能运行命令的工具，不用先去工具定义页点安装。
 - 连不上服务回 503，不当成每个预设都读不出：页面连上以后再读。
-- 新建时只写认识的字段，提示词写在第二个 `---` 后面。`thinking`、`handoff`（正整数）、`options`（对象，写成一行 JSON）、`context`（字符串数组，逗号分隔写成一行）有就写，没有不写。ID 只许字母、数字、`.`、`_`、`-`，工作目录必须是存在的绝对路径。模型、工具名只查格式，不查模型目录和工具定义：写出来的文件能不能用，由 `check` 说了算。
+- 新建时只写认识的字段，提示词写在第二个 `---` 后面。`workdir`、`memory`、`thinking`、`handoff`（正整数）、`options`（对象，写成一行 JSON）、`context`（字符串数组，逗号分隔写成一行）有就写，没有不写。新建的预设 ID 只许字母、数字、`.`、`_`、`-`；记忆库名校验对齐内核 `checkPresetId`（允许中文，禁空白、`/`、`\`、`:`、`..` 和控制字符）。给了 `workdir` 时必须是存在的绝对路径。模型、工具名只查格式，不查模型目录和工具定义：写出来的文件能不能用，由 `check` 说了算。
 - 改预设只换收到的字段，别的行、顺序、换行符、BOM、提示词原样：
-  - `thinking`、`handoff`、`options`、`context` 给 `null` 就删掉这一行；`context` 给空数组也一样（新建时空数组就不写这一行）；文件里没有的字段追加到头部末尾；`prompt` 给了才换整个正文。一个字段都没给回 400。
-  - ID 和工作目录不能改：body 里的 `workdir` 被忽略。文件没有头部回 400，文件不存在回 404。
+  - `workdir`、`memory`、`thinking`、`handoff`、`options`、`context` 给 `null` 就删掉这一行（`workdir`、`memory` 给空串、`context` 给空数组也一样）；文件里没有的字段追加到头部末尾；`prompt` 给了才换整个正文。一个字段都没给回 400。
+  - `memory` 给 `null` 或空串且未传 `tools` 时，桥同时去掉原文件 `tools:` 行里的 `memory` 项，真正卸下记忆；显式传了 `tools` 则按传入的写（表单清空显式 `memory:` 行回到默认预设 ID 时会带上 `tools`）。
+  - 只有 `id` 不能改。文件没有头部回 400，文件不存在回 404。
   - 写临时文件再改名，写完立刻发 `check`。读不出，或者 `check` 带回启动错误，就把旧文件按原字节改回去，回 422，`error` 是服务的原文；服务不在回 503，也改回去。
   - 一次只改一个预设，排队做。
   - 文件里本来就有的不认识的键照样保留，所以会被 `check` 拒绝，改回去。
@@ -157,7 +158,7 @@ git：
 
 - 一律 `git --no-optional-locks --literal-pathspecs -c core.fsmonitor=false -C <目录> …`，不经 shell，有超时。文件路径按字面传：`foo[1].txt` 不会匹配 `foo1.txt`。diff 另加 `--no-ext-diff` 和 `--no-textconv`，不跑仓库里配置的外部程序。
 - 输出超过缓冲上限时：`diff` 截断并标 `truncated`；`status` 回 500，不解析半截输出。
-- 工作目录必须是某个预设的 `workdir`（读法同上，经 `check`），或者界面数据 `folders` 里的文件夹。否则回 403。比较时不分大小写。会话改了工作目录、新目录又没有预设指向也没登记时，它的进程会得到 403：页面照常把它当一个项目，读 git 的地方静默处理，不弹错（项目页铭牌的仓库一栏按读不到的老办法写“不是 git 仓库”，详情栏里写“读不到”和原因；`ui/project.js` 的 `useRepo` 直接调 `api.js`，不经会弹提示的路径，页面上没有 `app.git`）。这条规则不为它放宽。
+- 工作目录必须是某个带目录预设的 `workdir`（读法同上，经 `check`，跳过空串通用预设），或者界面数据 `folders`、`agents` 槽位里的文件夹。否则回 403。比较时不分大小写。会话改了工作目录、新目录又没有预设指向也没登记时，它的进程会得到 403：页面照常把它当一个项目，读 git 的地方静默处理，不弹错（项目页铭牌的仓库一栏按读不到的老办法写“不是 git 仓库”，详情栏里写“读不到”和原因；`ui/project.js` 的 `useRepo` 直接调 `api.js`，不经会弹提示的路径，页面上没有 `app.git`）。这条规则不为它放宽。
 - `what`：
   - `status`：`{ repo, branch?, files }`。每个文件 `{ path, status, add, del }`，`status` 是 porcelain 的两个字母，`add`、`del` 来自 `diff --numstat HEAD`，拿不到时是 `null`。不是仓库时 `{ repo: false }`。
   - `diff`：`{ text, truncated }`。`file` 是 `status` 给的路径，相对仓库根，所以在仓库根上跑。未跟踪的文件用 `diff --no-index`，其余用 `diff HEAD -- <文件>`，还没有提交时退回 `diff --cached`。超过 256 KB 截断。
@@ -249,9 +250,10 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 
 | 键 | 内容 |
 |---|---|
-| `chief` | 总管的预设 ID |
-| `names` | 预设 ID → 显示名 |
-| `current` | 预设 ID → 当前进程 ID |
+| `chief` | 总管的预设 ID（或记忆库名） |
+| `names` | 记忆库名（或预设 ID） → 显示名（D112） |
+| `current` | 记忆库名（无记忆的总管按预设 ID） → 当前进程 ID（D112） |
+| `agents` | 项目的长期 Agent 槽位数组 `{ workdir, memory, preset, name? }[]`（D112）：进程删光后团队行和一键新建入口仍在 |
 | `folders` | 打开过的项目文件夹 |
 | `pinned` | 钉住的项目文件夹，按顺序 |
 | `short` | 项目文件夹 → 简称 |

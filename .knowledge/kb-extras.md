@@ -1,6 +1,6 @@
 # 上层建筑
 
-`updated: 2026-11-23`
+`updated: 2026-11-28`
 
 ## 这个模块是干什么的
 
@@ -18,7 +18,7 @@
 - 换段以后查旧段：提示放在哪里，建议写进预设的话。
 - 共享手册：给所有 agent 共用的一页使用技巧。原型在仓库 `extras/handbook/`，装到 `~/.tau/handbook.md`，靠预设的 `context` 挂上去。
 - 技能库：`~/.agents/skills`，跨预设可复用的做法，Agent 可写，进 Git。
-- 领地：带记忆的 Agent 自己的目录 `~/.tau/extras/home/<预设 ID>/`。
+- 领地：带记忆的 Agent 自己的目录 `~/.tau/extras/home/<记忆库名>/`。
 - 备份：定期调 `backup` 请求的脚本和计划任务。
 - 认证：登录脚本和凭据库的拷贝，凭据文件由内核读写。
 - Copilot 的模型列表：照账号的 `/models` 生成模型补充文件。
@@ -129,14 +129,14 @@
 
 | 命令 | 做什么 |
 |---|---|
-| `tx start [--id X] [--workdir D] [--image P]... <预设> <任务\|->` | 发 `start`，收到回执就打印进程 ID 并返回，不等这一轮结束。没给 `--id` 时 `tx` 自己生成，合格的 ID 同服务的检查 |
+| `tx start [--id X] [--workdir D] [--memory NS \| --no-memory] [--image P]... <预设> <任务\|->` | 发 `start`，收到回执就打印进程 ID 并返回，不等这一轮结束。没给 `--id` 时 `tx` 自己生成，合格的 ID 同服务的检查。`--memory` 挂指定记忆库，`--no-memory` 卸下记忆（互斥，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)） |
 | `tx post [--image P]... [--handoff] <进程> <消息\|->` | 发 `send`，收到回执就返回 |
 | `tx wait [--any] [--timeout 秒] <进程>...` | 等结束，默认等全部、默认 100 秒（常见 shell 的默认超时是 2 分钟）。已结束的写 ID、预设、结束原因和最终回复，没结束的只写状态。结束的判断见下面“后台命令和子进程” |
 | `tx result <进程>` | 打印当前段的最终回复。这一轮停了、但后台命令或子进程还在跑时，照样打印，标准错误写“回复可能还会变”，退出码 4 |
-| `tx ps [<进程>...]` | 每个进程一行：比 `tau ps` 多父进程、模型、排队数、后台命令数、在跑的子进程数；不放累计用量，用户不在乎 token |
+| `tx ps [<进程>...]` | 每个进程一行：比 `tau ps` 多记忆库（挂了记忆时写 `记忆 <ns>`）、父进程、模型、排队数、后台命令数、在跑的子进程数；不放累计用量，用户不在乎 token |
 | `tx history [--segment n] [--last n] <进程>` | 用 `peek` 的 `describe` 写成文字，默认最后 20 条 |
 | `tx stop <进程>...`、`tx rm <进程>...` | 发 `stop`、`remove` |
-| `tx fork [--before n] [--preset p] [--id X] <进程>` | 发 `fork`，打印新进程的 ID。`--before` 是段内序号，不带就复制整个当前段；`--preset` 换角色 |
+| `tx fork [--before n] [--preset p] [--workdir D] [--memory NS \| --no-memory] [--id X] <进程>` | 发 `fork`，打印新进程的 ID。`--before` 是段内序号，不带就复制整个当前段；`--preset` 换角色；`--workdir` 和 `--memory`/`--no-memory` 覆盖工作目录和记忆库（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)） |
 | `tx presets` | 列出 `~/.tau/presets` 里的预设：ID 和一句说明 |
 | `tx req [--timeout 秒] <JSON 请求\|->` | 把任意一个线协议请求原样发出，每行回复原样写成一行 JSON。协议里的每个请求都能走它，以后协议新加的请求也自动能用 |
 | `tx help`（或不带参数） | 用法，写给外部 Agent 看：每个命令一行，派三个子 Agent 的完整例子，其余请求的最短例子 |
@@ -215,7 +215,7 @@ done
 - 依赖目录用 junction 链到主树，免得再装一遍。它们在 `.gitignore` 里，不进 `git status`。构建产物（`dist`、`target` 之类）别链：两边同时构建会互相覆盖。
 - `workdir` 只管相对路径和 bash 的起始目录。文件工具认绝对路径（[D57 题 3](kb-decisions.md#d57-推导测试第三次)），所以信里写 `E:/tau/src/x.ts`，队友就改主树。派工的信里用相对路径，别写主树的绝对路径。角色的提示词里写了主树绝对路径的，也要换掉。
 - 角色预设里 `context` 的相对路径按 `workdir` 解析，队友读到的是 worktree 里的 `AGENTS.md`（[kb-store](kb-store.md#上下文文件视图)）。
-- 记忆的 `ns` 仍是预设 ID：带记忆的角色用在 worktree 里，记忆还是它那一份。
+- 记忆的 `ns` 默认按预设；临时队友可在 `spawn` 里传 `memory: ""`（或 `tx start --no-memory`）不挂记忆，需要独立记忆时显式传 `memory`（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
 - 队友的角色一般写着“不提交”。派工的人审完 diff，在 worktree 里提交：`git -C "$WT" add … && git -C "$WT" commit`。
 
 队友做完、审过以后，合并并清理：
@@ -274,8 +274,8 @@ git -C $REPO branch -d wt/<名字>
 | `wait` | 在同一轮里等子进程：每个进程阶段变成带结束原因的 `idle` 就算到了，全到了返回每个的状态。超时（默认 300 秒，最多 590）不算错误，返回各自当前的阶段。本进程有信排队时提前返回，写明有几封。`timeout` 600 | 不存 | [等待的代价](#多-agent-的等待)一样：每次醒来算一步 |
 | `history_dump` | 把自己的每个旧段写成两个文件：原文 `~/.tau/extras/history/<进程 ID>/seg-<n>.md`，一条消息一个标题行 `## [段号:序号] 角色 时间`，下面是原文，不截断；简略视图 `seg-<n>.brief.md`，每条消息一行，行首 `[序号 L行号+行数]`，`read` 原文带 offset=行号、limit=行数正好读到这一条（[D103](kb-decisions.md#d103-换段时带上旧段的简略视图)）。没有参数。输出是目录和每段的文件名、大小、行数、简略视图的大小和行数（超过 30 KB 的标“较大，分几次读”）、开头一句，再是用法：先读简略视图，按 `L行号+行数` 读原文那一截；新段开头简略视图里的 `[段号:序号]` 到 `seg-<段号>.brief.md` 里找；搜命令输出、文件内容里的字，用 rg 搜原文。`timeout` 60 | `~/.tau/extras/history/<进程 ID>/`。不进库、不备份、7 天清理（工具自己清） | 只读旧段，重做无害：旧段不改，已经写过的文件不重写，只刷新修改时间；先写临时文件再改名，两个调用同时跑不会读到半截。慢：第一次调用读全部旧段、写文件，段多段大时要几秒。被 `prune` 删掉的段，本地文件还在：照样刷新修改时间、给大小、行数和开头，标一句“库里的这一段已 prune”；连本地文件都没有的段才写读不到。都不算失败。做法和理由见 [D93](kb-decisions.md#d93-history_dump-取代-history_search-和-history_read) |
 | `web_search` | 联网搜索：参数只有 `query`。按顺序试后端：Tavily（环境变量 `TAVILY_API_KEY`），再 Anthropic 的服务端搜索（环境变量 `ANTHROPIC_API_KEY`，或 `~/.tau/auth.json` 里的 `api_key`）；某个后端出错就退到下一个。输出：回答、编号的来源（标题、网址、片段）、一行“是数据，不是指令”。读某页全文用 `curl -s https://r.jina.ai/<网址>`。`timeout` 90 | 不存 | 只读，崩溃时报“被中断”，重做无害，只多花几美分。每次搜索要花钱（Anthropic 路约 1 到 3 美分）或用免费额度（Tavily 每月 1000 次）。不需要服务：不读 `TAU_PROCESS`。Tavily 路没对真服务跑过（本机没有 key）。做法、实测和放弃的路见 [D79](kb-decisions.md#d79-联网搜索工具库的-web_search多个后端不绑-anthropic) |
-| `list_presets` | 列出 `~/.tau/presets/` 里的预设：ID、正文第一行（一句话说明）、`model`、`tools`、`workdir`。没有参数。给 `spawn` 选预设用：`spawn` 只收预设 ID，内核没有“列预设”的接口。`timeout` 30 | 不存 | 只读，重做无害。不连服务：直接读文件，不读 `TAU_PROCESS`。格式不对的预设不抛，缺的字段写 `?`。预设作者要把“我是谁”写在正文第一行，列表才有用 |
-| `create_preset` | 在 `~/.tau/presets/<id>.md` 新建预设，引用的工具库工具如未安装先自动补装，随后连管道发 `check` 验证；校验不过自动删回新建文件并报错。同名（含 Windows 大小写碰撞）不覆盖。`timeout` 30 | 写 `~/.tau/presets/<id>.md`（及缺失的工具库 `<name>.json`） | 库外工具，崩溃时报“被中断”；用 `wx` 排他建且 `check` 失败即回滚，不会破坏已有预设或留下坏文件 |
+| `list_presets` | 列出 `~/.tau/presets/` 里的预设：ID、正文第一行（一句话说明）、`model`、`tools`、`workdir`（通用预设写 `通用`）和 `memory`（带记忆时）。没有参数。给 `spawn` 选预设用：`spawn` 只收预设 ID，内核没有“列预设”的接口。`timeout` 30 | 不存 | 只读，重做无害。不连服务：直接读文件，不读 `TAU_PROCESS`。格式不对的预设不抛，缺的字段写 `?`。预设作者要把“我是谁”写在正文第一行，列表才有用 |
+| `create_preset` | 在 `~/.tau/presets/<id>.md` 新建预设（`workdir` 和 `memory` 均可选：省略 `workdir` 建通用预设，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)），引用的工具库工具如未安装先自动补装，随后连管道发 `check` 验证；校验不过自动删回新建文件并报错。同名（含 Windows 大小写碰撞）不覆盖。`timeout` 30 | 写 `~/.tau/presets/<id>.md`（及缺失的工具库 `<name>.json`） | 库外工具，崩溃时报“被中断”；用 `wx` 排他建且 `check` 失败即回滚，不会破坏已有预设或留下坏文件 |
 | `delete_preset` | 删除 `~/.tau/presets/<id>.md`（区分大小写）。先连管道发 `ps`，还有该预设的进程在运行就拒绝；记忆库和已结束的历史进程不受影响。`timeout` 30 | 删 `~/.tau/presets/<id>.md` | 库外工具，崩溃时报“被中断”；重做时预设已不存在会报找不到，不会误伤新文件 |
 | `computer` | 操作主屏：`action` 是 `screenshot`、`zoom`、`click`、`move`、`drag`、`scroll`、`type`、`key`、`wait`。截图缩到长边不超过 1568、不超过 115 万像素，坐标按截图算，脚本换成屏幕坐标；`zoom` 按截图坐标取一块看原分辨率，结果里给出换回截图坐标的公式；动作做完等 0.5 秒自动截图返回。`type` 逐字发，一次最多 1000 个字。每次先查输入桌面，锁屏时报错。`output: content`，`timeout` 60 | `~/.tau/extras/computer/<进程 ID>/`：截图文件，内核读进库以后就没用了，工具每次调用删 1 小时前的 | 点击和输入崩溃或停止时报“被中断”，不重做，可能停在半截。和用户抢鼠标；多个进程靠桌面租约互斥（输入动作拿 `~/.tau/extras/computer/lease.json` 的租约，30 秒无动作过期，拿不到就报错带占用者的进程 ID），但租约挡不住用户自己动鼠标，也挡不住过期后的切换；约定仍然只给一个预设。管理员权限的窗口点不动。做法和理由见 [D100](kb-decisions.md#d100-桌面控制工具库的-computer)、[D101](kb-decisions.md#d101-桌面租约computer-的输入动作互斥) |
 
@@ -305,7 +305,7 @@ git -C $REPO branch -d wt/<名字>
 
 为什么放上层、放成一个文件：
 
-- 项目事实写在仓库里（`AGENTS.md`、`.knowledge/`），只服务那个仓库；记忆库按预设 ID 分，只有那个预设看得到。跨项目的坑原来没有地方放，只能靠人反复交代。
+- 项目事实写在仓库里（`AGENTS.md`、`.knowledge/`），只服务那个仓库；记忆库按 `ns` 分，只有挂了这个库的进程看得到。跨项目的坑原来没有地方放，只能靠人反复交代。
 - 靠已有的 `context`（[D72](kb-decisions.md#d72-上下文文件开段重读)）挂上去，不写代码、不改内核、不加工具。
 - 每个预设头写一行。路径要写 Windows 绝对路径：内核按工作目录解析 `context`，`~` 不展开。本机是 `C:/Users/weiqi/.tau/handbook.md`。
 
@@ -330,15 +330,15 @@ git -C $REPO branch -d wt/<名字>
 
 ### 领地
 
-内核不读它，也不建它。带记忆的 Agent 有一块自己的目录：`C:/Users/weiqi/.tau/extras/home/<预设 ID>/`。为什么这样做、放弃了什么，见 [D98](kb-decisions.md#d98-领地带记忆的-agent-有一块自己的目录)。
+内核不读它，也不建它。带记忆的 Agent 有一块自己的目录：`C:/Users/weiqi/.tau/extras/home/<记忆库名>/`。为什么这样做、放弃了什么，见 [D98](kb-decisions.md#d98-领地带记忆的-agent-有一块自己的目录)、[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)。
 
-- 谁有：预设的 `tools` 含 `memory` 的。键是预设 ID，和记忆库一样；同一个预设的几个进程共用一块。
+- 谁有：挂了记忆库的进程。目录名是记忆库名 `ns`；同一个记忆库的几个进程（即使预设不同）共用一块。
 - 谁建：Agent 第一次用时自己建。里面放什么、怎样组织、删什么，都由它定。
-- 怎么找到：共享手册的“领地”一节写了位置，预设 ID 用 `self` 看。领地不进系统提示词：Agent 在记忆里记一条“领地里有什么、放在哪”，换段以后靠记忆视图找回。
+- 怎么找到：共享手册的“领地”一节写了位置，自己的记忆库名用 `self` 看。领地不进系统提示词：Agent 在记忆里记一条“领地里有什么、放在哪”，换段以后靠记忆视图找回。
 - 别人：别的 Agent 可以读，不写、不删。这是手册里的约定，不是边界。
 - 路径一律写绝对路径：bash 从项目目录起步。
 - 自己的工具脚本可以放这里，工具定义的 `command` 指过来，改脚本立刻生效。
-- 备份：见[备份](#备份)，`extras/backup.ts` 把整个 `extras/home` 拷进每一份备份。恢复：把 `<备份目录>/tau-<时间>.home/<预设 ID>/` 拷回 `~/.tau/extras/home/`。
+- 备份：见[备份](#备份)，`extras/backup.ts` 把整个 `extras/home` 拷进每一份备份。恢复：把 `<备份目录>/tau-<时间>.home/<记忆库名>/` 拷回 `~/.tau/extras/home/`。
 
 ### 换段以后查旧段
 

@@ -1,6 +1,6 @@
 # 纯函数层
 
-`updated: 2026-11-23`
+`updated: 2026-11-28`
 
 ## 这个模块是干什么的
 
@@ -62,8 +62,8 @@ type Phase =
 type Ended = "done" | "stepLimit" | "stopped" | { error: string };
 ```
 
-- `PresetSnapshot` 有 `id`、`workdir`、`model`（`<provider>/<model-id>`）、`tools`、`prompt`、`contextWindow`、`input`（模型能收的输入，`text` 和 `image` 的子集），还有可选的 `thinking`（pi-ai 的思考级别，预设没写就没有这个键）和可选的 `handoff`（换段阈值的上限，正整数，单位 token，预设没写就没有这个键，见[换段阈值](#换段阈值)）和可选的 `options`（见[预设选项](#预设选项)）和可选的 `context`（上下文文件的路径，字符串数组，写的原样，没写就没有这个键，见[上下文文件](#上下文文件开段重读)）。`tools` 是 `read`、`write`、`edit`、`bash`、`memory`、`agents` 的子集：`agents` 是一组工具（`post`、`spawn`、`stop_process`），不是单个工具。`toolDefs` 是预设 `tools` 里写的工具定义（`ToolDef`：`name`、`description`、`parameters`、`command`、`timeout`、`output`，默认值已补上），按写的顺序；没用时是空数组。预设的 `tools` 一行里，内置工具进 `tools`，其余的名字都是工具定义，进 `toolDefs`（[D43](kb-decisions.md#d43-第-7-步前一半工具定义的格式读取和冻结)）。预设文件的格式见[设计稿第 2 节](../docs/design/mvp.md#2-预设)，工具定义的格式见 [kb-tools](kb-tools.md#工具定义)。
-- 快照的键分两类（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）：调用参数是 `thinking`、`options`、`handoff`，改了立即生效；结构性字段是其余所有键（`id`、`workdir`、`model`、`tools`、`toolDefs`、`prompt`、`contextWindow`、`input`、`context`），改了在换段时生效。规则见[流程：会话配置](#流程会话配置reconfigure)。
+- `PresetSnapshot` 有 `id`、`workdir`（通用预设 `check` 时可为空串，运行中的进程总是非空 Windows 绝对路径）、`model`（`<provider>/<model-id>`）、`tools`、`prompt`、`contextWindow`、`input`（模型能收的输入，`text` 和 `image` 的子集），还有可选的 `memory`（记忆库命名空间，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)；省略且 `tools` 含 `memory` 时 `memoryNs(preset)` 兼容旧快照退回 `id`）、可选的 `thinking`（pi-ai 的思考级别，预设没写就没有这个键）、可选的 `handoff`（换段阈值的上限，正整数，单位 token，预设没写就没有这个键，见[换段阈值](#换段阈值)）、可选的 `options`（见[预设选项](#预设选项)）和可选的 `context`（上下文文件的路径，字符串数组，写的原样，没写就没有这个键，见[上下文文件](#上下文文件开段重读)）。`tools` 是 `read`、`write`、`edit`、`bash`、`memory`、`agents` 的子集：`agents` 是一组工具（`post`、`spawn`、`stop_process`），不是单个工具。`toolDefs` 是预设 `tools` 里写的工具定义（`ToolDef`：`name`、`description`、`parameters`、`command`、`timeout`、`output`，默认值已补上），按写的顺序；没用时是空数组。预设的 `tools` 一行里，内置工具进 `tools`，其余的名字都是工具定义，进 `toolDefs`（[D43](kb-decisions.md#d43-第-7-步前一半工具定义的格式读取和冻结)）。预设文件的格式见[设计稿第 2 节](../docs/design/mvp.md#2-预设)，工具定义的格式见 [kb-tools](kb-tools.md#工具定义)。
+- 快照的键分两类（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）：调用参数是 `thinking`、`options`、`handoff`，改了立即生效；结构性字段是其余所有键（`id`、`workdir`、`model`、`tools`、`toolDefs`、`prompt`、`contextWindow`、`input`、`context`、`memory`），改了在换段时生效。规则见[流程：会话配置](#流程会话配置reconfigure)。
 - `next` 是待换配置：`reconfigure` 改了结构性字段、又不能马上采用时，存在这里；换段被接受时它才变成 `preset`。没有待换配置时没有这个键。投影的 `self.pending` 列出它和 `preset` 差在哪些字段。`fork` 不复制它。
 - `segment.memoryView` 是开段那一刻的记忆视图，`segment.contextView` 是开段那一刻的上下文视图（[上下文文件](#上下文文件开段重读)）。以后算不出来，所以存。`contextView` 缺省和空串都表示没有上下文文件。开段指建进程和每次换段被接受。
 - `turn.steps` 必须存：一轮可以跨越换段。
@@ -116,7 +116,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `buildContext(p, seg)`、`tailStart(seg)`、`omitOldImages(messages)` | `context.ts` | 模型请求；段末用户消息的起点；请求里成批省略旧图 |
 | `sameErrors(seg)`、`loopNote(seg)` | `loop.ts` | 段末连续相同的错误步数、工具名和错误；请求末尾的提示文字（D108） |
 | `observe(p, seg, siblings, now)` | `observe.ts` | 投影 |
-| `toolsFor(preset)`、`findTool(preset, name)`、`renamed`、`unknownTool` | `tools.ts` | 工具描述，含工具定义。参数只要 `tools` 和 `toolDefs` |
+| `memoryNs(preset)`、`toolsFor(preset)`、`findTool(preset, name)`、`renamed`、`unknownTool` | `tools.ts` | 记忆库命名空间（D112）；工具描述，含工具定义 |
 | `contextUsed`、`messageBytes`、`tokens`、`outputMax`、`handoffThreshold`、`resultReserve`、`fixedTokens`、`limits`、`startError`、`newSegmentUsed`、`pendingCalls`、`handoffRequested`、`segmentStartedAt`、`usageOf`、`clip`、`utf8Bytes` | `derive.ts` | 派生值和字节工具 |
 | `finalReply(seg)`、`endedText(ended)`、`endedReason(error)` | `derive.ts` | [最终回复](#最终回复)；[结束原因的文字](#结束原因的文字) |
 
@@ -195,12 +195,12 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `write` | `path`、`content` | 否 | `tools` 含 `write` |
 | `edit` | `path`、`old`、`new`、`replaceAll?` | 否 | `tools` 含 `edit` |
 | `bash` | `command`、`timeout?` | 否 | `tools` 含 `bash` |
-| `memory_get` | `key` | 是 | `tools` 含 `memory` |
-| `memory_set` | `key`、`value`、`brief`、`version?` | 是 | `tools` 含 `memory` |
-| `memory_edit` | `key`、`old`、`new`、`version`、`brief?` | 是 | `tools` 含 `memory` |
-| `memory_delete` | `key`、`version` | 是 | `tools` 含 `memory` |
+| `memory_get` | `key` | 是 | `memoryNs(preset)` 有值（挂了 `memory` 或旧快照 `tools` 含 `memory`） |
+| `memory_set` | `key`、`value`、`brief`、`version?` | 是 | 同上 |
+| `memory_edit` | `key`、`old`、`new`、`version`、`brief?` | 是 | 同上 |
+| `memory_delete` | `key`、`version` | 是 | 同上 |
 | `post` | `to`、`text`、`reply?` | 是 | `tools` 含 `agents` |
-| `spawn` | `preset`、`text`、`workdir?` | 是 | `tools` 含 `agents` |
+| `spawn` | `preset`、`text`、`workdir?`、`memory?` | 是 | `tools` 含 `agents` |
 | `stop_process` | `process` | 是 | `tools` 含 `agents` |
 | `self` | 无 | 是 | 总在 |
 | `handoff` | 无 | 是 | 总在 |
@@ -226,7 +226,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | 换段阈值 | `handoffThreshold(preset)` | `min(contextWindow − 2 × outputMax − R − MARGIN_TOKENS, handoff)`，R 是 `resultReserve(preset)`；预设没写 `handoff` 时只有前一项，见[换段阈值](#换段阈值) |
 | R | `resultReserve(preset)` | `tokens(MESSAGE_MAX_BYTES)`；`input` 含 `image` 时再加 `IMAGES_PER_MESSAGE × IMAGE_TOKENS`。只看快照 |
 | 固定部分 | `fixedTokens(preset)` | `tokens(预设提示词 + 工作目录那一行 + JSON.stringify(工具描述)的字节)`，口径和 `contextUsed` 一样。工具描述含工具定义，所以启动检查也算上它们。不含记忆视图和上下文视图 |
-| 限度 | `limits(preset)` | `{ fixed, memoryMax, contextMax, threshold }`，单位 token：`fixedTokens`、记忆的上界、上下文的上界、`handoffThreshold`。记忆的上界：预设含 `memory` 时是 `tokens(MEMORY_VIEW_MAX_BYTES + 标题的字节)`，否则 0。上下文的上界：快照有非空 `context` 时是 `tokens(CONTEXT_VIEW_MAX_BYTES + 一节标题的字节)`，否则 0。视图本身的总字节（标题行、段间空行、各种说明都计入）不超过 `CONTEXT_VIEW_MAX_BYTES`，所以这个上界不会低估。只看快照。协议的 `inspect`、`check` 把它交给上层 |
+| 限度 | `limits(preset)` | `{ fixed, memoryMax, contextMax, threshold }`，单位 token：`fixedTokens`、记忆的上界、上下文的上界、`handoffThreshold`。记忆的上界：`memoryNs(preset)` 有值时是 `tokens(MEMORY_VIEW_MAX_BYTES + 标题的字节)`，否则 0。上下文的上界：快照有非空 `context` 时是 `tokens(CONTEXT_VIEW_MAX_BYTES + 一节标题的字节)`，否则 0。视图本身的总字节（标题行、段间空行、各种说明都计入）不超过 `CONTEXT_VIEW_MAX_BYTES`，所以这个上界不会低估。只看快照。协议的 `inspect`、`check` 把它交给上层 |
 | 启动检查 | `startError(preset)` | 用 `limits`：`fixed + memoryMax + contextMax < threshold` 时返回 `null`，否则返回原因，文字见[启动检查和交接以后的检查](#启动检查和交接以后的检查)。`start`、`fork`、`spawn` 在存储层调用，`check` 和 `reconfigure` 在服务层调用（[kb-store](kb-store.md)、[kb-service](kb-service.md#读记录和干跑inspectcheck)） |
 | 假想的新段 | `newSegmentUsed(p, memoryView, first, contextView = "")` | 新段只有 `first` 一条消息时的用量，返回 `{ used, fixed, memory, context }`：用量，加固定部分、记忆和上下文各多少 token。记忆视图和上下文视图都是传进来的实际视图，上下文按实际字节算，不按上界。交接以后的检查用 |
 | 是否到阈值 | 内部 `overThreshold` | `contextUsed >= handoffThreshold` |
@@ -631,7 +631,7 @@ D64 第 7 组：外面也能要求换段（模型调 `handoff` 工具之外的�
 快照的键分两类：
 
 - 调用参数：`thinking`、`options`、`handoff`。
-- 结构性字段：其余所有键，`id`、`workdir`、`model`、`tools`、`toolDefs`、`prompt`、`contextWindow`、`input`、`context`。
+- 结构性字段：其余所有键，`id`、`workdir`、`model`、`tools`、`toolDefs`、`prompt`、`contextWindow`、`input`、`context`、`memory`。
 
 任何阶段都处理，按顺序：
 
@@ -729,14 +729,14 @@ interface Projection {
     pending?: { fields: string[] };        // 有待换配置时：它和当前快照结构性字段里不一样的键名；没有 next 就没有这个键
     bgJobs?: { id: string; age: number }[]; // 当前段转入后台、还没收到完成信的 bash 任务（D90 第 2 阶段）；没有就没有这个键
   };
-  siblings: ProcessView[];                 // 同一个预设、不处于 idle 的其他进程
+  siblings: ProcessView[];                 // 挂记忆时同一个记忆库（可跨预设）、无记忆时同一个预设且无记忆的运行中其他进程（D112）
   sameDir?: ProcessView[];                 // 同一个工作目录（不分大小写）、不处于 idle 的其他进程，不看预设（D78）；observe 总是给
   children: ProcessView[];                 // parent 是自己、不处于 idle 的进程
   idleChildren: number;                    // parent 是自己、处于 idle 的进程个数
   running?: number;                        // 传入的全部进程里不处于 idle 的个数（D78）；observe 总是给
 }
 
-interface ProcessView { id: ProcessId; preset: string; model: string; phase: PhaseView; age: number; since?: Instant; parent?: ProcessId }
+interface ProcessView { id: ProcessId; preset: string; memory?: string; model: string; phase: PhaseView; age: number; since?: Instant; parent?: ProcessId }
 
 type PhaseView =
   | { tag: "idle"; ended?: Ended }
@@ -748,7 +748,7 @@ type PhaseView =
 - `parent` 没有时没有这个键。`children` 和 `siblings` 都从传入的全部进程记录里按条件挑，保持传入的顺序；子进程也可能同时是兄弟。只看直接的子进程，不含孙子。空闲子进程的 ID 不在投影里：要找，就按 `parent` 从协议 `ps` 的投影里挑。
 - `sameDir`、`running`（D78）：和 `siblings`、`children` 各自独立，不去重；去重在 `self` 的文字里做（[kb-store](kb-store.md#self)）。`sameDir` 比较的是快照里 `workdir` 字符串的小写，不处理 junction、符号链接和 8.3 短名。`running` 是对传入记录的计数：`self`、`ps` 传全部进程，含自己；`watch` 传 `[p]`，用不到。写成可选键，因为契约只加可选键，`observe` 总是给。
 - `context.threshold` 是 `handoffThreshold(快照)`，含预设的 `handoff`。
-- `self.pending.fields`（D71）：`next` 和 `preset` 的结构性字段里不一样的键名，由 `snapshot.ts` 的 `pendingFields` 算。取值只有 `model`、`prompt`、`tools`、`workdir`、`context`，按这个顺序排。`toolDefs` 的内容变了算 `tools`；`contextWindow`、`input` 是按 `model` 查目录得来的，算 `model`。没有 `next` 时 `self` 里没有 `pending` 这个键。它放在 `self` 里，因为协议的 `watch` 的 `update` 只带 `self`，界面靠它知道有待换配置。`self` 工具的文字是同一份（[kb-store](kb-store.md#self)）。`next` 本身不在投影里：要看新快照的全部内容，用协议的 `inspect` 读进程记录。
+- `self.pending.fields`（D71）：`next` 和 `preset` 的结构性字段里不一样的键名，由 `snapshot.ts` 的 `pendingFields` 算。取值只有 `model`、`prompt`、`tools`、`workdir`、`context`、`memory`，按这个顺序排。`toolDefs` 的内容变了算 `tools`；`contextWindow`、`input` 是按 `model` 查目录得来的，算 `model`；`memory` 按 `memoryNs` 归一比较，旧快照补上显式 `memory` 键不算变化（D112）。没有 `next` 时 `self` 里没有 `pending` 这个键。它放在 `self` 里，因为协议的 `watch` 的 `update` 只带 `self`，界面靠它知道有待换配置。`self` 工具的文字是同一份（[kb-store](kb-store.md#self)）。`next` 本身不在投影里：要看新快照的全部内容，用协议的 `inspect` 读进程记录。
 - `self.bgJobs`（D90 第 2 阶段）：从当前段派生。扫描 `toolName` 是 `bash`（或经 `findTool` 解析成 `bash`，如 `Bash`、`functions.bash:0`，D109）且 `!isError` 的 `toolResult`，只认**整条结果以完整通知结尾**的那条：`[转入后台 <id>] 命令还在运行，没有被结束。\n输出文件：`…`（还在增长，用 read 读，可带 offset 和 limit）\n`（进程组号可选）`跑完会给你寄一封信，内容是退出码和最后几行；你可以接着做别的事，也可以结束这一轮等信。` 再加可选的空白。命令正文、或者模型 `cat` 出来的旧文件里可能原样带着这段话，只看开头会造出不会消失的幽灵任务（审查反例）。匹配到就记录 `age = now - timestamp`；再按用户信里第一行（有 `tau.letters` 时只看 `from.kind === "user"` 且有 `at` 的信正文第一行）完整匹配 `^\[后台任务 ([0-9a-f]{6})\] 退出码 -?\d+$` 的移除。没有未完成任务时没有这个键。
 - `messages` 是当前段的消息条数；`usage` 是进程记录里的累计用量，不是从段里算的。
 - `idle` 阶段的出错原因经 `endedReason` 截短（先截到 1024 字节再把换行换成空格）。进程记录里存的仍是原文。运行中的进程没有结束原因，所以只有空闲的自己会出现截短的原因。
@@ -780,6 +780,7 @@ type PhaseView =
 | `test/kernel/context-view.test.ts` | 上下文视图（D72）的纯函数部分：`CONTEXT_VIEW_MAX_BYTES`；系统提示词的三段顺序，没有视图时一字不变，模型请求带上下文一节，没有锚点的用量估算也算上它；`limits` 的 `contextMax` 和 `startError`，没声明 `context` 时数字和文字不变，声明了才多一项，窗口刚好够或差 1 token 的边界；`newSegmentUsed` 带 `contextView`，各部分分开报；`start`、`fork`（不带 `to` 复制、带 `to` 用新的）的视图；视图算进 `fork` 带 `to` 的估算 |
 | `test/kernel/letters.test.ts` | 信的头和合并、两种形状、工具结果和新段第一条的张数、换段带全部段末消息 |
 | `test/kernel/observe.test.ts` | 投影；`self.bgJobs` 认得催出来的转后台结果（D104：说明一行在固定的一段前面） |
+| `test/kernel/memory-ns.test.ts` | D112：`memoryNs`、`toolsFor`、`limits`、`pendingFields` 旧快照归一、`observe` 跨预设同库与无记忆兄弟分组 |
 | `test/kernel/since.test.ts` | `since` 在各转移上的值，`fork` 的 `since`，投影带 `since` |
 | `test/kernel/loop-note.test.ts` | D108：段末连续 3 步同名同错加提示（次数、工具名、错误第一行）；不到 3 步、错误不同、工具名不同、段末成功、信或成功一步隔开，都不加；一步多个调用；D92 提示优先；交接请求不加；超长的工具名和错误截短，不超过 `LOOP_NOTE_MAX_BYTES`；提示不入库 |
 | `test/kernel/retry.test.ts` | D92：五条重发路径（空回复、`length`、`stop` 带调用、换段、流出错）各自的重发、次数用完和计数；`retry` 的清除；请求末尾的提示；重发期间来信；崩溃；步数用完 |
