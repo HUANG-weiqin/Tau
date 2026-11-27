@@ -105,10 +105,14 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   const html = readFileSync(path.join(webDir, "index.html"));
   const csp = buildCsp(importMapHash(html.toString("utf8")));
   const state = createStateStore(home);
-  // 已知的项目目录：预设的工作目录，加界面里登记的文件夹。git 和 MCP 两边都用它。
+  // 已知的项目目录：预设的工作目录、界面数据里登记的文件夹，和长期 Agent 槽位的工作目录。git 和 MCP 两边都用它。
   const knownDirs = async (): Promise<string[]> => {
-    const folders = state.read().folders;
-    return [...(await presetWorkdirs(home, pipe)), ...(Array.isArray(folders) ? folders.filter((f): f is string => typeof f === "string") : [])];
+    const saved = state.read();
+    const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    const agents = Array.isArray(saved["agents"]) ? saved["agents"] : [];
+    // 槽位记着项目里的长期 Agent（D112）：进程都删光了，项目还得认得出这个目录。
+    const slotDirs = agents.flatMap((a) => (isObject(a) && typeof a["workdir"] === "string" && a["workdir"] !== "" ? [a["workdir"]] : []));
+    return [...(await presetWorkdirs(home, pipe)), ...strings(saved["folders"]), ...slotDirs];
   };
   const git = createGit(opts.git ?? runGit, knownDirs);
   const mcpPipe = opts.mcpPipe ?? process.env.TAU_MCP_PIPE ?? "\\\\.\\pipe\\tau-mcp";

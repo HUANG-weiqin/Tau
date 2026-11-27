@@ -1,6 +1,8 @@
 // 进程栏：项目头、筛选、搜索、常驻团队、临时进程、位置尺。
+// 常驻团队一行一个长期 Agent，也就是一个记忆库（D112）：同一个库里不同预设的进程并在同一行。
 import { html, projTitle, Icon, Tex, Lamp, pad2, Pill, showMenu, useRef, useState, useEffect, useLayoutEffect } from "./common.js";
 import { formatAgo, formatDuration, contextPercent } from "../lib/format.js";
+import { removeAgent } from "../lib/state.js";
 import { askRemove, askDeletePreset } from "./remove.js";
 
 const FILTERS = /** @type {const} */ ([
@@ -25,7 +27,7 @@ export function railIds(view, gui, query) {
   for (const t of view.teams) {
     if (t.current) ids.push(t.current.id);
     for (const e of t.shown) ids.push(e.id);
-    if (searching || isOpen(gui, "team:" + t.presetId)) for (const e of t.folded) ids.push(e.id);
+    if (searching || isOpen(gui, "team:" + t.memoryNs)) for (const e of t.folded) ids.push(e.id);
   }
   for (const e of view.temps.errors) ids.push(e.id);
   for (const e of view.temps.running) ids.push(e.id);
@@ -89,10 +91,12 @@ function rowSub(app, e) {
   return `空闲 · ${at !== undefined ? formatDuration(app.now - at) : d.dur}`;
 }
 
-/** 常驻团队里的一行：一个进程。`nested` 是同预设的其它进程。 */
+/** 常驻团队里的一行：一个进程。`nested` 是同一个记忆库里的其它进程。 */
 function TeamRow({ app, e, n, t, nested = false, tag }) {
   const cur = app.focusedId === e.id;
-  const kids = app.entries.filter((x) => x.status === "running" && x.self.parent !== undefined && app.byId[x.self.parent]?.preset === e.preset).length;
+  const kids = app.entries.filter((x) => x.status === "running" && x.self.parent !== undefined && app.byId[x.self.parent]?.memoryNs === e.memoryNs).length;
+  // 记忆库名和预设 ID 不一样时都写出来：一行是哪个库、用哪个预设，看得清。
+  const sub = nested ? e.id : e.memoryNs !== null && e.memoryNs !== e.preset ? `${e.memoryNs} · ${e.preset}` : e.preset;
   const pct = contextPercent(e.self.context);
   const wait = e.status === "error" || e.status === "running";
   return html`<button type="button" class=${`row team ${nested ? "nested" : ""}`} data-st=${e.status} aria-current=${cur ? "true" : undefined} onClick=${() => app.focusProcess(e.id)} onContextMenu=${processMenu(e.id, (row) => app.openDialog("editpreset", row, { preset: e.preset }))}>
@@ -100,7 +104,7 @@ function TeamRow({ app, e, n, t, nested = false, tag }) {
     ${cur && html`<span class="rbar" aria-hidden="true"></span>`}
     <span class="num rn">${n}</span>
     <span class="rmain">
-      <span class="rname"><b>${e.name}</b><span class="mono dim ell">${nested ? e.id : e.preset}</span></span>
+      <span class="rname"><b>${e.name}</b><span class="mono dim ell">${sub}</span></span>
       <span class="rsub ell">${tag}${e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : ""}${rowSub(app, e)}</span>
     </span>
     <span class="rend">
@@ -113,9 +117,12 @@ function TeamRow({ app, e, n, t, nested = false, tag }) {
   </button>`;
 }
 
-/** 一个预设一组：当前进程那一行，其它在跑和出错的，“另有 N 个”。 */
+/**
+ * 一个长期 Agent（一个记忆库）一组：当前进程那一行，其它在跑和出错的，“另有 N 个”。
+ * 空行点一下开一个新进程，预设和记忆库都带过去；来自项目槽位的空行右键能“从本项目移除”（只忘掉槽位，不删库和预设）。
+ */
 function TeamGroup({ app, t, i, searching }) {
-  const key = "team:" + t.presetId;
+  const key = "team:" + t.memoryNs;
   const open = searching || isOpen(app.gui, key);
   const cur = t.current;
   const folded = t.folded;
@@ -124,11 +131,16 @@ function TeamGroup({ app, t, i, searching }) {
       ev.preventDefault();
       if (t.presetId === app.gui.chief) return;
       const row = /** @type {Element} */ (ev.currentTarget);
-      showMenu(ev.clientX, ev.clientY, [{ label: "改预设", run: () => app.openDialog("editpreset", row, { preset: t.presetId }) }, { label: "删除这个预设", run: () => askDeletePreset(t.presetId, row) }]);
+      const workdir = app.project?.path ?? "";
+      showMenu(ev.clientX, ev.clientY, [
+        ...(t.fromSlot && workdir !== "" ? [{ label: "从本项目移除", run: () => app.setGui((g) => removeAgent(g, workdir, t.memoryNs)) }] : []),
+        { label: "改预设", run: () => app.openDialog("editpreset", row, { preset: t.presetId }) },
+        { label: "删除这个预设", run: () => askDeletePreset(t.presetId, row) },
+      ]);
     };
-    return html`<button type="button" class="row team empty" onContextMenu=${del} onClick=${(/** @type {Event} */ ev) => app.openDialog("newproc", /** @type {Element} */ (ev.currentTarget), { preset: t.presetId })}>
+    return html`<button type="button" class="row team empty" onContextMenu=${del} onClick=${(/** @type {Event} */ ev) => app.openDialog("newproc", /** @type {Element} */ (ev.currentTarget), { preset: t.presetId, memory: t.memoryNs })}>
       <span class="num rn">${pad2(i + 1)}</span>
-      <span class="rmain"><span class="rname"><b>${t.name}</b><span class="mono dim ell">${t.presetId}</span></span><span class="rsub">还没有进程，点一下开一个</span></span>
+      <span class="rmain"><span class="rname"><b>${t.name}</b><span class="mono dim ell">${t.memoryNs === t.presetId ? t.presetId : `${t.memoryNs} · ${t.presetId}`}</span></span><span class="rsub">还没有进程，点一下开一个</span></span>
       <span class="rend"><${Icon} name="plus" size=${14} sw=${2.6} /></span>
     </button>`;
   }
@@ -189,7 +201,7 @@ export function ProcList({ app }) {
   const temps = view.temps;
   const tempTotal = temps.errors.length + temps.running.length + temps.idleCount;
   // 筛选和搜索没命中的组只剩组头。
-  const hasTeam = p.entries.some((e) => e.kind === "team") || p.presets.some((x) => x.memory);
+  const hasTeam = p.entries.some((e) => e.kind === "team") || p.presets.some((x) => x.memory) || p.agents.length > 0;
   const hasTemp = p.entries.some((e) => e.kind === "temp");
   const idleOpen = searching || app.filter !== "all" || isOpen(app.gui, "idle");
   const latest = [...temps.idle.today, ...temps.idle.week, ...temps.idle.older].map((e) => app.lastAt[e.id]).filter((x) => x !== undefined).sort((a, b) => b - a)[0];
@@ -224,8 +236,8 @@ export function ProcList({ app }) {
         ${(hasTeam || app.filter === "all") && html`<${GroupHead} title="常驻团队" en="TEAM" count=${pad2(view.teams.length)}>
           <button type="button" id="btn-newpreset" class="gbtn" aria-haspopup="dialog" onClick=${(/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget))}><${Icon} name="plus" size=${14} sw=${2.4} />预设</button>
         </${GroupHead}>`}
-        ${view.teams.map((t, i) => html`<${TeamGroup} key=${t.presetId} app=${app} t=${t} i=${i} searching=${searching} />`)}
-        ${view.teams.length === 0 && app.filter === "all" && !searching && html`<div class="hint">这个项目里没有带记忆的预设。</div>`}
+        ${view.teams.map((t, i) => html`<${TeamGroup} key=${t.memoryNs} app=${app} t=${t} i=${i} searching=${searching} />`)}
+        ${view.teams.length === 0 && app.filter === "all" && !searching && html`<div class="hint">这个项目里还没有长期 Agent。点“新进程”，选一个预设和记忆库。</div>`}
         ${hasTemp && html`<${GroupHead} title="临时" en="TEMP" count=${pad2(tempTotal)}>
           <button type="button" id="btn-clean" class="gbtn" aria-haspopup="dialog" onClick=${(/** @type {Event} */ e) => app.openDialog("clean", /** @type {Element} */ (e.currentTarget))}><${Icon} name="trash" size=${14} sw=${2.4} />清理</button>
         </${GroupHead}>`}

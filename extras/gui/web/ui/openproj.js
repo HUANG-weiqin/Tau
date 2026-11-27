@@ -13,7 +13,7 @@ export function OpenProjDialog({ app, onClose }) {
   const path = folder.trim();
   const key = path === "" ? "" : pathKey(path);
   const absOk = isAbs(path);
-  const opened = key !== "" && app.projects.some((p) => p.key === key && (p.entries.length > 0 || p.presets.length > 0 || app.gui.folders.some((f) => pathKey(f) === key)));
+  const opened = key !== "" && app.projects.some((p) => p.key === key && (p.entries.length > 0 || p.presets.length > 0 || p.agents.length > 0 || app.gui.folders.some((f) => pathKey(f) === key)));
   const recent = [...app.gui.folders, ...app.projects.map((p) => p.path)].filter((p, i, a) => a.findIndex((q) => pathKey(q) === pathKey(p)) === i).slice(0, 6);
 
   const pick = async () => {

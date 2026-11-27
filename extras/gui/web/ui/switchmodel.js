@@ -25,12 +25,15 @@ export function SwitchModelDialog({ app, onClose }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(/** @type {string | null} */ (null));
 
-  const others = e ? app.presetList.filter((p) => p.ok && p.id !== e.preset && p.id !== app.gui.chief && e.workdir !== null && pathKey(p.workdir) === pathKey(e.workdir)) : [];
+  // 能换成哪些预设（D112）：所有读得出的，当前预设和总管的那个除外。本项目绑定的在前，通用预设其次，别的项目的在后。
+  const rank = (/** @type {any} */ p) => (e && e.workdir !== null && p.workdir !== "" && pathKey(p.workdir) === pathKey(e.workdir) ? 0 : p.workdir === "" ? 1 : 2);
+  const others = e ? app.presetList.filter((p) => p.ok && p.id !== e.preset && p.id !== app.gui.chief).sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1)) : [];
   const running = e?.status === "running";
   const info2 = findModel(providers, model)?.model ?? null;
   const same = model === nowModel && thinking === nowThinking;
   const can = !!e && !running && !busy && (mode === "model" ? !same && model.trim() !== "" && !!info : other !== null);
-  const shown = e ? app.gui.names[e.preset] ?? e.preset : "";
+  // 长期 Agent 的显示名按记忆库记（D112），`e.name` 已经算好了。
+  const shown = e ? e.name : "";
 
   const pickModel = (/** @type {string} */ ref) => {
     setModel(ref);
@@ -53,7 +56,8 @@ export function SwitchModelDialog({ app, onClose }) {
         }
         app.rememberModel(model.trim()).catch(() => {});
       }
-      const npid = await app.fork(e.id, undefined, mode === "model" ? e.preset : (other ?? e.preset));
+      // 分叉时保留工作目录和记忆库（D112）：只换角色，不搬家、不换库。
+      const npid = await app.fork(e.id, undefined, mode === "model" ? e.preset : (other ?? e.preset), { workdir: e.workdir ?? undefined, memory: e.memoryNs });
       app.toast(`已分叉出 ${npid}，旧进程 ${e.id} 还在`);
       close();
     } catch (x) {
@@ -78,10 +82,10 @@ export function SwitchModelDialog({ app, onClose }) {
           </div>
           <p class="dnote">想保留进程 ID，用概况页里的“改这个会话”改模型，换段时生效。旧模型出故障时它换不了模型（交接说明要旧模型写），用这里。</p>
           ${running && html`<div class="callout">进程在跑，不能分叉。等这一轮结束，或者先停止。</div>`}
-          ${!info && mode === "model" && html`<div class="callout">预设 ${e.preset} 现在读不出，没法改它的模型。可以换同项目的另一个预设。</div>`}
+          ${!info && mode === "model" && html`<div class="callout">预设 ${e.preset} 现在读不出，没法改它的模型。可以换另一个预设。</div>`}
           <div class="sw-mode" role="group" aria-label="怎么换">
             <button type="button" aria-pressed=${mode === "model"} onClick=${() => setMode("model")}>改这个预设的模型</button>
-            <button type="button" aria-pressed=${mode === "preset"} onClick=${() => setMode("preset")}>换同项目的另一个预设</button>
+            <button type="button" aria-pressed=${mode === "preset"} onClick=${() => setMode("preset")}>换另一个预设</button>
           </div>
           ${mode === "model"
             ? html`<${Fragment}>
@@ -91,14 +95,14 @@ export function SwitchModelDialog({ app, onClose }) {
                 ${same && html`<p class="dnote">和这个进程现在的一样，没有可换的。</p>`}
               </${Fragment}>`
             : html`<${Fragment}>
-                <${SecHead} n="01" title="另一个预设" en="PRESET" right=${html`<span class="dnote" style="font-size:11px">同一个项目里的 ${others.length} 个</span>`} />
-                ${others.length === 0 && html`<div class="callout">这个项目里没有别的预设。先在“+ 预设”里建一个。</div>`}
+                <${SecHead} n="01" title="另一个预设" en="PRESET" right=${html`<span class="dnote" style="font-size:11px">能换的 ${others.length} 个</span>`} />
+                ${others.length === 0 && html`<div class="callout">没有别的预设能换。先在“+ 预设”里建一个。</div>`}
                 <div class="pgrid">
                   ${others.map((p) => {
                     if (!p.ok) return null;
                     return html`<button type="button" key=${p.id} class=${`pcard ${p.memory ? "" : "temp"}`} aria-pressed=${other === p.id} onClick=${() => setOther(p.id)}>
                       <span class="nm"><b>${app.gui.names[p.id] ?? p.id}</b>${app.gui.names[p.id] && html`<span class="mono">${p.id}</span>`}</span>
-                      <span class="tags"><span class="tag line">${p.memory ? "带记忆" : "不带记忆"}</span></span>
+                      <span class="tags"><span class="tag line">${p.workdir === "" ? "通用预设" : rank(p) === 0 ? "这个项目" : "别的项目"}</span><span class="tag line">${p.memory ? "带记忆" : "不带记忆"}</span></span>
                       <span class="cnt mono">${p.model}${p.thinking ? ` · ${p.thinking}` : ""}</span>
                     </button>`;
                   })}
@@ -110,7 +114,7 @@ export function SwitchModelDialog({ app, onClose }) {
             <li>旧进程留着。它的回信和它开的子进程，都留在旧进程那里。</li>
             ${mode === "model"
               ? html`<li>预设 ${e.preset} 也一起改成新模型：预设 ID 不变，记忆库还是同一个，以后新出生的会话也用新模型；其它在跑的会话不受影响。</li>`
-              : html`<li>新进程用所选预设的提示词和工具，记忆库也跟着所选预设走。${e.memory ? `预设 ${e.preset} 的文件不动。` : ""}</li>`}
+              : html`<li>新进程用所选预设的提示词和工具；工作目录还是 ${e.workdir ?? "原来的"}，记忆库还是 <span class="mono">${e.memoryNs ?? "不带记忆"}</span>。预设 ${e.preset} 的文件不动。</li>`}
           </ul>
           ${err !== null && html`<${CheckStrip} ok=${false} text=${err} />`}
           </${Fragment}>`}

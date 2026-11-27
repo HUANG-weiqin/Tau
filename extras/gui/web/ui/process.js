@@ -55,7 +55,7 @@ function Plate({ app, e }) {
         <div class="plate-top"><span class="tag">当前聚焦</span><span class="mono" style="font-size:11px">${app.project?.name ?? "总管"} / ${e.id}</span></div>
         <div class="plate-name">
           <h1 class=${e.kind === "temp" ? "small" : ""} title=${big}>${big}</h1>
-          <span class="plate-id">${e.preset}</span>
+          <span class="plate-id">${e.memoryNs !== null && e.memoryNs !== e.preset ? `${e.memoryNs} · ${e.preset}` : e.preset}</span>
         </div>
         ${e.kind === "temp" && title.note && html`<div class="mono" style="font-size:11px;margin-top:6px">${title.note}</div>`}
         <dl class="plate-tags">
@@ -63,6 +63,7 @@ function Plate({ app, e }) {
           ${error && html`<div><dt>上一轮</dt><dd class="w">出错</dd></div>`}
           ${e.self.phase.tag === "idle" && e.self.phase.ended && !error ? html`<div><dt>上一轮</dt><dd>${d.endedText}</dd></div>` : null}
           <div><dt>${lastLabel}</dt><dd class="mono">${d.dur}</dd></div>
+          ${e.memoryNs !== null && e.memoryNs !== e.preset && html`<div><dt>记忆库</dt><dd class="mono">${e.memoryNs}</dd></div>`}
           ${parent && html`<div><dt>父进程</dt><dd class="mono">${parent}</dd></div>`}
         </dl>
       </div>

@@ -50,9 +50,10 @@ export function stopOrder(all) {
 export function cleanPlan(all, o) {
   const byId = new Map(all.map((e) => [e.id, e]));
   const protectedIds = new Set(Object.values(o.state.current));
-  for (const preset of new Set(all.filter((e) => e.kind !== "temp").map((e) => e.preset))) {
+  // 一个长期 Agent（一个记忆库）保护一个当前进程（D112）：共用通用预设但挂了不同记忆库的，各自保护自己的。
+  for (const key of new Set(all.filter((e) => e.kind !== "temp").map((e) => e.memoryNs ?? e.preset))) {
     // 没读过最后动静的进程不参与：它们的时刻只能猜，猜错就会保护错的、放过在用的。
-    const c = currentOf(preset, all.filter((e) => e.kind !== "temp" && o.lastAt[e.id] !== undefined), o.state, o.lastAt);
+    const c = currentOf(key, all.filter((e) => e.kind !== "temp" && o.lastAt[e.id] !== undefined), o.state, o.lastAt);
     if (c) protectedIds.add(c.id);
   }
   const limit = o.state.cleanDays * 24 * 60 * 60 * 1000;

@@ -18,10 +18,14 @@ const CONTEXT_MAX_CHARS = 260;
 export interface PresetOk {
   id: string;
   ok: true;
+  /** 预设文件里写的工作目录。通用预设没写这一行，是空串（D112）。 */
   workdir: string;
   model: string;
   tools: string[];
+  /** 带记忆就成了长期 Agent：`memoryNs` 有值。 */
   memory: boolean;
+  /** 记忆库名（D112）：文件里写的 `memory`，没写时开了 memory 工具的老预设按预设 ID。没有记忆就没有这个键。 */
+  memoryNs?: string;
   thinking?: string;
   handoff?: number;
   options?: Record<string, unknown>;
@@ -80,14 +84,17 @@ function infoOf(id: string, r: Checked): PresetInfo {
   if (r.error !== null) return { id, ok: false, error: r.error };
   const s = r.snapshot;
   const tools: string[] = [...s.tools, ...s.toolDefs.map((d: { name: string }) => d.name)];
+  // 记忆库（D112）：快照里写了就用它，没写时开了 memory 工具的老预设按预设 ID。
+  const memoryNs: string | undefined = typeof s.memory === "string" && s.memory !== "" ? s.memory : tools.includes("memory") ? id : undefined;
   const { user, block } = splitPrompt(s.prompt);
   return {
     id,
     ok: true,
-    workdir: s.workdir,
+    workdir: typeof s.workdir === "string" ? s.workdir : "",
     model: s.model,
     tools,
-    memory: tools.includes("memory"),
+    memory: memoryNs !== undefined,
+    ...(memoryNs === undefined ? {} : { memoryNs }),
     prompt: user,
     agentsMd: stateOf(block),
     ...(s.thinking === undefined ? {} : { thinking: s.thinking }),
@@ -109,8 +116,9 @@ export async function listPresets(home: string, pipe: string): Promise<PresetInf
   return Promise.all(ids.map((id) => presetInfo(pipe, id)));
 }
 
+/** 预设文件里写着工作目录的那些。通用预设（没写 `workdir`）不属于任何项目，跳过（D112）。 */
 export async function presetWorkdirs(home: string, pipe: string): Promise<string[]> {
-  return (await listPresets(home, pipe)).flatMap((p) => (p.ok ? [p.workdir] : []));
+  return (await listPresets(home, pipe)).flatMap((p) => (p.ok && p.workdir !== "" ? [p.workdir] : []));
 }
 
 function line(name: string, v: unknown): string {
@@ -119,13 +127,76 @@ function line(name: string, v: unknown): string {
 }
 
 function presetId(raw: unknown): string {
-  if (typeof raw !== "string" || !/^[A-Za-z0-9._-]+$/.test(raw) || /^\.+$/.test(raw) || raw.endsWith(".")) throw new HttpError(400, "预设 ID 只许字母、数字、点、下划线和连字符");
+  return idName(raw, "预设 ID");
+}
+
+/** 预设 ID（也是新建预设的文件名）：只许字母、数字、点、下划线和连字符。 */
+function idName(raw: unknown, what: string): string {
+  if (typeof raw !== "string" || !/^[A-Za-z0-9._-]+$/.test(raw) || /^\.+$/.test(raw) || raw.endsWith(".")) throw new HttpError(400, `${what}只许字母、数字、点、下划线和连字符`);
   return raw;
 }
 
-/** 头部的可选字段，按写入顺序。`partial` 为真（改预设）时都可以不给，`null` 表示删掉这一行。 */
+/**
+ * 记忆库名的规则和内核的 `checkPresetId` 一样（D112）：不许斜杠、冒号、任何空白和控制字符，也不许 `..`。
+ * 中文预设 ID 是合法的，所以中文库名也合法。
+ */
+function nsName(raw: unknown): string {
+  if (typeof raw !== "string" || raw === "" || /[/\\:\s\x00-\x1f\x7f]|\.\./.test(raw)) throw new HttpError(400, "记忆库名不能含空格、斜杠、冒号、.. 或控制字符");
+  return raw;
+}
+
+/**
+ * 可选的工作目录：不写、`null`、去掉空白是空串，都是“没给”（通用预设）；
+ * 给了就要是不带换行的 Windows 绝对路径，目录还要在。
+ */
+function optionalWorkdir(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || /[\r\n]/.test(v)) throw new HttpError(400, "工作目录必须是单行的字符串");
+  const dir = v.trim();
+  if (dir === "") return null;
+  if (!isAbsoluteWinPath(dir)) throw new HttpError(400, "工作目录必须是绝对路径");
+  try {
+    if (!statSync(dir).isDirectory()) throw new Error();
+  } catch {
+    throw new HttpError(400, "工作目录不存在");
+  }
+  return dir;
+}
+
+/** 预设文本头部 `tools:` 那一行拆开的项（去空白、跳空项）。没有头部、没有这一行是 null。 */
+function toolsOf(text: string): string[] | null {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const lines = body.split(/\r?\n/);
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  if (end < 0) return null;
+  for (const l of lines.slice(1, end)) {
+    const i = l.indexOf(":");
+    if (i < 0 || l.slice(0, i).trim() !== "tools") continue;
+    return l
+      .slice(i + 1)
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => x !== "");
+  }
+  return null;
+}
+
+/** 可选的记忆库名：不写、`null`、空串都是“没有记忆”；给了就按内核的预设 ID 规则检查（中文也认）。 */
+function optionalMemory(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") throw new HttpError(400, "记忆库名必须是字符串");
+  const ns = v.trim();
+  return ns === "" ? null : nsName(ns);
+}
+
+/**
+ * 头部的可选字段，按写入顺序。`partial` 为真（改预设）时都可以不给，`null` 表示删掉这一行。
+ * 工作目录和记忆库（D112）只在改预设时走这里：新建时 `workdir`、`memory` 单独写在头部前面。
+ */
 function headFields(body: Record<string, unknown>, partial: boolean): [string, string | null][] {
   const out: [string, string | null][] = [];
+  if (partial && body.workdir !== undefined) out.push(["workdir", optionalWorkdir(body.workdir)]);
+  if (partial && body.memory !== undefined) out.push(["memory", optionalMemory(body.memory)]);
   if (!partial || body.model !== undefined) {
     const model = line("model", body.model);
     if (!/^[^/\s]+\/\S+$/.test(model)) throw new HttpError(400, "模型格式应为 <provider>/<model-id>");
@@ -184,19 +255,18 @@ function ensureLibraryTools(home: string, tools: unknown): void {
   for (const e of CATALOG) if (tools.includes(e.name) && readDef(dir, e.name) === null) installTool(home, { name: e.name });
 }
 
+/**
+ * 新建预设。`workdir` 和 `memory` 都可以不给（D112）：不写工作目录的预设是通用的，所有项目都能用。
+ * 给了工作目录就要是存在的 Windows 绝对路径。
+ */
 export function createPreset(home: string, body: Record<string, unknown>): void {
   const id = presetId(body.id);
-  const workdir = line("workdir", body.workdir);
-  if (!isAbsoluteWinPath(workdir)) throw new HttpError(400, "工作目录必须是绝对路径");
-  try {
-    if (!statSync(workdir).isDirectory()) throw new Error();
-  } catch {
-    throw new HttpError(400, "工作目录不存在");
-  }
+  const workdir = optionalWorkdir(body.workdir);
+  const memory = optionalMemory(body.memory);
   const fields = headFields(body, false);
   if (typeof body.prompt !== "string") throw new HttpError(400, "prompt 必须是字符串");
   ensureLibraryTools(home, body.tools);
-  const head = [`workdir: ${workdir}`, ...fields.map(([k, v]) => `${k}: ${v}`)];
+  const head = [...(workdir === null ? [] : [`workdir: ${workdir}`]), ...(memory === null ? [] : [`memory: ${memory}`]), ...fields.map(([k, v]) => `${k}: ${v}`)];
   const dir = path.join(home, "presets");
   mkdirSync(dir, { recursive: true });
   try {
@@ -239,8 +309,9 @@ function writeAtomic(file: string, data: string | Buffer): void {
 let updating: Promise<unknown> = Promise.resolve();
 
 /**
- * 改预设：只换收到的字段（model、thinking、tools、handoff、options、context、prompt）和 `agentsMd: false`。写临时文件再改名，
- * 写完立刻 check；读不出或起不来，改回旧文件，错误原文抛 422。预设 ID 和工作目录不能改。
+ * 改预设：只换收到的字段（model、workdir、memory、thinking、tools、handoff、options、context、prompt）和 `agentsMd: false`。
+ * 工作目录给 `null` 或空串就删掉那一行（变成通用预设），记忆库给 `null` 或空串就卸下记忆。写临时文件再改名，
+ * 写完立刻 check；读不出或起不来，改回旧文件，错误原文抛 422。预设 ID 不能改。
  * 一次只改一个，免得两次改动互相覆盖。
  */
 export function updatePreset(home: string, pipe: string, body: Record<string, unknown>): Promise<PresetOk> {
@@ -263,6 +334,12 @@ async function doUpdate(home: string, pipe: string, body: Record<string, unknown
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new HttpError(404, `没有这个预设：${id}`);
     throw e;
+  }
+  // 记忆库给 `null`（或空串）是“卸下记忆”，又没给 `tools`：原文件 `tools:` 一行里的 memory 也一起去掉。
+  // 只删 `memory:` 行会读回“按预设 ID 算库名”，那不是卸下记忆；显式传了 tools 就按传的写。
+  if (body.tools === undefined && body.memory !== undefined && optionalMemory(body.memory) === null) {
+    const items = toolsOf(old.toString("utf8"));
+    if (items !== null) fields.push(["tools", items.filter((t) => t !== "memory").join(", ")]);
   }
   writeAtomic(file, patchPreset(old.toString("utf8"), fields, body.prompt as string | undefined, drop));
   let info: PresetInfo | undefined;

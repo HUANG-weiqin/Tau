@@ -490,6 +490,9 @@ test("预设：读得出、读不出、能不能启动都和 start 一致；带 
   mkdirSync(join(e.home, "tools"), { recursive: true });
   writeFileSync(join(e.home, "tools", "mytool.json"), JSON.stringify({ description: "d", parameters: { type: "object", properties: {} }, command: "echo" }));
   p("good", `---\nworkdir: ${e.work}\nmodel: ${m}\ntools: read, bash, memory, mytool\nthinking: low\nhandoff: 150000\noptions: {"temperature":0.2}\n---\n提示词\n`);
+  // 通用预设（没写 workdir，D112）和写了 memory 的预设。
+  p("general", `---\nmodel: ${m}\ntools: read\n---\n通用角色\n`);
+  p("shared", `---\nmodel: ${m}\ntools: read, memory\nmemory: lib-x\n---\n挂别人的库\n`);
   p("crlf", `---\r\nworkdir: ${e.work}\r\nmodel: ${m}\r\ntools: read\r\n---\r\n提示词\r\n`);
   p("bom", `﻿---\nworkdir: ${e.work}\nmodel: ${m}\ntools:\n---\n`);
   p("unknown", `---\nworkdir: ${e.work}\nmodel: ${m}\ntools: read\ncolor: red\n---\n`);
@@ -505,14 +508,19 @@ test("预设：读得出、读不出、能不能启动都和 start 一致；带 
   const r = await post(e.port, "/api/presets", {});
   assert.equal(r.status, 200);
   const byId = new Map<string, any>(r.json.presets.map((x: any) => [x.id, x]));
-  assert.deepEqual([...byId.keys()].sort(), ["badopt", "bom", "crlf", "good", "missing", "nodir", "nofm", "nomodel", "notool", "relative", "tiny", "unknown"]);
-  assert.deepEqual(byId.get("good"), { id: "good", ok: true, workdir: e.work, model: m, tools: ["read", "bash", "memory", "mytool"], memory: true, prompt: "提示词", agentsMd: "none", thinking: "low", handoff: 150000, options: { temperature: 0.2 } });
+  assert.deepEqual([...byId.keys()].sort(), ["badopt", "bom", "crlf", "general", "good", "missing", "nodir", "nofm", "nomodel", "notool", "relative", "shared", "tiny", "unknown"]);
+  assert.deepEqual(byId.get("good"), { id: "good", ok: true, workdir: e.work, model: m, tools: ["read", "bash", "memory", "mytool"], memory: true, memoryNs: "good", prompt: "提示词", agentsMd: "none", thinking: "low", handoff: 150000, options: { temperature: 0.2 } });
+  // 通用预设：工作目录是空串，没有记忆就没有 memoryNs。
+  assert.deepEqual(byId.get("general"), { id: "general", ok: true, workdir: "", model: m, tools: ["read"], memory: false, prompt: "通用角色", agentsMd: "none" });
+  // 写了 memory 的预设：库名用它，不是预设 ID。
+  assert.deepEqual([byId.get("shared").memory, byId.get("shared").memoryNs], [true, "lib-x"]);
   assert.deepEqual(byId.get("crlf"), { id: "crlf", ok: true, workdir: e.work, model: m, tools: ["read"], memory: false, prompt: "提示词", agentsMd: "none" });
   assert.deepEqual(byId.get("bom").tools, []);
   assert.match(byId.get("unknown").error, /color/);
   // 读不出和装不下：错误文字一字不差，和 start 回的一样；读得出的，start 也起得来。
   for (const [id, info] of byId) {
-    const started = lines(await post(e.port, "/api/tau", { op: "start", preset: id, text: "hi", id: `t-${id}` }))[0];
+    // 通用预设没有工作目录：启动时给一个。
+    const started = lines(await post(e.port, "/api/tau", { op: "start", preset: id, text: "hi", id: `t-${id}`, ...(info.ok && info.workdir === "" ? { workdir: e.work } : {}) }))[0];
     if (info.ok) {
       assert.equal(started.type, "receipt", id);
       continue;
@@ -560,7 +568,7 @@ test("新建预设：只写认识的字段；不覆盖已有的；ID 和工作�
   for (const id of ["", "../evil", "a/b", "a\\b", "..", ".", "a b", "x:y", "a.", "中文", 7, undefined]) {
     assert.equal((await post(e.port, "/api/presets/create", { ...base, id })).status, 400, JSON.stringify(id));
   }
-  for (const workdir of ["rel/dir", "/abs/nodrive", join(e.dir, "nope"), join(e.work, "..", "nope"), "", 5]) {
+  for (const workdir of ["rel/dir", "/abs/nodrive", join(e.dir, "nope"), join(e.work, "..", "nope"), 5, "C:\\a\nb"]) {
     assert.equal((await post(e.port, "/api/presets/create", { ...base, id: "w", workdir })).status, 400, JSON.stringify(workdir));
   }
   for (const patch of [{ model: "nomodel" }, { model: "a/b\nx: y" }, { tools: "read" }, { tools: ["a,b"] }, { thinking: "huge" }, { prompt: 3 }]) {
@@ -1243,11 +1251,27 @@ test("改预设：只换收到的字段，别的行、顺序、换行符、正�
   assert.equal(r4.status, 200, r4.text);
   assert.equal(read(e, "crlf"), `﻿---\r\nworkdir: ${e.work}\r\nmodel: ${e.model}\r\ntools: read\r\nthinking: medium\r\n---\r\n正文\r\n`);
 
-  // ID 和工作目录不能改：body 里的 workdir 被忽略。没有临时文件留下。
+  // ID 不能改；工作目录和记忆库能改（D112）：给了就要是存在的绝对路径，`null` 删掉那一行。
   const before = read(e, "a");
-  const r5 = await upd(e, { id: "a", workdir: join(e.dir, "elsewhere"), model: e.model });
+  assert.equal((await upd(e, { id: "a", workdir: join(e.dir, "elsewhere") })).status, 400, "目录不存在");
+  assert.equal((await upd(e, { id: "a", workdir: "rel/dir" })).status, 400, "不是绝对路径");
+  assert.equal(read(e, "a"), before, "出错的不动文件");
+  assert.equal((await upd(e, { id: "a", memory: "lib-x" })).status, 200);
+  assert.ok(read(e, "a").includes("\nmemory: lib-x\n"), "记忆库写在头部");
+  assert.equal((await upd(e, { id: "a", memory: null })).status, 200);
+  assert.ok(!read(e, "a").includes("memory: lib-x"), "null 删掉那一行");
+  // 换了工作目录：文件里那一行跟着换；清空就是改成通用预设。
+  const other = join(e.dir, "other");
+  mkdirSync(other);
+  const r5 = await upd(e, { id: "a", workdir: other });
   assert.equal(r5.status, 200, r5.text);
-  assert.equal(read(e, "a"), before);
+  assert.equal(r5.json.preset.workdir, other);
+  assert.ok(read(e, "a").includes(`\nworkdir: ${other}\n`));
+  const r6 = await upd(e, { id: "a", workdir: null });
+  assert.equal(r6.status, 200, r6.text);
+  assert.equal(r6.json.preset.workdir, "");
+  assert.ok(!read(e, "a").includes("workdir:"), "删掉那一行就是通用预设");
+  assert.equal((await upd(e, { id: "a", workdir: "" })).status, 200, "空串也算没给");
   assert.deepEqual(listDir(join(e.home, "presets")).sort(), ["a.md", "crlf.md"]);
 });
 
@@ -1314,4 +1338,90 @@ test("新建预设：也收 thinking、handoff、options、context，写成一�
     assert.equal((await post(e.port, "/api/presets/create", { ...base, id: "w", ...patch })).status, 400, JSON.stringify(patch));
   }
   assert.deepEqual(listDir(join(e.home, "presets")), ["n.md"]);
+});
+
+// 通用预设和记忆库（D112）
+
+test("新建预设：不写工作目录就是通用预设；写了 memory 就写成一行；两样都能改和删", async (t) => {
+  const e = await setupBridge(t, { service: true });
+  const base = { model: e.model, tools: ["read"], prompt: "p" };
+  // 省略、null、空白都是“没给”：文件里没有 workdir 那一行。
+  for (const [id, workdir] of [["gen-a", undefined], ["gen-b", null], ["gen-c", "  "]] as [string, unknown][]) {
+    const r = await post(e.port, "/api/presets/create", { ...base, id, ...(workdir === undefined ? {} : { workdir }) });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(read(e, id), `---\nmodel: ${e.model}\ntools: read\n---\np\n`, id);
+  }
+  // 显式记忆库：写在 model 前面的 memory 一行；列表里库名就是它，不是预设 ID。
+  const mem = await post(e.port, "/api/presets/create", { ...base, id: "mem", memory: "shared" });
+  assert.equal(mem.status, 200, mem.text);
+  assert.equal(read(e, "mem"), `---\nmemory: shared\nmodel: ${e.model}\ntools: read\n---\np\n`);
+  // 工作目录和记忆库一起给。
+  const both = await post(e.port, "/api/presets/create", { ...base, id: "both", workdir: e.work, memory: "lib" });
+  assert.equal(both.status, 200, both.text);
+  assert.equal(read(e, "both"), `---\nworkdir: ${e.work}\nmemory: lib\nmodel: ${e.model}\ntools: read\n---\np\n`);
+  // 库名的规则和内核的预设 ID 一样：中文、点结尾都合法。
+  for (const memory of ["a/b", "a b", "a:b", "..", "a\\b", 5]) {
+    assert.equal((await post(e.port, "/api/presets/create", { ...base, id: "w", memory })).status, 400, JSON.stringify(memory));
+  }
+  assert.equal((await post(e.port, "/api/presets/create", { ...base, id: "dot", memory: "x." })).status, 200, "点结尾合法");
+
+  const byId = new Map<string, any>((await post(e.port, "/api/presets", {})).json.presets.map((x: any) => [x.id, x]));
+  assert.deepEqual([byId.get("gen-a").workdir, byId.get("gen-a").memory, byId.get("gen-a").memoryNs], ["", false, undefined]);
+  assert.deepEqual([byId.get("mem").memory, byId.get("mem").memoryNs], [true, "shared"]);
+  assert.deepEqual([byId.get("both").workdir, byId.get("both").memoryNs], [e.work, "lib"]);
+
+  // 改：把通用预设绑到一个项目、挂上别的库；再都清掉。
+  const bound = await upd(e, { id: "gen-a", workdir: e.work, memory: "lib" });
+  assert.equal(bound.status, 200, bound.text);
+  assert.deepEqual([bound.json.preset.workdir, bound.json.preset.memoryNs], [e.work, "lib"]);
+  assert.ok(read(e, "gen-a").includes(`\nworkdir: ${e.work}\nmemory: lib\n`));
+  const plain = await upd(e, { id: "gen-a", workdir: null, memory: null });
+  assert.equal(plain.status, 200, plain.text);
+  assert.deepEqual([plain.json.preset.workdir, plain.json.preset.memory], ["", false]);
+  assert.equal(read(e, "gen-a"), `---\nmodel: ${e.model}\ntools: read\n---\np\n`);
+});
+
+test("改预设：memory 给 null 又没给 tools 就是真卸下记忆；显式传 tools 就按传的写", async (t) => {
+  const e = await setupBridge(t, { service: true });
+  const file = `---\nmodel: ${e.model}\ntools: read, memory\nmemory: custom\n---\np\n`;
+  writeFileSync(join(e.home, "presets", "m.md"), file);
+  // 只发 memory: null：memory: 行和 tools 里的 memory 一起去掉，不然会读回“按预设 ID 算库名”。
+  const off = await upd(e, { id: "m", memory: null });
+  assert.equal(off.status, 200, off.text);
+  assert.deepEqual([off.json.preset.memory, off.json.preset.memoryNs], [false, undefined]);
+  assert.deepEqual(off.json.preset.tools, ["read"]);
+  assert.equal(read(e, "m"), `---\nmodel: ${e.model}\ntools: read\n---\np\n`);
+
+  // 显式传了 tools：只删 memory: 行，工具里还留着 memory，就是回到“按预设 ID”。
+  writeFileSync(join(e.home, "presets", "keep.md"), file);
+  const back = await upd(e, { id: "keep", memory: null, tools: ["read", "memory"] });
+  assert.equal(back.status, 200, back.text);
+  assert.deepEqual([back.json.preset.memory, back.json.preset.memoryNs], [true, "keep"]);
+  assert.ok(!read(e, "keep").includes("memory: custom"));
+
+  // 中文库名：和预设 ID 同一条规则，合法。
+  const cn = await post(e.port, "/api/presets/create", { id: "cn", model: e.model, tools: ["read"], prompt: "p", memory: "我的-库" });
+  assert.equal(cn.status, 200, cn.text);
+  assert.equal(read(e, "cn"), `---\nmemory: 我的-库\nmodel: ${e.model}\ntools: read\n---\np\n`);
+  const listed = (await post(e.port, "/api/presets", {})).json.presets.find((x: any) => x.id === "cn");
+  assert.deepEqual([listed.memory, listed.memoryNs], [true, "我的-库"]);
+  // 空格、斜杠、冒号、.. 还是不认。
+  for (const memory of ["有 空格", "a/b", "a\\b", "a:b", ".."]) {
+    assert.equal((await post(e.port, "/api/presets/create", { id: "w", model: e.model, tools: ["read"], prompt: "p", memory })).status, 400, memory);
+  }
+});
+
+test("git：界面数据里长期 Agent 槽位的工作目录也是已知目录（进程都删光了也认得）", async (t) => {
+  const e = await setupBridge(t, { service: true });
+  const repo = join(e.dir, "slot-repo");
+  mkdirSync(repo);
+  sh(repo, "init", "-b", "main");
+  const git = () => post(e.port, "/api/git", { workdir: repo, what: "status" });
+  assert.equal((await git()).status, 403, "还不在任何来源里");
+  const set = await post(e.port, "/api/state", { set: { agents: [{ workdir: repo, memory: "lib", preset: "gen" }] } });
+  assert.equal(set.status, 200, set.text);
+  assert.equal((await git()).status, 200);
+  // 坏项不算：没有 workdir 的槽位不进已知目录。
+  await post(e.port, "/api/state", { set: { agents: [{ memory: "lib", preset: "gen" }, 7] } });
+  assert.equal((await git()).status, 403);
 });
