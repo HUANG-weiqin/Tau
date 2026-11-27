@@ -27,6 +27,28 @@ test("format：空列表和有内容", () => {
   assert.match(s, /共 2 个预设/);
   assert.match(s, /- r：你是审查员，只读。\n {2}model a\/b；tools read, bash；workdir E:\/tau/);
   assert.match(s, /- e：（正文是空的）/);
+  assert.match(s, /model m；tools \?；workdir 通用/);
+});
+
+test("summarize：没写 workdir 行是通用预设（空串），写了空行或文件头坏了是“?”；memory 有就带上", () => {
+  assert.deepEqual(summarize("g", "---\nmodel: m\ntools: read\n---\n通用。\n"), { id: "g", model: "m", tools: "read", workdir: "", summary: "通用。" });
+  assert.equal(summarize("g", "---\nworkdir:\nmodel: m\n---\nx\n").workdir, "?");
+  assert.equal(summarize("g", "没有头部").workdir, "?");
+  assert.equal(summarize("g", "---\nmodel: m\n---\nx\n").memory, undefined);
+  assert.equal(summarize("g", "没有头部").memory, undefined);
+  assert.equal(summarize("g", "---\nworkdir: E:/x\nmemory: shared\nmodel: m\n---\nx\n").memory, "shared");
+  assert.equal(summarize("g", "---\nworkdir: E:/x\nmemory:\nmodel: m\n---\nx\n").memory, "?");
+});
+
+test("format：通用预设写“workdir 通用”，坏预设写“?”，有 memory 的附在行尾", () => {
+  const s = format([
+    summarize("g", "---\nmodel: m\ntools: read\n---\nx\n"),
+    summarize("bad", "没有头部"),
+    summarize("mem", "---\nworkdir: E:/x\nmodel: m\ntools: read\nmemory: shared\n---\nx\n"),
+  ]);
+  assert.ok(s.includes("model m；tools read；workdir 通用\n"), s);
+  assert.ok(s.includes("model ?；tools ?；workdir ?\n"), s);
+  assert.ok(s.endsWith("model m；tools read；workdir E:/x；memory shared"), s);
 });
 
 test("脚本：按 ID 排序，跳过非 .md 和不合法的文件名；没有目录就说没有预设", () => {

@@ -18,7 +18,10 @@ const SEARCH_TOOLS = ["grep", "glob", "ls", "find", "list_files", "search_files"
 
 export interface CreateFields {
   id: string;
-  workdir: string;
+  /** 没写就是通用预设：启动或 `spawn` 时再给工作目录。 */
+  workdir?: string;
+  /** 默认记忆库的命名空间；没写就按工具和预设 ID 定。 */
+  memory?: string;
   model: string;
   tools: string[];
   prompt: string;
@@ -44,6 +47,13 @@ function defaultEnv(): Env {
 function singleLine(name: string, v: unknown): string {
   if (typeof v !== "string" || v.trim() === "" || /[\r\n]/.test(v)) throw new Fail(`${name} 必须是单行的非空字符串。`);
   return v.trim();
+}
+
+/** 可选的单行值：不写、或者去空白后是空串，都是 undefined（通用预设的 workdir、默认记忆库都可以不写）。 */
+function optionalLine(name: string, v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") throw new Fail(`${name} 必须是单行的字符串。`);
+  return v.trim() === "" ? undefined : singleLine(name, v);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -101,14 +111,24 @@ function normTools(raw: unknown, toolsDir: string): string[] {
 export function parseCreateArgs(args: Record<string, unknown>, env: Env = defaultEnv()): CreateFields {
   const id = checkPresetId(typeof args.id === "string" ? presetIdOf(args.id, env.presetsDir) : args.id);
   if (id !== args.id) note(`id ${String(args.id)} 当作 ${id}`);
-  const rawWorkdir = singleLine("workdir", args.workdir);
-  const workdir = winPathOf(rawWorkdir, env.cwd, env.home);
-  if (workdir !== rawWorkdir) note(`workdir ${rawWorkdir} 当作 ${workdir}`);
-  if (!isAbsoluteWinPath(workdir)) throw new Fail(`workdir 要写 Windows 绝对路径，例如 E:/tau，收到 ${rawWorkdir}。`);
-  try {
-    if (!statSync(workdir).isDirectory()) throw new Error();
-  } catch {
-    throw new Fail(missingDir(workdir));
+  const rawWorkdir = optionalLine("workdir", args.workdir);
+  let workdir: string | undefined;
+  if (rawWorkdir !== undefined) {
+    const w = winPathOf(rawWorkdir, env.cwd, env.home);
+    if (w !== rawWorkdir) note(`workdir ${rawWorkdir} 当作 ${w}`);
+    if (!isAbsoluteWinPath(w)) throw new Fail(`workdir 要写 Windows 绝对路径，例如 E:/tau，收到 ${rawWorkdir}。`);
+    try {
+      if (!statSync(w).isDirectory()) throw new Error();
+    } catch {
+      throw new Fail(missingDir(w));
+    }
+    workdir = w;
+  }
+  const rawMemory = optionalLine("memory", args.memory);
+  let memory: string | undefined;
+  if (rawMemory !== undefined) {
+    if (rawMemory !== args.memory) note(`memory ${JSON.stringify(args.memory)} 当作 ${rawMemory}`);
+    memory = checkPresetId(rawMemory);
   }
   const model = singleLine("model", args.model);
   if (!/^[^/\s]+\/\S+$/.test(model)) throw new Fail(`model 格式应为 <provider>/<model-id>，收到 ${model}。list_presets 的 model 一栏就是这种写法。`);
@@ -154,13 +174,14 @@ export function parseCreateArgs(args: Record<string, unknown>, env: Env = defaul
     if (items.length > 0) context = items;
   }
 
-  return { id, workdir, model, tools, prompt: args.prompt, thinking, handoff, options, context };
+  return { id, workdir, memory, model, tools, prompt: args.prompt, thinking, handoff, options, context };
 }
 
-/** 渲染成标准预设 Markdown 文本。 */
+/** 渲染成标准预设 Markdown 文本。通用预设不写 `workdir:` 行，默认记忆库不写 `memory:` 行。 */
 export function formatPresetMarkdown(f: CreateFields): string {
   const head = [
-    `workdir: ${f.workdir}`,
+    ...(f.workdir === undefined ? [] : [`workdir: ${f.workdir}`]),
+    ...(f.memory === undefined ? [] : [`memory: ${f.memory}`]),
     `model: ${f.model}`,
     `tools: ${f.tools.join(", ")}`,
     ...(f.thinking === undefined ? [] : [`thinking: ${f.thinking}`]),
@@ -284,7 +305,7 @@ export async function createPreset(
   const win = typeof snap?.contextWindow === "number" ? `（上下文窗口 ${snap.contextWindow}）` : "";
   return [
     `已创建并校验预设 ${fields.id}（${file}）：`,
-    `model ${fields.model}${win}；tools ${toolList}；workdir ${fields.workdir}`,
+    `model ${fields.model}${win}；tools ${toolList}；workdir ${fields.workdir ?? "（通用）"}${fields.memory === undefined ? "" : `；memory ${fields.memory}`}`,
   ].join("\n");
 }
 

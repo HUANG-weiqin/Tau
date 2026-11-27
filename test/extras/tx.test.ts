@@ -78,6 +78,9 @@ before(async () => {
   writeFileSync(join(home, ".tau", "presets", "t.md"), `---\nworkdir: ${work}\nmodel: ${model}\ntools: bash\n---\n你是测试助手。\n`);
   writeFileSync(join(home, ".tau", "presets", "u.md"), `---\nworkdir: ${work}\nmodel: ${model}\ntools: bash\n---\n另一个测试助手。\n`);
   writeFileSync(join(home, ".tau", "presets", "p.md"), `---\nworkdir: ${work}\nmodel: ${model}\ntools: bash, agents\n---\n会派子进程的助手。\n`);
+  // 通用预设：不写 workdir，启动时用 --workdir 给。m 默认挂 shared-lib 这个记忆库。
+  writeFileSync(join(home, ".tau", "presets", "g.md"), `---\nmodel: ${model}\ntools: bash\n---\n通用测试助手。\n`);
+  writeFileSync(join(home, ".tau", "presets", "m.md"), `---\nworkdir: ${work}\nmemory: shared-lib\nmodel: ${model}\ntools: bash\n---\n带记忆的测试助手。\n`);
   svc = await serve({ pipe, dbPath: join(dir, "tau.db"), presetsDir: join(home, ".tau", "presets"), toolsDir: join(home, ".tau", "tools"), models, memory: sqliteMemory });
 });
 
@@ -190,6 +193,10 @@ describe("最终回复和 ps 行", () => {
     assert.ok(!line.includes("用量"), line);
     const idle = psLine({ ...self, parent: undefined, phase: { tag: "idle", ended: "done" } } as any);
     assert.ok(idle.includes("idle(done)") && idle.includes("父 -") && idle.includes("排队 0") && idle.includes("后台 0") && idle.includes("子进程 0"), idle);
+    assert.ok(!line.includes("记忆"), line);
+    const withMem = psLine({ ...self, memory: "lib" } as any);
+    assert.ok(withMem.includes("记忆 lib"), withMem);
+    assert.ok(withMem.startsWith("ab  t  记忆 lib  等工具"), withMem);
   });
 });
 
@@ -200,7 +207,7 @@ describe("帮助和用法", () => {
     for (const args of [[], ["help"]]) {
       const r = await tx(args);
       assert.equal(r.code, 0);
-      for (const s of ["tx start", "tx post", "tx wait", "tx result", "tx ps", "tx history", "tx stop", "tx rm", "tx fork", "tx presets", "tx req", "<<'EOF'", "inspect", "check", "memory_write", "reconfigure", "prune", "sweep", "backup", "blob", "watch", "~/.tau/presets/<id>.md", "~/.tau/tools/<name>.json", "[Console]::OutputEncoding", "$OutputEncoding = [Text.UTF8Encoding]::new($false)", "@'", "tx.cmd", "main.ts", "--timeout 10", "后台命令"]) {
+      for (const s of ["tx start", "tx post", "tx wait", "tx result", "tx ps", "tx history", "tx stop", "tx rm", "tx fork", "tx presets", "tx req", "<<'EOF'", "inspect", "check", "memory_write", "reconfigure", "prune", "sweep", "backup", "blob", "watch", "~/.tau/presets/<id>.md", "~/.tau/tools/<name>.json", "[Console]::OutputEncoding", "$OutputEncoding = [Text.UTF8Encoding]::new($false)", "@'", "tx.cmd", "main.ts", "--timeout 10", "后台命令", "--memory", "--no-memory"]) {
         assert.ok(r.out.includes(s), `用法里没有 ${s}`);
       }
       const root = join(REPO).replace(/\\/g, "/");
@@ -216,7 +223,7 @@ describe("帮助和用法", () => {
   });
   test("选项写在位置参数后面：用法错误；等号写法也是；没发出请求", async () => {
     const before = (await ask({ op: "ps" }))[0].processes.length;
-    for (const args of [["start", "t", "任务", "--id", "zz1"], ["start", "t", "任务", "--id=zz1"], ["start", "t", "任务", "--workdir", "x"], ["post", "x", "hi", "--handoff"], ["wait", "x", "--any"], ["history", "x", "--last", "3"], ["fork", "x", "--before", "1"]]) {
+    for (const args of [["start", "t", "任务", "--id", "zz1"], ["start", "t", "任务", "--id=zz1"], ["start", "t", "任务", "--workdir", "x"], ["start", "t", "任务", "--memory", "x"], ["fork", "x", "--no-memory"], ["post", "x", "hi", "--handoff"], ["wait", "x", "--any"], ["history", "x", "--last", "3"], ["fork", "x", "--before", "1"]]) {
       const r = await tx(args);
       assert.equal(r.code, 2, `${args.join(" ")}：${r.err}`);
       assert.match(r.err, /挪到/);
@@ -316,6 +323,50 @@ describe("start", () => {
     assert.equal(miss.code, 2);
     assert.equal((await ask({ op: "inspect", process: id2 })).at(-1).type, "error");
     assert.equal((await tx(["start", "--image", "/tmp/a.png", "t", "x"])).code, 2);
+  });
+  test("--workdir --memory 启动通用预设：工作目录和记忆库都是这次给的，ps 里有“记忆”", async () => {
+    const id = newId();
+    const r = await tx(["start", "--id", id, "--workdir", work, "--memory", "lib1", "g", "你好"]);
+    assert.equal(r.code, 0, r.err);
+    const rec = (await ask({ op: "inspect", process: id })).find((x) => x.type === "process");
+    assert.equal(rec.process.preset.memory, "lib1");
+    assert.ok(rec.process.preset.tools.includes("memory"), "挂了库就有记忆工具");
+    assert.equal(rec.process.preset.workdir.toLowerCase(), work.toLowerCase());
+    assert.match((await tx(["ps", id])).out, /记忆 lib1/);
+  });
+  test("通用预设不给 --workdir：退出码 1，提示启动时给", async () => {
+    const r = await tx(["start", "g", "x"]);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /没有工作目录/);
+  });
+  test("--no-memory 卸下预设默认的记忆库；不给就照预设挂上", async () => {
+    const kept = newId();
+    assert.equal((await tx(["start", "--id", kept, "m", "你好"])).code, 0);
+    const a = (await ask({ op: "inspect", process: kept })).find((x) => x.type === "process");
+    assert.equal(a.process.preset.memory, "shared-lib");
+    const bare = newId();
+    assert.equal((await tx(["start", "--id", bare, "--no-memory", "m", "你好"])).code, 0);
+    const b = (await ask({ op: "inspect", process: bare })).find((x) => x.type === "process");
+    assert.equal(b.process.preset.memory, undefined);
+    assert.ok(!b.process.preset.tools.includes("memory"), "没有记忆库就没有记忆工具");
+    assert.ok(!(await tx(["ps", bare])).out.includes("记忆"));
+  });
+  test("--memory 和 --no-memory 互斥，--memory 空串提示改用 --no-memory：退出码 2，没发请求", async () => {
+    const before = (await ask({ op: "ps" }))[0].processes.length;
+    const cases = [
+      ["start", "--memory", "a", "--no-memory", "g", "x"],
+      ["start", "--no-memory", "--memory", "a", "g", "x"],
+      ["start", "--memory", "", "g", "x"],
+      ["start", "--memory", "   ", "g", "x"],
+      ["fork", "--memory", "a", "--no-memory", "someid"],
+      ["fork", "--memory", "", "someid"],
+    ];
+    for (const args of cases) {
+      const r = await tx(args);
+      assert.equal(r.code, 2, `${args.join(" ")}：${r.err}`);
+      assert.match(r.err, /--no-memory/, args.join(" "));
+    }
+    assert.equal((await ask({ op: "ps" }))[0].processes.length, before);
   });
   test("预设拼错：退出码 1，列出现有的预设；ID 重复：退出码 1", async () => {
     const r = await tx(["start", "tt", "x"]);
@@ -561,6 +612,40 @@ describe("stop、rm、fork、presets", () => {
     assert.equal((await tx(["fork", "--before", "0", run])).code, 0);
     assert.equal((await tx(["fork", "nonexist"])).code, 1);
     await stopAll(run);
+  });
+  test("fork --workdir --memory：新进程换工作目录、挂指定的记忆库；--no-memory 卸下记忆", async () => {
+    const src = await startProc("第一句");
+    await tx(["wait", src]);
+    const sub = join(work, "fsub");
+    mkdirSync(sub, { recursive: true });
+    const id = newId();
+    const r = await tx(["fork", "--id", id, "--before", "0", "--workdir", sub, "--memory", "fork-lib", src]);
+    assert.equal(r.code, 0, r.err);
+    const rec = (await ask({ op: "inspect", process: id })).find((x) => x.type === "process");
+    assert.equal(rec.process.preset.memory, "fork-lib");
+    assert.equal(rec.process.preset.workdir.toLowerCase(), sub.toLowerCase());
+    assert.ok(rec.process.preset.tools.includes("memory"));
+    assert.match((await tx(["ps", id])).out, /记忆 fork-lib/);
+
+    const memSrc = newId();
+    assert.equal((await tx(["start", "--id", memSrc, "m", "一"])).code, 0);
+    await tx(["wait", memSrc]);
+    const id2 = newId();
+    const r2 = await tx(["fork", "--id", id2, "--before", "0", "--no-memory", memSrc]);
+    assert.equal(r2.code, 0, r2.err);
+    const rec2 = (await ask({ op: "inspect", process: id2 })).find((x) => x.type === "process");
+    assert.equal(rec2.process.preset.memory, undefined);
+    assert.ok(!rec2.process.preset.tools.includes("memory"));
+    assert.ok(!(await tx(["ps", id2])).out.includes("记忆"));
+  });
+  test("ps：挂了记忆库的进程那一行有“记忆 <ns>”，没挂的没有", async () => {
+    const id = newId();
+    assert.equal((await tx(["start", "--id", id, "--workdir", work, "--memory", "pslib", "g", "一"])).code, 0);
+    await tx(["wait", id]);
+    assert.match((await tx(["ps", id])).out, /记忆 pslib/);
+    const plain = await startProc("二");
+    await tx(["wait", plain]);
+    assert.ok(!(await tx(["ps", plain])).out.includes("记忆"));
   });
   test("presets：每个预设一行，ID 和一句说明", async () => {
     const r = await tx(["presets"]);

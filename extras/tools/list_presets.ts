@@ -10,7 +10,10 @@ export interface Row {
   id: string;
   model: string;
   tools: string;
+  /** 通用预设（文件里没写 `workdir:` 行）是空串；写了但值是空的、或者文件头坏了是“?”。 */
   workdir: string;
+  /** 默认记忆库的命名空间；文件里没写 `memory:` 行（或者文件头坏了）就没有这个键。 */
+  memory?: string;
   /** 正文第一个非空行：预设作者写的“你是谁”。 */
   summary: string;
 }
@@ -25,13 +28,26 @@ export function summarize(id: string, text: string): Row {
     if (i > 0) head.set(line.slice(0, i).trim(), line.slice(i + 1).trim());
   }
   const body = (end < 0 ? lines : lines.slice(end + 1)).find((l) => l.trim() !== "") ?? "";
-  return { id, model: head.get("model") ?? "?", tools: head.get("tools") ?? "?", workdir: head.get("workdir") ?? "?", summary: cut(body.trim(), SUMMARY_CHARS) };
+  // 文件头合法才谈得上“没写”：没写 workdir 行是通用预设（空串），写了空行是不合格（“?”）。
+  const wd = head.get("workdir");
+  const workdir = end < 0 ? "?" : wd === undefined ? "" : wd === "" ? "?" : wd;
+  const mem = head.get("memory");
+  return {
+    id,
+    model: head.get("model") ?? "?",
+    tools: head.get("tools") ?? "?",
+    workdir,
+    ...(end < 0 || mem === undefined ? {} : { memory: mem === "" ? "?" : mem }),
+    summary: cut(body.trim(), SUMMARY_CHARS),
+  };
 }
 
 export function format(rows: Row[]): string {
   if (rows.length === 0) return "没有预设。";
   const out = [`共 ${rows.length} 个预设。spawn 的 preset 填下面的 ID：`];
-  for (const r of rows) out.push(`- ${r.id}：${r.summary === "" ? "（正文是空的）" : r.summary}`, `  model ${r.model}；tools ${r.tools}；workdir ${r.workdir}`);
+  for (const r of rows) {
+    out.push(`- ${r.id}：${r.summary === "" ? "（正文是空的）" : r.summary}`, `  model ${r.model}；tools ${r.tools}；workdir ${r.workdir === "" ? "通用" : r.workdir}${r.memory === undefined ? "" : `；memory ${r.memory}`}`);
+  }
   return out.join("\n");
 }
 

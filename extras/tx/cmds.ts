@@ -7,6 +7,7 @@ import { describe } from "../tools/peek.ts";
 import { presetsDir } from "../tools/presets.ts";
 import { phaseText } from "../tools/wait.ts";
 import { Exit, bodyOf, ids, intOpt, parse, usage, winPath } from "./args.ts";
+import type { Parsed } from "./args.ts";
 import { ask, idHint, receipt, withIdHint } from "./net.ts";
 
 export interface Ctx {
@@ -46,6 +47,21 @@ function images(paths: string[] | undefined, cwd: string): string[] | undefined 
   });
 }
 
+/**
+ * `--memory NS` 和 `--no-memory`：undefined 是不写（按预设的默认记忆库），null 是卸下记忆。
+ * 两个一起给是用法错误；`--memory` 后面是空串也拒绝，让它改用 `--no-memory`。
+ */
+function memoryOpt(p: Parsed): string | null | undefined {
+  const raw = p.values.get("memory");
+  const none = p.flags.has("no-memory");
+  if (raw !== undefined && none) throw usage("--memory 和 --no-memory 只能给一个：要挂记忆库写 --memory <记忆库名>，要不挂记忆用 --no-memory。");
+  if (raw === undefined) return none ? null : undefined;
+  const ns = raw.trim();
+  if (ns === "") throw usage("--memory 后面是空的：要挂记忆库就写记忆库名（tx ps 里“记忆”那一栏），要不挂记忆用 --no-memory。");
+  if (ns !== raw) err(`注：记忆库名 ${JSON.stringify(raw)} 当作 ${ns}\n`);
+  return ns;
+}
+
 /** 预设拼错了，列出现有的。 */
 async function presetHint(preset: string): Promise<string> {
   if (existsSync(path.join(presetsDir(), `${preset}.md`))) return "";
@@ -83,12 +99,12 @@ function ago(ms: number): string {
   return `${(Math.floor(s / 8640) / 10).toFixed(1)}天`;
 }
 
-/** 一个进程一行：比 `tau ps` 多父进程、模型、排队数、后台命令数、在跑的子进程数。`kids` 是在跑的子进程数（投影的 `children` 的个数）。 */
+/** 一个进程一行：比 `tau ps` 多父进程、模型、排队数、后台命令数、在跑的子进程数；挂了记忆库的多一栏“记忆”。`kids` 是在跑的子进程数（投影的 `children` 的个数）。 */
 export function psLine(p: any, kids = 0): string {
   const ph = p.phase;
   const phase = ph.tag === "idle" ? `idle${ph.ended === undefined ? "" : `(${typeof ph.ended === "string" ? ph.ended : "error"})`}` : ph.tag === "awaitingModel" ? `${ph.purpose === "handoff" ? "换段中" : "等模型"} 第${ph.steps}步` : `等工具 第${ph.steps}步`;
   return [
-    p.id, p.preset, phase, `${k(p.context.used)}/${k(p.context.window)}`, `段${p.segment}`, ago(p.age),
+    p.id, p.preset, ...(p.memory === undefined ? [] : [`记忆 ${p.memory}`]), phase, `${k(p.context.used)}/${k(p.context.window)}`, `段${p.segment}`, ago(p.age),
     `父 ${p.parent ?? "-"}`, `模型 ${p.model}`, `排队 ${ph.tag === "idle" ? 0 : ph.queued}`, `后台 ${p.bgJobs?.length ?? 0}`, `子进程 ${kids}`,
   ].join("  ");
 }
@@ -146,14 +162,23 @@ function pendingText(bg: number, kids: number): string {
 // ---------- 命令 ----------
 
 async function start(argv: string[], c: Ctx): Promise<number> {
-  const p = parse(argv, { values: ["id", "workdir"], multi: ["image"] });
+  const p = parse(argv, { flags: ["no-memory"], values: ["id", "workdir", "memory"], multi: ["image"] });
   const [preset, ...task] = p.rest;
-  if (preset === undefined) throw usage("tx start 要预设和任务：tx start [--id X] [--workdir D] [--image P]... <预设> <任务|->。预设用 tx presets 看。");
+  if (preset === undefined) throw usage("tx start 要预设和任务：tx start [--id X] [--workdir D] [--memory NS|--no-memory] [--image P]... <预设> <任务|->。预设用 tx presets 看。");
   const id = checkId(p.values.get("id") ?? genId());
+  const memory = memoryOpt(p);
   const text = await bodyOf(task, "任务");
   const workdir = p.values.get("workdir");
   const imgs = images(p.multi.get("image"), c.cwd);
-  const req = { op: "start", preset, text, id, ...(workdir === undefined ? {} : { workdir: winPath(workdir, c.cwd) }), ...(imgs === undefined ? {} : { images: imgs }) };
+  const req = {
+    op: "start",
+    preset,
+    text,
+    id,
+    ...(workdir === undefined ? {} : { workdir: winPath(workdir, c.cwd) }),
+    ...(memory === undefined ? {} : { memory }),
+    ...(imgs === undefined ? {} : { images: imgs }),
+  };
   try {
     await receipt(c.pipe, req, `进程 ID 是 ${id}：用 tx ps ${id} 查它有没有建好，建好了就接着用，不要重发。`);
   } catch (e) {
@@ -202,12 +227,22 @@ function each(op: "stop" | "remove", done: string) {
 }
 
 async function fork(argv: string[], c: Ctx): Promise<number> {
-  const p = parse(argv, { values: ["before", "preset", "id"] });
+  const p = parse(argv, { flags: ["no-memory"], values: ["before", "preset", "id", "workdir", "memory"] });
   const proc = oneId(p.rest, "tx fork ");
   const before = intOpt(p, "before", 0);
   const id = checkId(p.values.get("id") ?? genId());
   const preset = p.values.get("preset");
-  const req = { op: "fork", process: proc, id, ...(before === undefined ? {} : { before }), ...(preset === undefined ? {} : { preset }) };
+  const workdir = p.values.get("workdir");
+  const memory = memoryOpt(p);
+  const req = {
+    op: "fork",
+    process: proc,
+    id,
+    ...(before === undefined ? {} : { before }),
+    ...(preset === undefined ? {} : { preset }),
+    ...(workdir === undefined ? {} : { workdir: winPath(workdir, c.cwd) }),
+    ...(memory === undefined ? {} : { memory }),
+  };
   try {
     await receipt(c.pipe, req, `新进程的 ID 是 ${id}：用 tx ps ${id} 查它有没有建好，不要重发。`);
   } catch (e) {

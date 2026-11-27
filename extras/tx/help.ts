@@ -11,19 +11,21 @@ export function helpText(root: string): string {
 
 命令
   tx presets                                  列出预设：ID 和一句说明
-  tx start [--id X] [--workdir D] [--image P]... <预设> <任务|->
+  tx start [--id X] [--workdir D] [--memory NS|--no-memory] [--image P]... <预设> <任务|->
                                               建进程，打印进程 ID，不等这一轮结束
+                                              通用预设不写工作目录，这里用 --workdir 给；--memory 挂另一个记忆库，--no-memory 不挂
   tx post [--image P]... [--handoff] <进程> <消息|->
                                               续聊：寄一封信，收到回执就返回；之后 tx wait 等的是新一轮
   tx wait [--any] [--timeout 秒] <进程>...    等结束（默认等全部，默认 100 秒；--any 是有一个结束就返回）
                                               每个进程一段：已结束的写 ID、预设、结束原因和最终回复，没结束的只写状态
   tx result <进程>                            打印当前段的最终回复
-  tx ps [<进程>...]                           每个进程一行：阶段、上下文、段、运行多久、父进程、模型、排队数、后台命令数、在跑的子进程数
+  tx ps [<进程>...]                           每个进程一行：阶段、上下文、段、运行多久、父进程、模型、记忆（挂了记忆库的）、排队数、后台命令数、在跑的子进程数
   tx history [--segment n] [--last n] <进程>  看历史（默认最后 20 条）
   tx stop <进程>...                           停止
   tx rm <进程>...                             删除（只能删空闲、没人引用的进程）
-  tx fork [--before n] [--preset p] [--id X] <进程>
-                                              复制进程，打印新进程的 ID（--before 是段内序号；--preset 是换角色）
+  tx fork [--before n] [--preset p] [--workdir D] [--memory NS|--no-memory] [--id X] <进程>
+                                              复制进程，打印新进程的 ID（--before 是段内序号；--preset 是换角色；
+                                              --workdir 换工作目录；--memory 换记忆库，--no-memory 卸下记忆）
   tx req [--timeout 秒] <JSON 请求|->         原样发任何线协议请求，每行回复原样写成一行 JSON
 
 什么叫“结束”
@@ -42,7 +44,7 @@ export function helpText(root: string): string {
 --timeout：外部 harness 的单次命令有超时，--timeout 要设得比它短。
   Claude Code 的默认是 2 分钟，用 100；不清楚自己的 harness 超时多久，就用 10，返回 4 再等。
 
-例子（照抄就能跑，Git Bash）：派三个子 Agent，等全部，取结果，删掉
+例子（照抄就能跑，Git Bash）：派几个子 Agent，等全部，取结果，删掉
 tx presets
 a=$(tx start worker "审 src/a.ts，列出问题")
 b=$(tx start --workdir /c/proj worker "审 src/b.ts，列出问题")
@@ -51,10 +53,11 @@ c=$(tx start worker - <<'EOF'
 第二行。
 EOF
 )
-tx wait $a $b $c
+d=$(tx start --workdir /c/proj --memory review worker "通用预设：工作目录和记忆库都在这给")
+tx wait $a $b $c $d
 tx post $a "再看一下 src/c.ts"
 tx wait $a
-tx rm $a $b $c
+tx rm $a $b $c $d
 （tx wait 返回 4 就再等一次。）
 
 路径（--workdir、--image）：认 C:\\x、C:/x、Git Bash 的 /c/x；相对路径按当前目录；别的以 / 开头的（/tmp）报错，先 cygpath -w。
@@ -92,6 +95,7 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 文件
   预设：~/.tau/presets/<id>.md，文件名就是预设 ID。格式见 ${fwd}/docs/design/mvp.md（第 2 节“预设”）。直接写文件，下一次 tx start 就能用。
+  预设可以不写 workdir（通用预设，启动时用 --workdir 给）；写了 memory 就默认挂那个记忆库，启动时可换。
   工具定义：~/.tau/tools/<name>.json。格式见 ${fwd}/.knowledge/kb-tools.md（“工具定义”一节）。
   改预设文件不影响已有的进程：它们的配置在出生时定了，只能用 reconfigure 改。
 `;

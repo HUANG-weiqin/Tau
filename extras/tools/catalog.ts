@@ -92,7 +92,7 @@ export const CATALOG: ToolEntry[] = [
     name: "list_presets",
     script: "list_presets.ts",
     description:
-      "列出可用的预设：ID、一句话说明（预设正文的第一行）、模型、工具、工作目录。预设是全局的，在 ~/.tau/presets/。" +
+      "列出可用的预设：ID、一句话说明（预设正文的第一行）、模型、工具、工作目录（通用预设不写，显示“通用”）、默认记忆库。预设是全局的，在 ~/.tau/presets/。" +
       "用 spawn 建新进程前先看它：spawn 的 preset 参数填这里的 ID。只读。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     timeout: 30,
@@ -104,13 +104,15 @@ export const CATALOG: ToolEntry[] = [
     script: "create_preset.ts",
     description:
       "在 ~/.tau/presets/<id>.md 新建一个预设，并立刻向 tau 服务发 check 验证（校验不过会自动删回新建文件并报错）。" +
+      "不写 workdir 就是通用预设：不绑项目，启动或 spawn 时再给工作目录。默认记忆库也一样，不写就按工具和预设 ID 定。" +
       "同名预设已存在时拒绝，不覆盖；需要替换先调 delete_preset。引用的工具若属于工具库且尚未安装会自动安装。" +
       "prompt 第一行建议写清一句话角色说明，方便 list_presets 展示。",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "预设 ID（也是文件名和记忆库命名空间）：1-64 个字母、数字、点、下划线或连字符，不能全是点或以点结尾" },
-        workdir: { type: "string", description: "默认工作目录，Windows 绝对路径且必须存在" },
+        id: { type: "string", description: "预设 ID（也是文件名）：1-64 个字母、数字、点、下划线或连字符，不能全是点或以点结尾" },
+        workdir: { type: "string", description: "可选：默认工作目录，Windows 绝对路径且必须存在。不写就是通用预设，启动或 spawn 时再给" },
+        memory: { type: "string", description: "可选：默认记忆库命名空间，写的预设会挂这个库并开启记忆工具。1-64 个字母、数字、点、下划线或连字符" },
         model: { type: "string", description: "模型，格式 <provider>/<model-id>" },
         tools: {
           type: "array",
@@ -123,7 +125,7 @@ export const CATALOG: ToolEntry[] = [
         options: { type: "object", description: "可选：传给模型的附加参数对象（白名单键）" },
         context: { type: "array", items: { type: "string" }, maxItems: 8, description: "可选：每次开段重读的上下文文件路径（最多 8 个）" },
       },
-      required: ["id", "workdir", "model", "tools", "prompt"],
+      required: ["id", "model", "tools", "prompt"],
       additionalProperties: false,
     },
     timeout: 30,
@@ -134,7 +136,7 @@ export const CATALOG: ToolEntry[] = [
     name: "delete_preset",
     script: "delete_preset.ts",
     description:
-      "删除 ~/.tau/presets/<id>.md。只删预设文件，记忆库保留不动（以后用同 ID 重建仍可用）；已结束的历史进程仍保留各自的快照。" +
+      "删除 ~/.tau/presets/<id>.md。只删预设文件，不动记忆库：以后别的预设或新进程挂同一个记忆库，记忆还在；已结束的历史进程仍保留各自的快照。" +
       "若还有该预设的进程正在运行则拒绝删除，请先停掉它们。",
     parameters: {
       type: "object",

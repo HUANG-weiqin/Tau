@@ -108,6 +108,26 @@ describe("parseCreateArgs 与 formatPresetMarkdown", () => {
     assert.throws(() => parseCreateArgs({ ...base, context: Array.from({ length: 9 }, (_, i) => `f${i}.md`) }), /最多 8 项/);
   });
 
+  test("workdir 省略或空串是通用预设；memory 省略或空串不写，写了去空白并校验", () => {
+    const base = { id: "generic", model: "a/b", tools: ["read"], prompt: "通用角色。" };
+    for (const args of [base, { ...base, workdir: "" }, { ...base, workdir: "   " }]) {
+      const f = parseCreateArgs(args);
+      assert.equal(f.workdir, undefined);
+      assert.equal(f.memory, undefined);
+      assert.equal(formatPresetMarkdown(f), "---\nmodel: a/b\ntools: read\n---\n通用角色。\n");
+    }
+    const m = parseCreateArgs({ ...base, workdir: work, memory: "  shared " });
+    assert.equal(m.workdir, work);
+    assert.equal(m.memory, "shared");
+    assert.equal(takeNotes(), '注：memory "  shared " 当作 shared。');
+    assert.equal(formatPresetMarkdown(m), `---\nworkdir: ${work}\nmemory: shared\nmodel: a/b\ntools: read\n---\n通用角色。\n`);
+    assert.throws(() => parseCreateArgs({ ...base, memory: "a/b" }), /预设 ID/);
+    assert.throws(() => parseCreateArgs({ ...base, memory: ".." }), /预设 ID/);
+    assert.throws(() => parseCreateArgs({ ...base, memory: "a b" }), /预设 ID/);
+    assert.throws(() => parseCreateArgs({ ...base, workdir: 3 as any }), /workdir 必须是单行的字符串/);
+    takeNotes();
+  });
+
   test("去重 tools 和 context，忽略空 context 项并规范渲染 Markdown", () => {
     const f = parseCreateArgs({
       id: "v1.reviewer",
@@ -158,6 +178,27 @@ describe("createPreset 与 deletePreset（对真实 tau 服务）", () => {
     const [receipt] = await req({ op: "start", preset: "team.coder", text: "你好" });
     assert.equal(receipt.type, "receipt");
     await untilIdle(receipt.process);
+  });
+
+  test("通用预设（不写 workdir）也过 check，启动时给 workdir；带 memory 的预设挂上那个库", async () => {
+    const out = await createPreset({ id: "generic", model, tools: ["read"], prompt: "通用角色。" }, { tauHome, pipe, libDir: LIB });
+    assert.match(out, /已创建并校验预设 generic/);
+    assert.match(out, /workdir （通用）/);
+    assert.ok(!readFileSync(join(tauHome, "presets", "generic.md"), "utf8").includes("workdir:"), "通用预设不写 workdir 行");
+    const [check] = await req({ op: "check", preset: "generic" });
+    assert.equal(check.type, "check");
+    assert.equal(check.error, null);
+    assert.equal(check.snapshot.workdir, "");
+    const [started] = await req({ op: "start", preset: "generic", text: "你好", workdir: work });
+    assert.equal(started.type, "receipt");
+    await untilIdle(started.process);
+
+    const mem = await createPreset({ id: "with-mem", workdir: work, model, tools: ["read"], prompt: "带记忆。", memory: "shared-lib" }, { tauHome, pipe, libDir: LIB });
+    assert.match(mem, /workdir .*；memory shared-lib/);
+    assert.match(readFileSync(join(tauHome, "presets", "with-mem.md"), "utf8"), /^memory: shared-lib$/m);
+    const [memCheck] = await req({ op: "check", preset: "with-mem" });
+    assert.equal(memCheck.snapshot.memory, "shared-lib");
+    assert.ok(memCheck.snapshot.tools.includes("memory"), "挂了库就有记忆工具");
   });
 
   test("同名或 Windows 大小写碰撞时拒绝覆盖，现有文件不动", async () => {

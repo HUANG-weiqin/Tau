@@ -28,6 +28,13 @@ describe("render", () => {
     const out = render(readFileSync(prototype, "utf8"), { TAU_HOME: "/t", SKILLS: "/s", REPO: "/r" });
     assert.ok(!out.includes("{{"));
   });
+  test("原型：领地按记忆库说（名字用 self 看，同一个库共用一块）；团队里有通用预设自由组合的一句", () => {
+    const text = readFileSync(prototype, "utf8");
+    assert.ok(text.includes("`{{TAU_HOME}}/extras/home/<你的记忆库名>/`（记忆库名用 self 看）"), "领地按记忆库说");
+    assert.ok(!text.includes("你的预设 ID"));
+    assert.ok(text.includes("同一个记忆库的几个进程共用一块"));
+    assert.match(text, /通用预设不绑项目和记忆库，`spawn` 时可指定 `workdir` 和 `memory`（空串表示不挂记忆）自由组合/);
+  });
 });
 
 describe("install.ts 子进程", () => {
