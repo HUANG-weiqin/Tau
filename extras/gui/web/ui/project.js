@@ -17,15 +17,16 @@ const ACTIVITY_MAX = 12;
 const nameOf = (app, e) => (e.kind === "temp" ? app.titleOf(e.id).title : e.name);
 
 /**
- * 成员：每个常驻预设一行，取它的当前进程。按显示名排。
+ * 成员：一个长期 Agent（一个记忆库，D112）一行，取它的当前进程。按显示名排。
  * @param {import("../app.js").App} app
  * @param {import("../lib/derive.js").Project} p
  */
 function membersOf(app, p) {
-  const ids = [...new Set(p.entries.filter((e) => e.kind === "team").map((e) => e.preset))];
+  const team = p.entries.filter((e) => e.kind === "team");
+  const keys = [...new Set(team.flatMap((e) => (e.memoryNs === null ? [] : [e.memoryNs])))];
   const out = [];
-  for (const id of ids) {
-    const e = currentOf(id, p.entries, app.gui, app.lastAt);
+  for (const ns of keys) {
+    const e = currentOf(ns, team, app.gui, app.lastAt);
     if (e) out.push(e);
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
@@ -171,7 +172,7 @@ function MemberRow({ app, e, n, sel, onSel }) {
     <div role="cell" class="pv-n"><button type="button" class="pv-pick num" aria-pressed=${sel} aria-label=${`写信给 ${e.name}`} title="写信给它" onClick=${(/** @type {Event} */ ev) => { ev.stopPropagation(); onSel(); }}>${pad2(n)}</button></div>
     <div role="cell" class="pv-who">
       <button type="button" class="pv-name" title="打开这个进程" onClick=${(/** @type {Event} */ ev) => { ev.stopPropagation(); app.focusProcess(e.id); }}>${e.name}</button>
-      <span class="mono pv-id">${e.preset}</span>
+      <span class="mono pv-id">${e.memoryNs !== null && e.memoryNs !== e.preset ? `${e.memoryNs} · ${e.preset}` : e.preset}</span>
     </div>
     <div role="cell" class="pv-st"><${Lamp} phase=${e.self.phase.tag} />${error ? html`<span class="tag warn">出错</span><span class="pv-t">${d.dur}</span>` : html`<span class="pv-t">${state}</span>`}</div>
     <div role="cell" class=${`pv-do ${running ? "" : "dim"} ${error ? "mono" : ""}`}>${doing}</div>
@@ -204,6 +205,8 @@ export function ProjectView({ app }) {
   const repo = useRepo(p);
   if (!p) return html`<div class="pending"><${Tex} kind="tx-grid-l" /><p class="mono" style="position:relative">没有项目。</p></div>`;
   const members = membersOf(app, p);
+  // 有能用的预设就能开进程（D112）：通用预设不绑项目，也算。
+  const anyPreset = app.presetList.some((x) => x.ok && x.id !== app.gui.chief);
   const target = members.find((e) => e.id === picked) ?? members[0] ?? null;
   const outside = outsideParents(app, p);
   const items = activityOf(app, p);
@@ -221,16 +224,18 @@ export function ProjectView({ app }) {
         <span class="cross wide-only" aria-hidden="true" style="left:16px;top:10px"></span>
         <span class="cross wide-only" aria-hidden="true" style="right:10px;bottom:10px"></span>
         <div class="pv-body">
-          ${p.presets.length === 0 && p.entries.length === 0
-            ? html`<section aria-label="还没有预设" class="pv-sec pv-empty">
-                <p class="hintp">这个项目还没有预设。开进程前要先建一个。</p>
-                <${Pill} kind="accent" icon="plus" label="新建预设" onClick=${(/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget))} />
+          ${p.presets.length === 0 && p.entries.length === 0 && p.agents.length === 0
+            ? html`<section aria-label="还没有进程" class="pv-sec pv-empty">
+                <p class="hintp">${anyPreset ? "这个项目还没有进程。用“新进程”选一个预设：通用预设哪个项目都能用，也可以新建只给这个项目用的。" : "还没有能用的预设。先用一个通用预设，或者新建一个。"}</p>
+                ${anyPreset
+                  ? html`<${Pill} kind="accent" icon="plus" label="新进程" onClick=${(/** @type {Event} */ e) => app.openDialog("newproc", /** @type {Element} */ (e.currentTarget))} />`
+                  : html`<${Pill} kind="accent" icon="plus" label="新建预设" onClick=${(/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget))} />`}
               </section>`
             : html`<${Fragment}>
               <section aria-label="成员" class="pv-sec">
                 <h3 class="pv-h"><span>成员</span><span class="label">MEMBERS</span><span class="pv-line" aria-hidden="true"></span><span class="mono" style="font-size:11px;font-weight:400">${pad2(members.length)}</span></h3>
                 ${members.length === 0
-                  ? html`<p class="hintp">这个项目还没有常驻进程。用“新进程”选一个常驻预设开一个。</p>`
+                  ? html`<p class="hintp">这个项目还没有常驻进程。用“新进程”选一个预设和记忆库开一个。</p>`
                   : html`<div class="pv-table" role="table" aria-label="团队成员">
                       <div role="row" class="pv-row pv-head"><span role="columnheader">编号</span><span role="columnheader">成员</span><span role="columnheader">状态</span><span role="columnheader">正在做</span><span role="columnheader" style="text-align:right">上下文</span></div>
                       ${members.map((e, i) => html`<${MemberRow} key=${e.id} app=${app} e=${e} n=${i + 1} sel=${target?.id === e.id} onSel=${() => setPicked(e.id)} />`)}

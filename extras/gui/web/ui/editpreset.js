@@ -14,7 +14,7 @@ export function EditPresetDialog({ app, onClose }) {
   const draft = orig ? form.update() : { ok: /** @type {const} */ (false), error: "" };
   const changed = draft.ok && Object.keys(draft.patch).length > 0;
   const procs = app.entries.filter((e) => e.preset === id).length;
-  const shown = app.gui.names[id] ?? id;
+  const shown = orig && orig.memoryNs !== undefined ? (app.gui.names[orig.memoryNs] ?? app.gui.names[id] ?? id) : (app.gui.names[id] ?? id);
 
   const go = async (/** @type {() => void} */ close) => {
     if (!orig || !draft.ok || !changed || busy) return;
@@ -45,7 +45,7 @@ export function EditPresetDialog({ app, onClose }) {
             </${Fragment}>`
           : html`<${Fragment}>
               <p class="dnote" style="color:var(--fg)">改的是预设文件，只对新出生的会话生效。已经有的会话不变，要改它们，用详情栏概况页里的“改这个会话”。${procs > 0 ? `这个预设现在有 ${procs} 个进程。` : ""}</p>
-              <${SecHead} n="01" title="预设" en="PRESET" right=${html`<span class="dnote" style="font-size:11px">工作目录 ${orig.workdir}</span>`} />
+              <${SecHead} n="01" title="预设" en="PRESET" right=${html`<span class="dnote" style="font-size:11px">${orig.workdir === "" ? "通用预设，哪个项目都能用" : `工作目录 ${orig.workdir}`}${orig.memoryNs === undefined ? "" : ` · 记忆库 ${orig.memoryNs}`}</span>`} />
               <${PresetFields} form=${form} app=${app} />
               <${CheckStrip} ok=${strip.ok} text=${strip.text} />
             </${Fragment}>`}

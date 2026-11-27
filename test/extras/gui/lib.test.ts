@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityAt, applyFilter, attention, buildEntries, buildProjects, classify, currentOf, defaultPreset, filterCounts, indexPresets, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
+import { activityAt, applyFilter, attention, buildEntries, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { formatAgo, formatBytes, formatClock, formatContext, formatDuration, formatElapsed } from "../../../extras/gui/web/lib/format.js";
 import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, segmentMessages } from "../../../extras/gui/web/lib/history.js";
 import { canHandoff, CARRY_HEADER, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
 import { cleanPlan, stopOrder } from "../../../extras/gui/web/lib/order.js";
 import { removePlan, skippedFor } from "../../../extras/gui/web/lib/remove.js";
-import { addFork, movePinned, normalizeState, pathKey, pinFolder, prunePatch, setCurrent } from "../../../extras/gui/web/lib/state.js";
+import { addFork, movePinned, normalizeState, pathKey, pinFolder, prunePatch, removeAgent, setCurrent, upsertAgent } from "../../../extras/gui/web/lib/state.js";
 import { allProcs, childCounts, emptyStore, reduce, streamingLive, streamingOutput, streamingText, textShown } from "../../../extras/gui/web/lib/store.js";
 import { extractTitle, processTitle } from "../../../extras/gui/web/lib/titles.js";
 import { appendDelta, argsPreview, ARGS_KEEP, charCount, OUTPUT_KEEP, tailLines } from "../../../extras/gui/web/lib/stream.js";
 import { newPace, paceArrive, paceStep } from "../../../extras/gui/web/lib/pace.js";
-import { buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, convertPatch, defaultModelRef, filterCatalog, findModel, formatWindow, hasAgents, keyActions, keyHint, keyLabel, modelPatch, nearestLevel, parseContext, parseOptions, pushRecent, recentEntries, sortProviders, splitModel, suggestId, moreSummary, withAgents } from "../../../extras/gui/web/lib/models.js";
+import { buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, convertPatch, defaultModelRef, filterCatalog, findModel, formatWindow, hasAgents, keyActions, keyHint, keyLabel, memoryNsOk, modelPatch, nearestLevel, parseContext, parseOptions, pushRecent, recentEntries, sortProviders, splitModel, suggestId, moreSummary, withAgents } from "../../../extras/gui/web/lib/models.js";
 import { markdownToHtml, safeHref } from "../../../extras/gui/web/lib/markdown.js";
 import { firstLine, lastReply, notifyText, shouldNotify, tabTitle, trackResults, unseenCount, watchAttention } from "../../../extras/gui/web/lib/notify.js";
 import { applyTheme } from "../../../extras/gui/web/lib/theme.js";
@@ -504,8 +504,17 @@ const presetList = indexPresets([
 ]);
 const gstate = (o: object = {}) => normalizeState({ chief: "boss", names: { dev: "渲染" }, ...o });
 
-/** 进程冻结的快照：`inspect` 里进程记录的 `preset`，界面只取三项。 */
-const snapOf = (workdir: string, tools: string[], toolDefs: string[] = []) => seenFromInspect({ type: "process", process: { id: "x", preset: { workdir, tools, toolDefs: toolDefs.map((name) => ({ name })) } }, messages: 0, limits: {} })!;
+/**
+ * 进程冻结的快照：`inspect` 里进程记录的 `preset`，界面只取几项。
+ * `id` 是预设 ID（内核总会写），没写 `memory` 时它就是记忆库名；`memory` 是快照里写明的库名。
+ */
+const snapOf = (workdir: string, tools: string[], toolDefs: string[] = [], id: string | null = "x", memory?: string) =>
+  seenFromInspect({
+    type: "process",
+    process: { id: "x", preset: { ...(id === null ? {} : { id }), ...(memory === undefined ? {} : { memory }), workdir, tools, toolDefs: toolDefs.map((name) => ({ name })) } },
+    messages: 0,
+    limits: {},
+  })!;
 
 /** 默认：每个进程建的时候，预设文件就是现在这样；`frozen` 里写的进程例外。 */
 function world(list: Self[], st = gstate(), frozen: Record<string, ReturnType<typeof snapOf>> = {}) {
@@ -513,14 +522,19 @@ function world(list: Self[], st = gstate(), frozen: Record<string, ReturnType<ty
   const snaps = { ...frozen };
   for (const x of list) {
     const p = presetList[x.preset];
-    if (!(x.id in snaps) && p && p.ok) snaps[x.id] = snapOf(p.workdir, p.tools);
+    if (!(x.id in snaps) && p && p.ok) snaps[x.id] = snapOf(p.workdir, p.tools, [], p.id);
   }
   return buildEntries(s.procs, st, snaps);
 }
 
-test("derive: seenFromInspect 只取工作目录、工具（内置加工具定义）、有没有记忆", () => {
-  assert.deepEqual(snapOf("C:\\w", ["read", "memory"], ["mytool"]), { workdir: "C:\\w", tools: ["read", "memory", "mytool"], memory: true });
+test("derive: seenFromInspect 只取工作目录、工具（内置加工具定义）、有没有记忆、记忆库名", () => {
+  // 没写 memory：开了 memory 工具的老预设按预设 ID 当库名。
+  assert.deepEqual(snapOf("C:\\w", ["read", "memory"], ["mytool"], "dev"), { workdir: "C:\\w", tools: ["read", "memory", "mytool"], memory: true, memoryNs: "dev" });
+  // 快照里写了 memory：用它，不再看预设 ID。
+  assert.deepEqual(snapOf("C:\\w", ["read", "memory"], [], "dev", "shared"), { workdir: "C:\\w", tools: ["read", "memory"], memory: true, memoryNs: "shared" });
   assert.deepEqual(snapOf("C:\\w", ["bash"]), { workdir: "C:\\w", tools: ["bash"], memory: false });
+  // 老快照没有 id：说不出库名，就当没有记忆。
+  assert.deepEqual(snapOf("C:\\w", ["read", "memory"], [], null), { workdir: "C:\\w", tools: ["read", "memory"], memory: false });
   assert.equal(seenFromInspect({ type: "process" } as any), null);
 });
 
@@ -1262,8 +1276,8 @@ test("界面数据: 最近用过的模型、默认模型和思考强度有默认
 });
 
 test("inspect: 快照里还带模型、思考强度、换段阈值和 options", () => {
-  const f = seenFromInspect({ type: "process", process: { preset: { workdir: "E:\\w", tools: ["read", "memory"], toolDefs: [{ name: "t" }], model: "x/m", thinking: "high", handoff: 90000, options: { temperature: 0.1 } } } });
-  assert.deepEqual(f, { workdir: "E:\\w", tools: ["read", "memory", "t"], memory: true, model: "x/m", thinking: "high", handoff: 90000, options: { temperature: 0.1 } });
+  const f = seenFromInspect({ type: "process", process: { preset: { id: "dev", workdir: "E:\\w", tools: ["read", "memory"], toolDefs: [{ name: "t" }], model: "x/m", thinking: "high", handoff: 90000, options: { temperature: 0.1 } } } });
+  assert.deepEqual(f, { workdir: "E:\\w", tools: ["read", "memory", "t"], memory: true, memoryNs: "dev", model: "x/m", thinking: "high", handoff: 90000, options: { temperature: 0.1 } });
   const g = seenFromInspect({ type: "process", process: { preset: { workdir: "E:\\w", tools: ["read"], model: "x/m" } } });
   assert.deepEqual(g, { workdir: "E:\\w", tools: ["read"], memory: false, model: "x/m" });
   const c = seenFromInspect({ type: "process", process: { preset: { workdir: "E:\\w", tools: ["read"], model: "x/m", context: ["AGENTS.md", 3, "a.md"] } } });
@@ -1545,7 +1559,7 @@ function procLine(preset: Record<string, unknown>, next?: Record<string, unknown
 test("会话表: 初值取 inspect 的会话快照；有 next 取 next；工具是内置加工具定义的名字；旧拼接块拆出来", () => {
   const a = sessionInfo(procLine({ thinking: "low", handoff: 90000, options: { temperature: 0.1 }, context: ["AGENTS.md", "docs/a.md"] }))!;
   assert.deepEqual(a, {
-    id: "p", ok: true, workdir: "E:\\w", model: "x/m", tools: ["read", "memory", "mytool"], memory: true, prompt: "提示词", agentsMd: "none", block: null, pending: false,
+    id: "p", ok: true, workdir: "E:\\w", model: "x/m", tools: ["read", "memory", "mytool"], memory: true, memoryNs: "p", prompt: "提示词", agentsMd: "none", block: null, pending: false,
     thinking: "low", handoff: 90000, options: { temperature: 0.1 }, context: ["AGENTS.md", "docs/a.md"],
   });
   const n = sessionInfo(procLine({}, { model: "y/n", prompt: `新的\n\n${LEGACY.join("\n")}`, context: ["AGENTS.md"] }))!;
@@ -1557,7 +1571,7 @@ test("会话表: 初值取 inspect 的会话快照；有 next 取 next；工具�
 });
 
 const SESSION = () => sessionInfo(procLine({ thinking: "low", handoff: 90000, options: { temperature: 0.1 }, context: ["AGENTS.md"], prompt: `手写\n\n${LEGACY.join("\n")}` }))!;
-const SDRAFT = { model: "x/m", thinking: "low", tools: ["read", "memory", "mytool"], handoff: "90000", options: '{"temperature":0.1}', prompt: "手写", context: "AGENTS.md", workdir: "E:\\w" };
+const SDRAFT = { model: "x/m", thinking: "low", tools: ["read", "memory", "mytool"], handoff: "90000", options: '{"temperature":0.1}', prompt: "手写", context: "AGENTS.md", workdir: "E:\\w", memory: "p" };
 
 test("会话表: 变成 reconfigure 的 fields——只发变了的，去掉的发 null；没变是空", () => {
   const o = SESSION();
@@ -1571,7 +1585,7 @@ test("会话表: 变成 reconfigure 的 fields——只发变了的，去掉的�
   assert.deepEqual(buildSession(o, { ...SDRAFT, options: '{"temperature":0.5}' }), { ok: true, fields: { options: { temperature: 0.5 } } });
   assert.deepEqual(buildSession(o, { ...SDRAFT, context: "" }), { ok: true, fields: { context: null } });
   assert.deepEqual(buildSession(o, { ...SDRAFT, context: "AGENTS.md\ndocs/a.md" }), { ok: true, fields: { context: ["AGENTS.md", "docs/a.md"] } });
-  assert.deepEqual(buildSession(o, { ...SDRAFT, tools: ["read", "bash", "mytool"] }), { ok: true, fields: { tools: ["read", "bash", "mytool"] } });
+  assert.deepEqual(buildSession(o, { ...SDRAFT, tools: ["read", "bash", "mytool"] }), { ok: true, fields: { tools: ["read", "bash", "mytool", "memory"] } }, "挂着库就一定有 memory 工具");
   assert.deepEqual(buildSession(o, { ...SDRAFT, model: "y/n", thinking: "high", context: "" }), { ok: true, fields: { model: "y/n", thinking: "high", context: null } });
   // 没有这些键的快照：填上就是加，空着就是没变。
   const bare = sessionInfo(procLine({}))!;
@@ -1611,9 +1625,32 @@ test("会话表: 填错了不发——模型、工作目录不能空，换段阈
   }
 });
 
+test("会话表: 记忆库——初值取快照的库名；写新库补上 memory 工具；清空就是卸下记忆（发 null）", () => {
+  // 老快照：开了 memory 工具、没写 memory，库名是按预设 ID 算出来的。
+  const legacy = sessionInfo(procLine({}))!;
+  assert.deepEqual([legacy.memory, legacy.memoryNs], [true, "p"]);
+  const bare = sessionInfo(procLine({ tools: ["read"], toolDefs: [] }))!;
+  assert.deepEqual([bare.memory, bare.memoryNs, "memoryNs" in bare], [false, undefined, false]);
+  // 快照里写了 memory 就用它。
+  const shared = sessionInfo(procLine({ memory: "shared" }))!;
+  assert.deepEqual([shared.memory, shared.memoryNs], [true, "shared"]);
+
+  const o = SESSION();
+  assert.deepEqual(buildSession(o, { ...SDRAFT, memory: "p" }), { ok: true, fields: {} }, "库名没变");
+  assert.deepEqual(buildSession(o, { ...SDRAFT, memory: " other " }), { ok: true, fields: { memory: "other" } }, "换库，工具不动");
+  assert.deepEqual(buildSession(o, { ...SDRAFT, memory: "", tools: ["read", "mytool"] }), { ok: true, fields: { tools: ["read", "mytool"], memory: null } }, "清空：卸下记忆，memory 工具也去掉");
+  // 一开始没挂库的会话：写一个库就是挂上，工具补上 memory。
+  const bareDraft = { model: "x/m", thinking: undefined, tools: ["read"], handoff: "", options: "", prompt: "提示词", context: "", workdir: "E:\\w", memory: "" };
+  assert.deepEqual(buildSession(bare, bareDraft), { ok: true, fields: {} }, "什么都没有就是没变");
+  assert.deepEqual(buildSession(bare, { ...bareDraft, memory: "lib" }), { ok: true, fields: { tools: ["read", "memory"], memory: "lib" } });
+  // 中文库名合法（和预设 ID 一条规则）；空格、斜杠、冒号、.. 不行。
+  assert.deepEqual(buildSession(o, { ...SDRAFT, memory: "我的-agent" }), { ok: true, fields: { memory: "我的-agent" } });
+  for (const memory of ["有 空格", "a/b", "a:b", ".."]) assert.equal(buildSession(o, { ...SDRAFT, memory }).ok, false, memory);
+});
+
 test("会话表: 字段什么时候生效——调用参数下一次调用，结构性字段换段时；有结构性字段才给“保存后马上换段”", () => {
   assert.deepEqual(["thinking", "options", "handoff"].map((f) => (EFFECT as any)[f]), ["call", "call", "call"]);
-  assert.deepEqual(["model", "prompt", "tools", "workdir", "context"].map((f) => (EFFECT as any)[f]), ["segment", "segment", "segment", "segment", "segment"]);
+  assert.deepEqual(["model", "prompt", "tools", "workdir", "memory", "context"].map((f) => (EFFECT as any)[f]), ["segment", "segment", "segment", "segment", "segment", "segment"]);
   assert.deepEqual([EFFECT_TEXT.call, EFFECT_TEXT.segment], ["下一次调用生效", "换段时生效"]);
   assert.deepEqual(["thinking", "model", "context", "id", "nope"].map(isStructural), [false, true, true, false, false]);
   assert.equal(hasStructural({ thinking: null, handoff: 1, options: null }), false);
@@ -1627,6 +1664,7 @@ test("待换段条: 字段名写成中文，顺序照投影；没有待换配置
   assert.equal(pendingText([]), null);
   assert.equal(pendingText(["model", "prompt"]), "待换段：模型、提示词");
   assert.equal(pendingText(["model", "prompt", "tools", "workdir", "context"]), "待换段：模型、提示词、工具、工作目录、上下文文件");
+  assert.equal(pendingText(["memory"]), "待换段：记忆库");
   assert.equal(pendingText(["context", "future"]), "待换段：上下文文件、future");
   assert.deepEqual(pendingOf(self("a", { pending: { fields: ["model", "prompt"] } })), ["model", "prompt"]);
   assert.deepEqual(pendingOf(self("a")), []);
@@ -1645,6 +1683,11 @@ test("快照的更新: update 带来的变化——第一次见、模型、换�
   assert.equal(needsInspect(p, self("a", { segment: 2, pending: { fields: ["prompt"] } })), false);
   assert.equal(needsInspect(p, self("a", { segment: 2, pending: { fields: ["prompt", "tools"] } })), true);
   assert.equal(needsInspect(p, a), true, "取消或采用以后没有了");
+  // 记忆库变了（D112）：换上、卸下、换成另一个库，都要重读快照。
+  assert.equal(needsInspect(a, self("a", { segment: 2, memory: "lib" })), true, "挂上记忆库");
+  assert.equal(needsInspect(self("a", { segment: 2, memory: "lib" }), a), true, "卸下记忆库");
+  assert.equal(needsInspect(self("a", { segment: 2, memory: "lib" }), self("a", { segment: 2, memory: "other" })), true, "换库");
+  assert.equal(needsInspect(self("a", { segment: 2, memory: "lib" }), self("a", { segment: 2, memory: "lib" })), false);
 });
 
 test("会话快照: 每次读到 inspect 都更新归类用的快照（阈值、模型、工具），不是建好后读一次", () => {
@@ -1670,7 +1713,7 @@ test("重读工具定义: 发的是会话已存的工具列表，不是表里没
   assert.deepEqual(reloadFields(o), { tools: ["read", "memory", "mytool"] });
   // 表里勾掉了 mytool、加了 bash 但没保存：reloadFields 只看会话快照，不看表。
   const unsaved = { ...SDRAFT, tools: ["read", "bash"] };
-  assert.deepEqual(buildSession(o, unsaved), { ok: true, fields: { tools: ["read", "bash"] } }, "表确实改了");
+  assert.deepEqual(buildSession(o, unsaved), { ok: true, fields: { tools: ["read", "bash", "memory"] } }, "表确实改了（挂着库，memory 工具留着）");
   assert.deepEqual(reloadFields(o), { tools: ["read", "memory", "mytool"] }, "但重读发的没变");
   reloadFields(o).tools.push("x");
   assert.deepEqual(o.tools, ["read", "memory", "mytool"], "改发出去的不动快照");
@@ -1849,4 +1892,240 @@ test("api: tauAll 收到结束行就返回，流不结束也不等；error 照�
     globalThis.fetch = real;
   }
   assert.ok(aborted, "断开了连接");
+});
+
+// ---------- D112：预设、工作目录与记忆库正交解耦 ----------
+
+test("state: 长期 Agent 槽位——坏的项扔掉，同一组 (工作目录, 记忆库) 只留第一条；加、换、忘掉", () => {
+  const raw = {
+    agents: [
+      { workdir: "C:\\work\\Alpha", memory: "dev", preset: "dev" },
+      { workdir: "c:/work/alpha/", memory: "dev", preset: "other" },
+      { workdir: "C:\\work\\Alpha", memory: "qa", preset: "qa", name: "检查" },
+      { workdir: "", memory: "x", preset: "x" },
+      { workdir: "C:\\a", memory: "", preset: "x" },
+      { workdir: "C:\\a", memory: "x" },
+      { workdir: 3, memory: "x", preset: "x" },
+      "nope",
+      [1, 2],
+      { workdir: "C:\\a", memory: "y", preset: "y", name: 5 },
+    ],
+  };
+  const s = normalizeState(raw);
+  assert.deepEqual(s.agents, [
+    { workdir: "C:\\work\\Alpha", memory: "dev", preset: "dev" },
+    { workdir: "C:\\work\\Alpha", memory: "qa", preset: "qa", name: "检查" },
+    { workdir: "C:\\a", memory: "y", preset: "y" },
+  ]);
+  assert.deepEqual(normalizeState({}).agents, []);
+  assert.deepEqual(normalizeState({ agents: "x" }).agents, []);
+
+  // 同一组换预设和显示名；加另一组；忘掉一组（大小写、斜杠都不算区别）。
+  let g = normalizeState({});
+  g = { ...g, ...upsertAgent(g, { workdir: "C:\\w", memory: "dev", preset: "dev" }) };
+  assert.deepEqual(g.agents, [{ workdir: "C:\\w", memory: "dev", preset: "dev" }]);
+  g = { ...g, ...upsertAgent(g, { workdir: "c:/W/", memory: "dev", preset: "dev2", name: "渲染" }) };
+  assert.deepEqual(g.agents, [{ workdir: "c:/W/", memory: "dev", preset: "dev2", name: "渲染" }], "同一组只留一条");
+  g = { ...g, ...upsertAgent(g, { workdir: "C:\\w", memory: "qa", preset: "qa" }) };
+  assert.deepEqual(g.agents.map((a) => a.memory), ["dev", "qa"]);
+  assert.deepEqual(removeAgent(g, "C:\\W\\", "dev").agents, [{ workdir: "C:\\w", memory: "qa", preset: "qa" }]);
+  // 进程都删光了也不清槽位：团队行和一键新建入口还要在。
+  assert.equal("agents" in prunePatch(g, () => true), false);
+});
+
+test("derive: 挂了记忆库的才是长期 Agent——同一个通用预设挂两个库分成两个 team，不挂库是 temp", () => {
+  const st = normalizeState({ chief: "boss", names: { shared: "共用" }, agents: [{ workdir: "C:\\work\\Alpha", memory: "lib-a", preset: "gen", name: "甲" }] });
+  const list = [self("a1", { preset: "gen" }), self("a2", { preset: "gen" }), self("a3", { preset: "gen" }), self("t1", { preset: "gen" })];
+  const frozen = {
+    a1: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "gen", "lib-a"),
+    a2: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "gen", "lib-b"),
+    a3: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "gen", "shared"),
+    t1: snapOf("C:\\work\\Alpha", ["read"], [], "gen"),
+  };
+  const { entries } = world(list, st, frozen);
+  const by = Object.fromEntries(entries.map((e) => [e.id, e]));
+  assert.deepEqual([by["a1"]!.kind, by["a1"]!.memoryNs, by["a1"]!.memory], ["team", "lib-a", true]);
+  assert.equal(by["a1"]!.name, "甲", "显示名先看同目录同库的槽位名");
+  assert.equal(by["a2"]!.name, "lib-b", "没有槽位、没有记过名字就是库名");
+  assert.equal(by["a3"]!.name, "共用", "库名记过的显示名优先");
+  assert.deepEqual([by["t1"]!.kind, by["t1"]!.memoryNs], ["temp", null]);
+  assert.equal(by["t1"]!.name, "gen");
+  // 搜库名也能找到；当前进程按库名找。
+  assert.equal(matches(by["a1"]!, "lib-a", ""), true);
+  assert.equal(matches(by["t1"]!, "lib-a", ""), false);
+  assert.equal(currentOf("lib-b", entries, st, {})!.id, "a2");
+});
+
+test("derive: 总管——按记忆库名或预设 ID 认；换库的总管进程也认得出", () => {
+  const st = normalizeState({ chief: "boss" });
+  const frozen = { c1: snapOf("C:\\Users\\me", ["read", "memory"], [], "boss", "chief-lib") };
+  const { entries } = world([self("c1", { preset: "boss" })], st, frozen);
+  assert.equal(entries[0]!.kind, "chief");
+  assert.equal(chiefCurrent(entries, st, {})!.id, "c1");
+  assert.deepEqual(st.current, {}, "没记当前进程：取最近有动静的");
+  // 预设 ID 自己就是库名的老数据：照旧。
+  const st2 = normalizeState({ chief: "boss", current: { boss: "c2" } });
+  const { entries: e2 } = world([self("c1", { preset: "boss" }), self("c2", { preset: "boss" })], st2);
+  assert.equal(chiefCurrent(e2, st2, {})!.id, "c2");
+  assert.equal(chiefCurrent([], st2, {}), null);
+  assert.equal(chiefCurrent(e2, normalizeState({}), {}), null, "没有总管就是 null");
+});
+
+test("derive: 总管挂了不同的库——按最近有动静的挑，不看进程 ID 顺序；记过的当前进程优先", () => {
+  const st = normalizeState({ chief: "boss" });
+  const frozen = {
+    c1: snapOf("C:\\Users\\me", ["read", "memory"], [], "boss", "lib-a"),
+    c2: snapOf("C:\\Users\\me", ["read", "memory"], [], "boss", "lib-b"),
+  };
+  // c1 的 ID 小（排第一），但 c2 更新：不能按 chief[0] 兜底。
+  const { entries } = world([self("c1", { preset: "boss", age: 9000, segmentAge: null }), self("c2", { preset: "boss", age: 1000, segmentAge: null })], st, frozen);
+  assert.deepEqual(entries.filter((e) => e.kind === "chief").map((e) => e.id), ["c1", "c2"]);
+  assert.equal(chiefCurrent(entries, st, {})!.id, "c2", "取最近有动静的");
+  assert.equal(chiefCurrent(entries, st, { c1: NOW })!.id, "c1", "最后动静以调用方读到的为准");
+  // 界面数据记在库名下：认得出。
+  const st2 = normalizeState({ chief: "boss", current: { "lib-a": "c1" } });
+  assert.equal(chiefCurrent(entries, st2, {})!.id, "c1", "记在库名下的当前进程优先");
+  const st3 = normalizeState({ chief: "boss", current: { boss: "c2" } });
+  assert.equal(chiefCurrent(entries, st3, {})!.id, "c2", "记在预设 ID 下的老数据也优先");
+});
+
+test("derive: 记忆库先看投影里的 self.memory——inspect 还没读到时也认得出来", () => {
+  const st = normalizeState({ chief: "boss", names: { lib: "渲染" } });
+  const store = reduce(emptyStore(), { type: "ps", processes: [proj(self("a", { preset: "gen", memory: "lib" })), proj(self("b", { preset: "gen" }))] }, NOW);
+  const { entries } = buildEntries(store.procs, st, {});
+  const by = Object.fromEntries(entries.map((e) => [e.id, e]));
+  assert.deepEqual([by["a"]!.kind, by["a"]!.memoryNs, by["a"]!.memory, by["a"]!.name], ["team", "lib", true, "渲染"]);
+  assert.deepEqual([by["b"]!.kind, by["b"]!.memoryNs, by["b"]!.memory], ["unknown", null, false]);
+});
+
+test("derive: 通用预设不造空路径的项目；槽位把项目留下来，槽位归到那个项目", () => {
+  const presets = indexPresets([
+    { id: "gen", ok: true, workdir: "", model: "m", tools: ["read", "memory"], memory: true, memoryNs: "gen" },
+    { id: "alpha", ok: true, workdir: "C:\\work\\Alpha", model: "m", tools: ["read"], memory: false },
+  ]);
+  const st = normalizeState({ agents: [{ workdir: "C:\\solo", memory: "gen", preset: "gen" }] });
+  const projects = buildProjects([], st, presets);
+  assert.deepEqual(projects.map((p) => p.path), ["C:\\work\\Alpha", "C:\\solo"]);
+  assert.ok(!projects.some((p) => p.path === ""), "通用预设不造空路径项目");
+  const solo = projects.find((p) => p.path === "C:\\solo")!;
+  assert.deepEqual(solo.agents.map((a) => [a.memory, a.preset]), [["gen", "gen"]]);
+  assert.deepEqual(solo.presets, [], "通用预设不归项目");
+});
+
+test("derive: 团队行按记忆库分组——同一个库里的不同预设并在一行，没进程的槽位也有一行", () => {
+  const presets = indexPresets([
+    { id: "gen", ok: true, workdir: "", model: "m", tools: ["read", "memory"], memory: true, memoryNs: "gen" },
+    { id: "qa", ok: true, workdir: "C:\\work\\Alpha", model: "m", tools: ["read", "memory"], memory: true, memoryNs: "lib" },
+    { id: "dev", ok: true, workdir: "C:\\work\\Alpha", model: "m", tools: ["read", "memory"], memory: true, memoryNs: "lib" },
+  ]);
+  const st = normalizeState({
+    current: { lib: "d1" },
+    agents: [
+      { workdir: "C:\\work\\Alpha", memory: "lib", preset: "dev", name: "渲染" },
+      { workdir: "C:\\work\\Alpha", memory: "idle-lib", preset: "qa", name: "还没开" },
+    ],
+  });
+  const frozen = {
+    d1: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "dev", "lib"),
+    q1: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "qa", "lib"),
+  };
+  const { entries } = world([self("d1", { preset: "dev", phase: doneIdle }), self("q1", { preset: "qa", phase: running })], st, frozen);
+  const project = buildProjects(entries, st, presets).find((p) => p.name === "Alpha")!;
+  const base = { state: st, lastAt: {}, clientNow: NOW, filter: "all" as const, titleOf: (id: string) => id };
+  const v = projectView(project, { ...base, query: "" });
+  assert.deepEqual(v.teams.map((t) => t.memoryNs).sort(), ["idle-lib", "lib"]);
+  const lib = v.teams.find((t) => t.memoryNs === "lib")!;
+  assert.equal(lib.name, "渲染");
+  assert.equal(lib.total, 2, "同库不同预设的进程在一行");
+  assert.equal(lib.current!.id, "d1");
+  assert.equal(lib.runningCount, 1);
+  assert.deepEqual(lib.shown.map((e) => e.id), ["q1"]);
+  assert.equal(lib.presetId, "dev");
+  assert.equal(lib.fromSlot, true);
+  // 没有进程的槽位照样有团队行，点进去能一键新建。
+  const idleRow = v.teams.find((t) => t.memoryNs === "idle-lib")!;
+  assert.deepEqual([idleRow.current, idleRow.presetId, idleRow.name, idleRow.fromSlot], [null, "qa", "还没开", true]);
+  // 筛选以后没有成员的行不出现。
+  assert.deepEqual(projectView(project, { ...base, filter: "running", query: "" }).teams.map((t) => t.memoryNs), ["lib"]);
+});
+
+test("order: 共用预设但挂不同记忆库的长期 Agent，各自保护自己的当前进程", () => {
+  const old = NOW - 10 * DAY;
+  const st = normalizeState({ chief: "boss", current: { "lib-a": "a2" } });
+  const frozen = {
+    a1: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "gen", "lib-b"),
+    a2: snapOf("C:\\work\\Alpha", ["read", "memory"], [], "gen", "lib-a"),
+  };
+  const { entries } = world([self("a1", { preset: "gen", phase: doneIdle, age: 20 * DAY }), self("a2", { preset: "gen", phase: doneIdle, age: 20 * DAY })], st, frozen);
+  const p = cleanPlan(entries, { state: st, lastAt: { a1: old, a2: old }, clientNow: NOW });
+  assert.deepEqual(p.remove, [], "两个库各自的当前进程都留着");
+  // 只按预设分组找不出两个库各自的当前进程：都是同一个预设，按预设只有一个键。
+  assert.equal(currentOf("gen", entries, st, {}), null);
+  assert.equal(currentOf("lib-a", entries, st, {})!.id, "a2");
+  assert.equal(currentOf("lib-b", entries, st, {})!.id, "a1");
+});
+
+test("store: 总管的流式文字——按记忆库名认总管（D112），老数据按预设 ID 照旧", () => {
+  const st = reduce(emptyStore(), { type: "ps", processes: [proj(self("c1", { preset: "boss", memory: "chief-lib" }))] }, NOW);
+  assert.equal(textShown(st, "c1", { focused: null, chiefPreset: "chief-lib" }), true);
+  assert.equal(textShown(st, "c1", { focused: null, chiefPreset: "boss" }), false, "库名不是预设 ID 时按库名");
+  const legacy = reduce(emptyStore(), { type: "ps", processes: [proj(self("c2", { preset: "boss" }))] }, NOW);
+  assert.equal(textShown(legacy, "c2", { focused: null, chiefPreset: "boss" }), true);
+  assert.equal(textShown(legacy, "c2", { focused: null, chiefPreset: null }), false);
+});
+
+test("预设表: 新建——工作目录留空是通用预设（不写这一行）；记忆库写上就补 memory 工具", () => {
+  const d = { model: "x/m", thinking: undefined, tools: ["read"], handoff: "", options: "", prompt: "p", context: "" };
+  assert.deepEqual(buildCreate({ ...d, workdir: "" }), { ok: true, fields: {} }, "都没有就是不写");
+  assert.deepEqual(buildCreate({ ...d, workdir: "  " }), { ok: true, fields: {} }, "只有空白也是不写");
+  assert.deepEqual(buildCreate({ ...d, workdir: " C:\\w " }), { ok: true, fields: { workdir: "C:\\w" } });
+  assert.deepEqual(buildCreate({ ...d, memory: " lib ", tools: ["read"] }), { ok: true, fields: { memory: "lib", tools: ["read", "memory"] } }, "挂库就补上 memory 工具");
+  assert.deepEqual(buildCreate({ ...d, memory: "lib", tools: ["read", "memory"] }), { ok: true, fields: { memory: "lib" } }, "工具本来就有就不重复");
+  // 留空又不带 memory 工具：就是没有记忆。
+  assert.deepEqual(buildCreate({ ...d, memory: "" }), { ok: true, fields: {} });
+  // 库名的规则就是内核的预设 ID 规则：中文、点结尾都行（文件名的检查才更严）。
+  assert.deepEqual(buildCreate({ ...d, memory: "我的-agent", tools: ["read"] }), { ok: true, fields: { memory: "我的-agent", tools: ["read", "memory"] } });
+  assert.equal(buildCreate({ ...d, memory: "x." }).ok, true);
+  // 空格、斜杠、冒号、.. 和控制字符不认。
+  for (const memory of ["a/b", "a\\b", "a b", "a:b", "..", "a\tb"]) assert.equal(buildCreate({ ...d, memory }).ok, false, memory);
+});
+
+test("预设表: 记忆库名的写法和内核的 checkPresetId 一样——中文合法，空格、斜杠、冒号、.. 不行", () => {
+  for (const ns of ["我的-agent", "lib-a", "a.b", "x-1", "A_1"]) assert.equal(memoryNsOk(ns), true, ns);
+  for (const ns of ["a/b", "a\\b", "a b", "a:b", "..", "a..b", "a\tb", "a\nb", "a\u0001b"]) assert.equal(memoryNsOk(ns), false, ns);
+});
+
+test("预设表: 改预设——工作目录清空就是通用预设（发 null）、改了发新的；记忆库换、清空、补工具", () => {
+  const orig = {
+    id: "dev", ok: true as const, workdir: "C:\\work\\Alpha", model: "x/m", tools: ["read", "memory"], memory: true, memoryNs: "dev",
+    prompt: "p", agentsMd: "none" as const,
+  };
+  const base = { model: "x/m", thinking: undefined, tools: ["read", "memory"], handoff: "", options: "", prompt: "p", context: "", memory: "dev" };
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, workdir: "c:/work/alpha/" }), { ok: true, patch: {} }, "工作目录没变（不分大小写和斜杠）");
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, workdir: "C:\\work\\Beta" }), { ok: true, patch: { workdir: "C:\\work\\Beta" } });
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, workdir: "" }), { ok: true, patch: { workdir: null } }, "清空就是通用预设");
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, workdir: "  " }), { ok: true, patch: { workdir: null } });
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "shared" }), { ok: true, patch: { memory: "shared" } }, "换库");
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "", tools: ["read"] }), { ok: true, patch: { memory: null, tools: ["read"] } }, "清空：卸下记忆，工具也去掉");
+  // 原来的工具里就有 memory：只换库名，工具不动。
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "new", tools: ["read"] }), { ok: true, patch: { memory: "new" } }, "挂新库");
+  // 原来的工具里没有 memory：挂库就补上它。
+  assert.deepEqual(buildUpdate({ ...orig, tools: ["read"] }, "p", { ...base, memory: "new", tools: ["read"] }), { ok: true, patch: { memory: "new", tools: ["read", "memory"] } }, "挂新库，补 memory 工具");
+  // 没记忆的通用预设：填上工作目录、挂上库，一样能改。
+  const general = { id: "gen", ok: true as const, workdir: "", model: "x/m", tools: ["read"], memory: false, prompt: "p", agentsMd: "none" as const };
+  const generalDraft = { ...base, tools: ["read"], memory: "", workdir: "" };
+  // 通用预设（两边都是空串）没改工作目录就是没改动：不能凭空发 `workdir: null`。
+  assert.deepEqual(buildUpdate(general, "p", generalDraft), { ok: true, patch: {} }, "通用预设没改就是空补丁");
+  assert.deepEqual(buildUpdate(general, "p", { ...generalDraft, workdir: "  " }), { ok: true, patch: {} }, "只有空白也是没改");
+  assert.deepEqual(buildUpdate(general, "p", { ...generalDraft, workdir: "C:\\w" }), { ok: true, patch: { workdir: "C:\\w" } });
+  assert.deepEqual(buildUpdate(general, "p", { ...generalDraft, memory: "lib" }), { ok: true, patch: { memory: "lib", tools: ["read", "memory"] } });
+  // 原文件写了显式的 memory：清空库名、工具里还留着 memory，就是删掉那一行回到“按预设 ID”。
+  // 要连 tools 一起发：桥靠它区分“卸下记忆”和“只删显式那一行”。
+  const custom = { ...orig, memoryNs: "custom" };
+  assert.deepEqual(buildUpdate(custom, "p", { ...base, memory: "", tools: ["read", "memory"] }), { ok: true, patch: { memory: null, tools: ["read", "memory"] } }, "删显式 memory 行，回到预设 ID");
+  // 老预设（库名就是预设 ID、文件里没有 memory 行）：清空库名但留着 memory 工具就是没变。
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "", tools: ["read", "memory"] }), { ok: true, patch: {} }, "本来就没有 memory 行");
+  // 中文库名能存能改。
+  assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "我的-库" }), { ok: true, patch: { memory: "我的-库" } });
+  assert.equal(buildUpdate(orig, "p", { ...base, memory: "有 空格" }).ok, false);
 });

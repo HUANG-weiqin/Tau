@@ -17,6 +17,30 @@ function strings(v) {
 }
 
 /**
+ * 长期 Agent 槽位（D112）：坏的项扔掉，同一组 `(工作目录, 记忆库)` 只留第一个。
+ * @param {unknown} v
+ * @returns {import("./types.js").AgentSlot[]}
+ */
+function agentsOf(v) {
+  /** @type {import("./types.js").AgentSlot[]} */
+  const out = [];
+  const seen = new Set();
+  for (const x of Array.isArray(v) ? v : []) {
+    if (x === null || typeof x !== "object" || Array.isArray(x)) continue;
+    const r = /** @type {Record<string, unknown>} */ (x);
+    const { workdir, memory, preset, name } = r;
+    if (typeof workdir !== "string" || workdir.trim() === "") continue;
+    if (typeof memory !== "string" || memory.trim() === "") continue;
+    if (typeof preset !== "string" || preset.trim() === "") continue;
+    const key = `${pathKey(workdir)}\u0000${memory}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ workdir, memory, preset, ...(typeof name === "string" && name.trim() !== "" ? { name } : {}) });
+  }
+  return out;
+}
+
+/**
  * 文件里的内容补上默认值，坏的键当没有。
  * @param {unknown} raw
  * @returns {GuiState}
@@ -30,6 +54,7 @@ export function normalizeState(raw) {
     ...(typeof r["chief"] === "string" && r["chief"] !== "" ? { chief: r["chief"] } : {}),
     names: rec(r["names"], (x) => typeof x === "string"),
     current: rec(r["current"], (x) => typeof x === "string"),
+    agents: agentsOf(r["agents"]),
     folders: strings(r["folders"]),
     pinned: strings(r["pinned"]),
     short: rec(r["short"], (x) => typeof x === "string"),
@@ -71,6 +96,28 @@ export function addFork(s, pid, source) {
   return { forkedFrom: { ...s.forkedFrom, [pid]: source }, ...addMine(s, pid) };
 }
 
+/**
+ * 记下项目里的一个长期 Agent（D112）。同一组 `(工作目录, 记忆库)` 只留一条：已有的换预设或显示名。
+ * @param {GuiState} s @param {import("./types.js").AgentSlot} slot
+ */
+export function upsertAgent(s, slot) {
+  const k = pathKey(slot.workdir);
+  const i = s.agents.findIndex((a) => pathKey(a.workdir) === k && a.memory === slot.memory);
+  if (i < 0) return { agents: [...s.agents, slot] };
+  const next = s.agents.slice();
+  next[i] = { ...next[i], ...slot };
+  return { agents: next };
+}
+
+/**
+ * 忘掉项目里的一个长期 Agent：只从界面数据里拿掉这一条，不删记忆库，也不删预设文件。
+ * @param {GuiState} s @param {string} workdir @param {string} memory
+ */
+export function removeAgent(s, workdir, memory) {
+  const k = pathKey(workdir);
+  return { agents: s.agents.filter((a) => !(pathKey(a.workdir) === k && a.memory === memory)) };
+}
+
 /** 钉住一个文件夹。已经钉了或者满 9 个，原样。 @param {GuiState} s @param {string} path */
 export function pinFolder(s, path) {
   const k = pathKey(path);
@@ -105,6 +152,7 @@ export function addFolder(s, path) {
 /**
  * 已经不在的进程，从界面数据里清掉它们的键，回补丁（没有要清的就是空补丁）。
  * 被还在的分叉指着的标题留着：删了源进程，分叉出来的进程还要用它。
+ * `agents`（长期 Agent 槽位，D112）不清：进程都删光了，团队行和一键新建入口还要在。
  * @param {GuiState} g
  * @param {(id: string) => boolean} stale
  * @returns {Record<string, unknown>}

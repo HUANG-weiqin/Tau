@@ -29,7 +29,8 @@ export function SessionDialog({ app, onClose }) {
   }, [pid]);
   const ready = loaded !== null && loaded.pid === pid ? loaded : null;
   const e = app.byId[pid];
-  const shown = e ? (app.gui.names[e.preset] ?? e.preset) : "";
+  // 长期 Agent 的显示名按记忆库记（D112），`e.name` 已经算好了。
+  const shown = e ? e.name : "";
 
   return html`<${Popover} rect=${app.dialog?.rect} onClose=${onClose} label="改这个会话" width=${660} est=${760} class="editpreset session">
     ${(/** @type {() => void} */ close) => html`<${Fragment}>

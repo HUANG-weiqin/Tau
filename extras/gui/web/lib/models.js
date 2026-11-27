@@ -1,5 +1,6 @@
 // @ts-check
 // 模型选择器和预设表的纯逻辑：窗口的写法、思考级别、搜索、最近用过、表单变成请求。
+import { pathKey } from "./state.js";
 /** @typedef {import("./types.js").PresetInfo} PresetInfo */
 
 /** 预设 `thinking` 收的级别，从弱到强。不思考就是不写这个键。 */
@@ -239,14 +240,43 @@ export function noEmpty(list) {
 
 /**
  * 预设表里填的东西。`thinking` 是 undefined 表示不思考。`handoff`、`options`、`context` 是输入框里的文字（`context` 一行一个路径）。
- * `workdir` 只有会话表有（预设表里不能改）。`convert` 为真表示用户点了“转成上下文文件”：保存时去掉旧拼接块。
- * @typedef {{ model: string, thinking: string | undefined, tools: string[], handoff: string, options: string, prompt: string, context: string, workdir?: string, convert?: boolean }} Draft
+ * `workdir` 是工作目录的文字（空串 = 通用预设，哪个项目都能用）。`memory` 是记忆库名（D112）：空串表示不带记忆。
+ * `convert` 为真表示用户点了“转成上下文文件”：保存时去掉旧拼接块。
+ * @typedef {{ model: string, thinking: string | undefined, tools: string[], handoff: string, options: string, prompt: string, context: string, workdir?: string, memory?: string, convert?: boolean }} Draft
  */
 
 /**
- * 新建：只带填了的 thinking、handoff、options、context。
+ * 记忆库名的写法和内核的 `checkPresetId` 一样（D112）：不许斜杠、冒号、任何空白和控制字符，也不许 `..`。
+ * 中文、字母、点、横线都可以。空串是“没有记忆”，由调用方自己判断，这里不管。
+ * @param {string} ns
+ */
+export function memoryNsOk(ns) {
+  return !/[/\\:\s\x00-\x1f\x7f]|\.\./.test(ns);
+}
+
+/** 记忆库和工具对上（D112）：挂了库就一定有 memory 工具，没挂就没有。 @param {string[]} tools @param {string} ns */
+export function withMemoryTool(tools, ns) {
+  if (ns === "") return tools.filter((t) => t !== "memory");
+  return tools.includes("memory") ? tools : [...tools, "memory"];
+}
+
+/**
+ * 记忆库名那一栏的文字：去掉空白。不合法时给原因，空串是“没有记忆”。
+ * @param {string | undefined} raw
+ * @returns {{ ok: true, ns: string } | { ok: false, error: string }}
+ */
+export function parseMemoryNs(raw) {
+  const ns = (raw ?? "").trim();
+  if (ns !== "" && !memoryNsOk(ns)) return { ok: false, error: "记忆库名不能含空格、斜杠、冒号、.. 或控制字符" };
+  return { ok: true, ns };
+}
+
+/**
+ * 新建：只带填了的 thinking、handoff、options、context、workdir、memory。
+ * 工作目录留空就是通用预设（不写这一行）。记忆库留空就是不写 `memory:` 行：工具里还有 `memory` 时，
+ * 内核按预设 ID 当库名（和手写的预设一样）；写了记忆库就补上 `memory` 工具（D112）。
  * @param {Draft} d
- * @returns {{ ok: true, fields: { thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[] } } | { ok: false, error: string }}
+ * @returns {{ ok: true, fields: { workdir?: string, memory?: string, tools?: string[], thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[] } } | { ok: false, error: string }}
  */
 export function buildCreate(d) {
   const h = parseHandoff(d.handoff);
@@ -255,9 +285,16 @@ export function buildCreate(d) {
   if (!o.ok) return o;
   const c = parseContext(d.context);
   if (!c.ok) return c;
+  const m = parseMemoryNs(d.memory);
+  if (!m.ok) return m;
+  const workdir = (d.workdir ?? "").trim();
+  const tools = m.ns === "" ? d.tools : withMemoryTool(d.tools, m.ns);
   return {
     ok: true,
     fields: {
+      ...(workdir === "" ? {} : { workdir }),
+      ...(m.ns === "" ? {} : { memory: m.ns }),
+      ...(same(tools, d.tools) ? {} : { tools }),
       ...(d.thinking === undefined ? {} : { thinking: d.thinking }),
       ...(h.value === undefined ? {} : { handoff: h.value }),
       ...(o.value === undefined ? {} : { options: o.value }),
@@ -271,6 +308,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * 改预设：和现在的预设比，只发变了的字段；去掉的字段发 `null`。提示词没动不发。旧拼接块只在 `convert` 时才去掉。
+ * 工作目录清空就是改成通用预设（发 `null` 删掉那一行）。记忆库写了就发新的库名、补上 `memory` 工具；
+ * 留空又不在工具里留 `memory`，就是卸下记忆（发 `null` 删掉那一行）（D112）。
  * @param {Extract<PresetInfo, { ok: true }>} orig 现在预设文件读成的样子
  * @param {string} origPrompt 现在的提示词
  * @param {Draft} d
@@ -285,11 +324,33 @@ export function buildUpdate(orig, origPrompt, d) {
   if (!o.ok) return o;
   const c = parseContext(d.context);
   if (!c.ok) return c;
+  const m = parseMemoryNs(d.memory);
+  if (!m.ok) return m;
   /** @type {Record<string, unknown>} */
   const patch = {};
   if (model !== orig.model) patch["model"] = model;
   if (d.thinking !== orig.thinking) patch["thinking"] = d.thinking === undefined ? null : d.thinking;
-  if (!same(d.tools, orig.tools)) patch["tools"] = d.tools;
+  // 工作目录：不分大小写和斜杠方向地比；留空是删掉那一行（通用预设）。
+  // 通用预设（两边都是空串）就是没改：不能凭空发 `workdir: null`，不然“改预设”永远显示有改动。
+  if (d.workdir !== undefined) {
+    const workdir = d.workdir.trim();
+    const kept = workdir === "" ? orig.workdir === "" : orig.workdir !== "" && pathKey(workdir) === pathKey(orig.workdir);
+    if (!kept) patch["workdir"] = workdir === "" ? null : workdir;
+  }
+  const tools = m.ns === "" ? d.tools : withMemoryTool(d.tools, m.ns);
+  const keepsMemory = tools.includes("memory");
+  if (m.ns !== "") {
+    if (m.ns !== (orig.memoryNs ?? "")) patch["memory"] = m.ns;
+  } else if (orig.memoryNs !== undefined) {
+    // 库名框留空：卸下记忆（工具里也不留 memory），或者删掉显式写的 `memory:` 行回到预设 ID。
+    // 后者要连 `tools` 一起发：桥靠它区分“卸下记忆”和“只删显式那一行”。
+    if (!keepsMemory) patch["memory"] = null;
+    else if (orig.memoryNs !== orig.id) {
+      patch["memory"] = null;
+      patch["tools"] = tools;
+    }
+  }
+  if (!same(tools, orig.tools)) patch["tools"] = tools;
   if (h.value !== orig.handoff) patch["handoff"] = h.value === undefined ? null : h.value;
   if (!same(o.value, orig.options)) patch["options"] = o.value === undefined ? null : o.value;
   if (!same(c.value, noEmpty(orig.context))) patch["context"] = c.value === undefined ? null : c.value;

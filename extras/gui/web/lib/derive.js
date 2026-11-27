@@ -6,6 +6,7 @@ import { pathKey } from "./state.js";
 /** @typedef {import("./types.js").GuiState} GuiState */
 /** @typedef {import("./types.js").PresetInfo} PresetInfo */
 /** @typedef {import("./types.js").Frozen} Frozen */
+/** @typedef {import("./types.js").AgentSlot} AgentSlot */
 /** @typedef {import("./store.js").ProcRecord} ProcRecord */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -14,9 +15,10 @@ const DAY = 24 * 60 * 60 * 1000;
 /** @typedef {"chief" | "team" | "temp" | "unknown"} Kind */
 
 /**
+ * `memoryNs` 是挂着的记忆库名（D112）。`null` 表示没有记忆：这种进程是临时的。
  * @typedef {{
  *   id: string, preset: string, name: string, self: Self, status: Status, kind: Kind,
- *   workdir: string | null, tools: string[], memory: boolean, frozen: Frozen | null,
+ *   workdir: string | null, tools: string[], memory: boolean, memoryNs: string | null, frozen: Frozen | null,
  *   createdAt: number, segmentStartedAt: number | null,
  * }} Entry
  */
@@ -42,6 +44,7 @@ export function displayName(state, presetId) {
 /**
  * `inspect` 的一行 `process`：进程记录里的会话快照（`preset`，不是待换的 `next`），取界面要的几项。工具是内置的加工具定义的名字。
  * 会话快照能被 `reconfigure` 改，所以每次读到 `inspect` 都用它换掉旧的（`Frozen` 这个名字是历史遗留）。
+ * `memoryNs`（D112）：快照里写了 `memory` 就用它，没写时开了 memory 工具的老预设按预设 ID。
  * 不是 `process` 行，或者没有快照，是 null。
  * @param {any} line
  * @returns {Frozen | null}
@@ -52,12 +55,15 @@ export function seenFromInspect(line) {
   /** @type {string[]} */
   const tools = [...snap.tools, ...(Array.isArray(snap.toolDefs) ? snap.toolDefs.map((/** @type {any} */ d) => d?.name).filter((/** @type {unknown} */ n) => typeof n === "string") : [])];
   const threshold = line.limits?.threshold;
+  /** @type {string | undefined} */
+  const memoryNs = typeof snap.memory === "string" && snap.memory !== "" ? snap.memory : snap.tools.includes("memory") ? (typeof snap.id === "string" ? snap.id : undefined) : undefined;
   return {
     workdir: snap.workdir,
     tools,
     ...(Array.isArray(snap.input) ? { input: snap.input.filter((/** @type {unknown} */ x) => typeof x === "string") } : {}),
     ...(typeof threshold === "number" && threshold > 0 ? { threshold } : {}),
-    memory: snap.tools.includes("memory"),
+    memory: memoryNs !== undefined,
+    ...(memoryNs === undefined ? {} : { memoryNs }),
     ...(typeof snap.model === "string" ? { model: snap.model } : {}),
     ...(typeof snap.thinking === "string" ? { thinking: snap.thinking } : {}),
     ...(typeof snap.handoff === "number" ? { handoff: snap.handoff } : {}),
@@ -136,6 +142,8 @@ export function mailOf(records, id) {
 /**
  * 每个进程的分类。进程归到哪个项目、常驻还是临时：看它的会话快照（`snaps`，来自 `inspect`），不看预设文件现在写什么。
  * 还没读到快照的进程是 `unknown`，不归进任何项目。
+ * 挂了记忆库的是长期 Agent（`team`），库名就是 `memoryNs`；总管按记忆库名或预设 ID 认（D112）。
+ * 显示名先看记忆库有没有记过名字，再看同目录同库的槽位名，最后是库名；没有记忆就用预设的显示名。
  * @param {Record<string, ProcRecord>} procs
  * @param {GuiState} state
  * @param {Record<string, Frozen>} snaps 进程 ID → 快照
@@ -149,24 +157,38 @@ export function buildEntries(procs, state, snaps) {
     if (!rec) continue;
     const { self } = rec;
     const info = snaps[id];
+    // 记忆库先看投影里的 `self.memory`（D112）：`inspect` 还没读到时也认得出来。
+    const memoryNs = (typeof self.memory === "string" && self.memory !== "" ? self.memory : undefined) ?? info?.memoryNs ?? null;
     /** @type {Kind} */
-    const kind = self.preset === state.chief ? "chief" : !info ? "unknown" : info.memory ? "team" : "temp";
+    const kind = (memoryNs ?? self.preset) === state.chief || self.preset === state.chief ? "chief" : memoryNs !== null ? "team" : !info ? "unknown" : "temp";
+    const slotName = memoryNs === null || !info ? undefined : slotFor(state, info.workdir, memoryNs)?.name;
+    const name = memoryNs !== null ? (state.names[memoryNs] ?? slotName ?? memoryNs) : displayName(state, self.preset);
     entries.push({
       id,
       preset: self.preset,
-      name: displayName(state, self.preset),
+      name,
       self,
       status: classify(self),
       kind,
       workdir: info ? info.workdir : null,
       tools: info ? info.tools : [],
-      memory: info ? info.memory : false,
+      memory: memoryNs !== null,
+      memoryNs,
       frozen: info ?? null,
       createdAt: rec.createdAt,
       segmentStartedAt: rec.segmentStartedAt,
     });
   }
   return { entries };
+}
+
+/**
+ * 这个项目里记着的、挂这个记忆库的槽位（D112）。没有就是 undefined。
+ * @param {GuiState} state @param {string} workdir @param {string} memory
+ */
+function slotFor(state, workdir, memory) {
+  const k = pathKey(workdir);
+  return state.agents.find((a) => pathKey(a.workdir) === k && a.memory === memory);
 }
 
 /**
@@ -194,21 +216,48 @@ export function defaultPreset(choices, entries, lastAt, asked) {
 }
 
 /**
- * 常驻预设的当前进程：界面数据记的（进程还在才算），否则取最近有动静的。没有进程是 null。
- * @param {string} presetId
+ * 一个长期 Agent（一个记忆库）的当前进程：界面数据记的（进程还在才算），否则取最近有动静的。没有进程是 null。
+ * 键是记忆库名（D112）：同一个库可以有几个不同预设的进程混在一起，各自保护自己的当前进程。
+ * @param {string} key 记忆库名；没有记忆的进程用预设 ID 当键
  * @param {Entry[]} entries
  * @param {Pick<GuiState, "current">} state
  * @param {Record<string, number>} lastAt
  * @returns {Entry | null}
  */
-export function currentOf(presetId, entries, state, lastAt) {
-  const mine = entries.filter((e) => e.preset === presetId);
-  const wanted = state.current[presetId];
+export function currentOf(key, entries, state, lastAt) {
+  const mine = entries.filter((e) => (e.memoryNs ?? e.preset) === key);
+  const wanted = state.current[key];
   const rec = mine.find((e) => e.id === wanted);
   if (rec) return rec;
   /** @type {Entry | null} */
   let best = null;
   for (const e of mine) if (!best || activityAt(e, lastAt) > activityAt(best, lastAt) || (activityAt(e, lastAt) === activityAt(best, lastAt) && e.id > best.id)) best = e;
+  return best;
+}
+
+/**
+ * 总管的当前进程（D112）：总管进程按 `memoryNs ?? preset` 认。
+ * 先看界面数据有没有记下某个键的当前进程（换了库的总管记在库名下），都没有就取最近有动静的那个。
+ * 没有总管、没有总管的进程都是 null。
+ * @param {Entry[]} entries
+ * @param {Pick<GuiState, "chief" | "current">} state
+ * @param {Record<string, number>} lastAt
+ * @returns {Entry | null}
+ */
+export function chiefCurrent(entries, state, lastAt) {
+  if (!state.chief) return null;
+  const chief = entries.filter((e) => e.kind === "chief");
+  if (chief.length === 0) return null;
+  const keys = [state.chief, ...chief.flatMap((e) => (e.memoryNs === null ? [] : [e.memoryNs]))];
+  for (const key of keys) {
+    const id = state.current[key];
+    const rec = id === undefined ? undefined : chief.find((e) => e.id === id);
+    if (rec) return rec;
+  }
+  // 没记过：从全部总管进程里取最近的，同一时刻取 ID 大的。
+  /** @type {Entry | null} */
+  let best = null;
+  for (const e of chief) if (!best || activityAt(e, lastAt) > activityAt(best, lastAt) || (activityAt(e, lastAt) === activityAt(best, lastAt) && e.id > best.id)) best = e;
   return best;
 }
 
@@ -219,15 +268,17 @@ function baseName(path) {
 }
 
 /**
+ * `agents` 是这个项目的长期 Agent 槽位（D112）：进程都删光了，团队行和一键新建入口还靠它留着。
  * @typedef {{
  *   key: string, path: string, name: string, short: string, pinnedIndex: number,
- *   entries: Entry[], presets: Extract<PresetInfo, { ok: true }>[],
+ *   entries: Entry[], presets: Extract<PresetInfo, { ok: true }>[], agents: AgentSlot[],
  *   running: number, errors: number, lastActive: number,
  * }} Project
  */
 
 /**
- * 项目：一个文件夹。来源是进程的工作目录、预设文件的工作目录、打开过的文件夹和钉住的文件夹。总管的预设和它的进程不归进任何项目。
+ * 项目：一个文件夹。来源是进程的工作目录、预设文件的工作目录、长期 Agent 槽位的工作目录、打开过的文件夹和钉住的文件夹。
+ * 总管的预设和它的进程不归进任何项目；通用预设（没写工作目录）也不造项目（D112）。
  * 按名字排序。
  * @param {Entry[]} entries
  * @param {GuiState} state
@@ -245,7 +296,7 @@ export function buildProjects(entries, state, presets, lastAt = {}) {
     if (!p) {
       const name = baseName(path);
       const custom = Object.entries(state.short).find(([k]) => pathKey(k) === key)?.[1];
-      p = { key, path, name, short: custom ?? Array.from(name).slice(0, 5).join(""), pinnedIndex: -1, entries: [], presets: [], running: 0, errors: 0, lastActive: 0 };
+      p = { key, path, name, short: custom ?? Array.from(name).slice(0, 5).join(""), pinnedIndex: -1, entries: [], presets: [], agents: [], running: 0, errors: 0, lastActive: 0 };
       map.set(key, p);
     }
     return p;
@@ -255,7 +306,8 @@ export function buildProjects(entries, state, presets, lastAt = {}) {
     if (p.pinnedIndex < 0) p.pinnedIndex = i;
   });
   for (const f of state.folders) ensure(f);
-  for (const pr of Object.values(presets)) if (pr.ok && pr.id !== state.chief) ensure(pr.workdir).presets.push(pr);
+  for (const a of state.agents) if (a.workdir !== "") ensure(a.workdir).agents.push(a);
+  for (const pr of Object.values(presets)) if (pr.ok && pr.id !== state.chief && pr.workdir !== "") ensure(pr.workdir).presets.push(pr);
   for (const e of entries) {
     if (e.kind === "chief" || e.kind === "unknown" || e.workdir === null) continue;
     const p = ensure(e.workdir);
@@ -295,7 +347,7 @@ export function filterCounts(entries) {
 }
 
 /**
- * 搜预设 ID、显示名、进程 ID 和标题，不分大小写。空查询全中。
+ * 搜预设 ID、记忆库名、显示名、进程 ID 和标题，不分大小写。空查询全中。
  * @param {Entry} e
  * @param {string} query
  * @param {string} title
@@ -303,7 +355,7 @@ export function filterCounts(entries) {
 export function matches(e, query, title) {
   const q = query.trim().toLowerCase();
   if (q === "") return true;
-  return [e.preset, e.name, e.id, title].some((s) => s.toLowerCase().includes(q));
+  return [e.preset, e.name, e.id, title, e.memoryNs ?? ""].some((s) => s.toLowerCase().includes(q));
 }
 
 /**
@@ -337,10 +389,14 @@ export function bucketIdle(idle, lastAt, clientNow) {
 }
 
 /**
+ * 一个长期 Agent 一行（D112），按记忆库名 `memoryNs` 分组：同一个库里的不同预设并在同一行。
+ * `presetId` 是这一行现在用的预设（当前进程的，没有进程时是槽位或预设文件的）。
+ * `fromSlot` 表示这个项目里记着这个槽位（界面数据的 `agents`），空行右键能“从本项目移除”。
  * @typedef {{
- *   presetId: string, name: string, current: Entry | null,
+ *   presetId: string, memoryNs: string, name: string, current: Entry | null,
  *   shown: Entry[], folded: Entry[],
  *   total: number, runningCount: number, errorCount: number,
+ *   fromSlot?: boolean,
  * }} TeamRow
  */
 
@@ -354,10 +410,11 @@ export function bucketIdle(idle, lastAt, clientNow) {
 
 /**
  * 进程栏要显示的东西。
- * - 常驻团队一行一个预设，位置按名字排，不随状态变。行上是当前进程；其它的在跑和出错的露出（`shown`），空闲的折起来（`folded`）。
+ * - 常驻团队一行一个记忆库（D112），位置按名字排，不随状态变。行上是当前进程；其它的在跑和出错的露出（`shown`），空闲的折起来（`folded`）。
  *   正在搜索时不折：命中的全在 `shown`。
  * - 临时进程：出错的在前，在跑的其次，空闲的分桶。
- * - 筛选和搜索以后没有命中成员的团队行不出现；没筛选没搜索时，没有进程的常驻预设也有一行。
+ * - 筛选和搜索以后没有命中成员的团队行不出现；没筛选没搜索时，没有进程的长期 Agent 也有一行：
+ *   项目里的槽位（`project.agents`），和带记忆的预设文件（同库不同预设并在一行）。
  * @param {Project} project
  * @param {{ state: GuiState, lastAt: Record<string, number>, clientNow: number, filter: Filter, query: string, titleOf: (id: string) => string }} o
  * @returns {ProjectView}
@@ -370,32 +427,54 @@ export function projectView(project, o) {
   /** @param {Entry} a @param {Entry} b */
   const recent = (a, b) => activityAt(b, o.lastAt) - activityAt(a, o.lastAt) || (a.id < b.id ? -1 : 1);
 
-  /** @type {Map<string, string>} */
-  const teamIds = new Map();
-  for (const e of project.entries) if (e.kind === "team") teamIds.set(e.preset, e.name);
-  if (unfiltered) for (const p of project.presets) if (p.memory) teamIds.set(p.id, displayName(o.state, p.id));
+  // 三路来源合成一行：项目里的进程、界面数据的槽位、带记忆的预设文件。
+  /** @type {Map<string, { slot: AgentSlot | null, presetIds: string[] }>} */
+  const teamKeys = new Map();
+  /** @param {string} ns */
+  const touch = (ns) => {
+    let t = teamKeys.get(ns);
+    if (!t) {
+      t = { slot: null, presetIds: [] };
+      teamKeys.set(ns, t);
+    }
+    return t;
+  };
+  for (const e of project.entries) if (e.kind === "team" && e.memoryNs !== null) touch(e.memoryNs).presetIds.push(e.preset);
+  if (unfiltered) {
+    for (const slot of project.agents) {
+      const t = touch(slot.memory);
+      if (t.slot === null) t.slot = slot;
+      t.presetIds.push(slot.preset);
+    }
+    for (const p of project.presets) if (p.memory) touch(p.memoryNs ?? p.id).presetIds.push(p.id);
+  }
 
   /** @type {TeamRow[]} */
   const teams = [];
-  for (const [presetId, name] of [...teamIds].sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : 1))) {
-    const all = project.entries.filter((e) => e.kind === "team" && e.preset === presetId);
-    const vis = visible.filter((e) => e.kind === "team" && e.preset === presetId);
+  for (const [ns, t] of teamKeys) {
+    const all = project.entries.filter((e) => e.kind === "team" && e.memoryNs === ns);
+    const vis = visible.filter((e) => e.kind === "team" && e.memoryNs === ns);
     if (vis.length === 0 && !(unfiltered && all.length === 0)) continue;
-    const globalCurrent = currentOf(presetId, all, o.state, o.lastAt);
+    const globalCurrent = currentOf(ns, all, o.state, o.lastAt);
     const current = globalCurrent && vis.includes(globalCurrent) ? globalCurrent : ([...vis].sort(recent)[0] ?? null);
     const others = vis.filter((e) => e !== current).sort(recent);
     const shown = others.filter((e) => searching || e.status === "running" || e.status === "error");
+    const presetId = current?.preset ?? t.slot?.preset ?? t.presetIds[0] ?? "";
+    const name = o.state.names[ns] ?? all[0]?.name ?? t.slot?.name ?? displayName(o.state, presetId) ?? ns;
     teams.push({
       presetId,
-      name,
+      memoryNs: ns,
+      name: name === "" ? ns : name,
       current,
       shown,
       folded: others.filter((e) => !shown.includes(e)),
       total: all.length,
       runningCount: all.filter((e) => e.status === "running").length,
       errorCount: all.filter((e) => e.status === "error").length,
+      ...(t.slot === null ? {} : { fromSlot: true }),
     });
   }
+  teams.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.memoryNs < b.memoryNs ? -1 : 1));
 
   const temp = visible.filter((e) => e.kind === "temp");
   const idle = temp.filter((e) => e.status === "idle" || e.status === "fresh");

@@ -5,7 +5,7 @@ import * as api from "./api.js";
 import { createConn, createHistoryReader, createPeeker } from "./conn.js";
 import { emptyStore, reduce, textShown, streamingText, streamingLive, streamingOutput, childCounts } from "./lib/store.js";
 import { emptyHistory, segmentMessages, lastTimestamp, applyPushed, pushPreview } from "./lib/history.js";
-import { buildEntries, buildProjects, railSections, projectView, currentOf, attention, seenFromInspect } from "./lib/derive.js";
+import { buildEntries, buildProjects, railSections, projectView, chiefCurrent, attention, seenFromInspect } from "./lib/derive.js";
 import { describeNow, phaseStartedAt, HANDOFF_LETTER } from "./lib/messages.js";
 import { processTitle } from "./lib/titles.js";
 import { needsInspect } from "./lib/session.js";
@@ -101,8 +101,8 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {(id: string) => Promise<void>} handoff 换段：寄一封换段信（`send` 带 `handoff`）。段里已有助手消息才生效，见 `canHandoff`。
  * @property {(id: string, body: { fields: Record<string, unknown> } | { revert: true }) => Promise<{ pending: boolean }>} reconfigure 改这个进程的会话快照（`reconfigure`，D71）：`fields` 只带变了的，去掉的发 `null`；`revert` 放弃待换配置。成功后重读它的快照。服务回错误时抛错，什么都没改；不弹提示，由调用方写在弹窗里。
  * @property {(lines: any[]) => void} noteInspect 把读到的 `inspect` 结果并进会话快照（段尺的刻线、归类、工具、模型都跟着更新）。
- * @property {(preset: string, text: string, images?: string[]) => Promise<string>} start 建进程，回进程 ID。记进 `mine`，常驻预设成为当前进程，并聚焦它。
- * @property {(id: string, before?: number, preset?: string) => Promise<string>} fork 分叉，回新进程 ID。`before` 是当前段里一条用户消息的段内序号；不给就复制整个当前段（源进程必须空闲）。`preset` 是换角色：新进程用这个预设（读文件现在的样子），记忆库也跟着它走。
+ * @property {(preset: string, text: string, opts?: string[] | { images?: string[], workdir?: string, memory?: string | null, name?: string }) => Promise<string>} start 建进程，回进程 ID。`opts` 是对象时给工作目录（通用预设要用）、记忆库（`null` 卸下记忆，不写就按预设的）和显示名；也可以还是旧的图片数组。记进 `mine`，挂了记忆库的成为那个库的当前进程（D112），还在这个项目里记一个槽位，并聚焦它。
+ * @property {(id: string, before?: number, preset?: string, opts?: { workdir?: string, memory?: string | null }) => Promise<string>} fork 分叉，回新进程 ID。`before` 是当前段里一条用户消息的段内序号；不给就复制整个当前段（源进程必须空闲）。`preset` 是换角色：新进程用这个预设（读文件现在的样子）；`opts` 顶掉工作目录、换记忆库（`null` 卸下记忆）。
  * @property {(id: string) => Promise<void>} stop 停这一轮。
  * @property {(project: Project) => Promise<void>} stopAll 停项目里所有在跑的进程，子孙先停，反复做到都空闲为止。
  * @property {(id: string) => Promise<void>} remove 删一个空闲进程。被拒绝时抛错，原因是服务给的；不弹提示，由调用方写在确认框里。
@@ -127,7 +127,7 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {(path: string) => Promise<void>} unpin
  * @property {(path: string, delta: number) => Promise<void>} movePinned 在钉住的顺序里挪一格。
  * @property {(from: string, to: string) => Promise<void>} reorderPinned 把 `from` 项目挪到 `to` 项目的位置。
- * @property {(presetId: string, pid: string) => Promise<void>} makeCurrent 把 `pid` 设为常驻预设的当前进程。
+ * @property {(key: string, pid: string) => Promise<void>} makeCurrent 把 `pid` 设成这个长期 Agent 的当前进程。`key` 是记忆库名（没有记忆的进程用预设 ID，D112）。
  * @property {(text: string) => void} toast 底下弹一句提示。
  * @typedef {AppData & AppReaders & AppActions} App
  */
@@ -226,6 +226,23 @@ function toast(text) {
       schedule();
     }
   }, 4500);
+}
+
+/**
+ * 总管那个进程按哪个键记（D112）：挂了记忆库是库名，没有是预设 ID。没有总管是 null。
+ * 流式文字要不要重画看它（`lib/store.js` 的 `textShown`）。
+ */
+function chiefKeyNow() {
+  const chief = S.gui.chief;
+  if (!chief) return null;
+  for (const p of Object.values(S.store.procs)) if (p.self.preset === chief || p.self.memory === chief) return p.self.memory ?? p.self.preset;
+  return chief;
+}
+
+/** 预设现在读成的记忆库名（D112）：读不出、或者不带记忆，是空串。 @param {string} preset */
+function memoryNsOfPreset(preset) {
+  const p = S.presets[preset];
+  return p && p.ok ? (p.memoryNs ?? (p.memory ? p.id : "")) : "";
 }
 
 /** @template T @param {Promise<T>} p @returns {Promise<T>} */
@@ -366,7 +383,7 @@ function onReply(r) {
   S.store = reduce(S.store, r, now);
   // 流式片段一个 token 一条：只有读它的界面（聚焦的进程、开着的总管弹窗）才重画。
   if (r.type === "text") {
-    if (textShown(S.store, r.process, { focused: S.route.proc, chiefPreset: S.dialog?.name === "chief" ? (S.gui.chief ?? null) : null })) schedule(true);
+    if (textShown(S.store, r.process, { focused: S.route.proc, chiefPreset: S.dialog?.name === "chief" ? chiefKeyNow() : null })) schedule(true);
     return;
   }
   if (r.type === "ps") {
@@ -544,7 +561,7 @@ function compute() {
   if (!project) project = rail.pinned[0] ?? rail.active[0] ?? rail.rest[0] ?? projects[0] ?? null;
   const focusKind = focusedId ? "process" : project ? "project" : "none";
   const view = project ? projectView(project, { state: S.gui, lastAt, clientNow: now, filter: S.filter, query: S.query, titleOf: (id) => titleOf(id).title }) : null;
-  const chiefEntry = S.gui.chief ? currentOf(S.gui.chief, entries.filter((e) => e.kind === "chief"), S.gui, lastAt) : null;
+  const chiefEntry = chiefCurrent(entries, S.gui, lastAt);
 
   /** @type {App} */
   const app = {
@@ -626,7 +643,8 @@ function compute() {
         (async () => {
           await api.tauCommand({ op: "send", process: id, text, ...(images && images.length ? { images } : {}) });
           const e = byId[id];
-          if (e && e.kind === "team" && S.gui.current[e.preset] !== id) await setGui((g) => gs.setCurrent(g, e.preset, id));
+          // 当前进程按记忆库记（D112）：同一个库里的几个预设共用一个键。
+          if (e && e.kind === "team" && e.memoryNs !== null && S.gui.current[e.memoryNs] !== id) await setGui((g) => gs.setCurrent(g, e.memoryNs ?? "", id));
         })(),
       ),
     handoff: (id) => loud(api.tauCommand({ op: "send", process: id, text: HANDOFF_LETTER, handoff: true }).then(() => {})),
@@ -637,35 +655,65 @@ function compute() {
       return r;
     },
     noteInspect,
-    start: (preset, text, images) =>
-      loud(
+    start: (preset, text, optsOrImages) => {
+      // 旧写法直接给一组图片；新写法是对象，带上工作目录、记忆库和显示名（D112）。
+      const o = Array.isArray(optsOrImages) ? { images: optsOrImages } : (optsOrImages ?? {});
+      const images = o.images;
+      return loud(
         (async () => {
-          const r = await api.tauCommand({ op: "start", preset, text, ...(images && images.length ? { images } : {}) });
+          const r = await api.tauCommand({
+            op: "start",
+            preset,
+            text,
+            ...(images && images.length ? { images } : {}),
+            ...(o.workdir ? { workdir: o.workdir } : {}),
+            // 空串是“没写库名”，不是卸下记忆：卸下记忆只能发 `null`。
+            ...(o.memory === undefined ? {} : { memory: o.memory === null ? null : o.memory.trim() || null }),
+          });
           const pid = r.process ?? "";
           if (!pid) throw new Error("服务没有回进程 ID");
-          const memory = !!(S.presets[preset]?.ok && /** @type {any} */ (S.presets[preset]).memory);
-          await setGui((g) => ({ ...gs.addMine(g, pid), ...(memory ? gs.setCurrent(g, preset, pid) : {}) }));
+          // 有效记忆库：`null` 就是不带记忆；没写就看预设。
+          const ns = o.memory === null ? "" : o.memory !== undefined ? o.memory.trim() : memoryNsOfPreset(preset);
+          const name = (o.name ?? "").trim();
+          // 槽位记在哪个项目：调用方给的工作目录，没有就用预设文件写的。
+          const dir = o.workdir ?? (S.presets[preset]?.ok ? /** @type {any} */ (S.presets[preset]).workdir : "");
+          await setGui((g) => ({
+            ...gs.addMine(g, pid),
+            ...(ns === "" ? {} : gs.setCurrent(g, ns, pid)),
+            // 长期 Agent 的槽位：进程都删光了，团队行和一键新建入口还要在。
+            ...(ns === "" || dir === "" ? {} : gs.upsertAgent(g, { workdir: dir, memory: ns, preset, ...(name === "" ? {} : { name }) })),
+            ...(ns !== "" && name !== "" ? { names: { ...g.names, [ns]: name } } : {}),
+          }));
           follow(pid);
           setRoute({ proc: pid, proj: null });
           return pid;
         })(),
-      ),
-    fork: (id, before, preset) =>
-      loud(
+      );
+    },
+    fork: (id, before, preset, opts) => {
+      const o = opts ?? {};
+      return loud(
         (async () => {
-          const r = await api.tauCommand({ op: "fork", process: id, ...(before !== undefined ? { before } : {}), ...(preset !== undefined ? { preset } : {}) });
+          const r = await api.tauCommand({
+            op: "fork",
+            process: id,
+            ...(before !== undefined ? { before } : {}),
+            ...(preset !== undefined ? { preset } : {}),
+            ...(o.workdir ? { workdir: o.workdir } : {}),
+            ...(o.memory === undefined ? {} : { memory: o.memory }),
+          });
           const pid = r.process ?? "";
           if (!pid) throw new Error("服务没有回进程 ID");
           const src = byId[id];
-          // 换了预设，新进程属于新预设：带记忆的，它成为新预设的当前进程。
-          const dest = preset ?? src?.preset;
-          const team = preset === undefined ? src?.kind === "team" : !!(S.presets[preset]?.ok && /** @type {any} */ (S.presets[preset]).memory);
-          await setGui((g) => ({ ...gs.addFork(g, pid, id), ...(dest && team ? gs.setCurrent(g, dest, pid) : {}) }));
+          // 新进程的有效记忆库：给了就按给的，否则跟着新预设；换了预设又没给就跟着源进程。
+          const ns = o.memory !== undefined ? (o.memory ?? "").trim() : preset !== undefined ? memoryNsOfPreset(preset) : (src?.memoryNs ?? "");
+          await setGui((g) => ({ ...gs.addFork(g, pid, id), ...(ns === "" ? {} : gs.setCurrent(g, ns, pid)) }));
           follow(pid);
           setRoute({ proc: pid, proj: null });
           return pid;
         })(),
-      ),
+      );
+    },
     stop: (id) => loud(api.tauCommand({ op: "stop", process: id }).then(() => {})),
     stopAll: (proj) =>
       loud(

@@ -11,6 +11,19 @@ import { Markdown, CopyReply } from "./mdview.js";
 import { Follower } from "./follow.js";
 import { askRemove } from "./remove.js";
 
+/**
+ * 总管按哪个键记当前进程（D112）：有记忆库就是库名，没有就是预设 ID。
+ * 还没有进程时看预设文件写的库名。
+ * @param {import("../app.js").App} app
+ * @param {string} chiefId 总管的预设 ID
+ * @param {import("../lib/derive.js").Entry | null} e 总管现在的进程
+ */
+function chiefKey(app, chiefId, e) {
+  if (e && e.memoryNs !== null) return e.memoryNs;
+  const p = app.presets[chiefId];
+  return p && p.ok && p.memoryNs !== undefined ? p.memoryNs : chiefId;
+}
+
 /** 草稿记着，关掉再开还在。 */
 let draft = "";
 /** 草稿里的图片。 @type {import("./attach.js").Pic[]} */
@@ -214,7 +227,7 @@ function Picker({ app, onDone }) {
         return html`<button type="button" key=${p.id} class=${`pcard ${p.memory ? "" : "temp"}`} aria-pressed=${on} onClick=${() => setPick(p.id)}>
           <span class="nm"><b>${app.gui.names[p.id] ?? p.id}</b>${app.gui.names[p.id] && html`<span class="mono">${p.id}</span>`}</span>
           <span class="tags"><span class="tag line">${p.memory ? "带记忆" : "不带记忆"}</span></span>
-          <span class="cnt ell" style="max-width:100%">${p.workdir}</span>
+          <span class="cnt ell" style="max-width:100%">${p.workdir === "" ? "通用预设 · 哪个项目都能用" : p.workdir}</span>
         </button>`;
       })}
     </div>
@@ -244,9 +257,12 @@ function ComposeBox({ app, chiefId, e, target }) {
     a.style.height = "auto";
     a.style.height = Math.min(a.scrollHeight, 150) + "px";
   }, [text]);
-  const can = (text.trim() !== "" || images.length > 0) && !busy && at.busy === 0;
   const imgs = images.map((i) => i.data);
   const model = chiefId ? app.presets[chiefId] : undefined;
+  // 通用预设没有工作目录（D112）：总管进程要一个，就用现在聚焦的项目。
+  const general = !!model && model.ok && model.workdir === "";
+  const startDir = general ? (app.project?.path ?? null) : undefined;
+  const can = (text.trim() !== "" || images.length > 0) && !busy && at.busy === 0 && !(general && !e && startDir === null);
   const noImage = e ? refusesImages(e.frozen) : model && model.ok ? findModel(app.models?.providers, model.model)?.model.image === false : false;
 
   const send = async () => {
@@ -256,14 +272,15 @@ function ComposeBox({ app, chiefId, e, target }) {
       const body = target && withTarget ? `在看 ${target.text}\n${text}` : text;
       if (e) {
         await app.send(e.id, body, imgs);
-        if (app.gui.current[chiefId] !== e.id) await app.makeCurrent(chiefId, e.id);
+        const key = chiefKey(app, chiefId, e);
+        if (app.gui.current[key] !== e.id) await app.makeCurrent(key, e.id);
       } else {
         // 还没有总管的进程：这一封信就是它的第一封信。不走 app.start，免得把主区切到总管上。
         try {
-          const r = await api.tauCommand({ op: "start", preset: chiefId, text: body, ...(imgs.length ? { images: imgs } : {}) });
+          const r = await api.tauCommand({ op: "start", preset: chiefId, text: body, ...(imgs.length ? { images: imgs } : {}), ...(startDir ? { workdir: startDir } : {}) });
           const pid = r.process ?? "";
           if (!pid) throw new Error("服务没有回进程 ID");
-          await app.setGui((g) => ({ ...gs.addMine(g, pid), ...gs.setCurrent(g, chiefId, pid) }));
+          await app.setGui((g) => ({ ...gs.addMine(g, pid), ...gs.setCurrent(g, chiefKey(app, chiefId, null), pid) }));
           app.follow(pid);
         } catch (err) {
           app.toast(err instanceof Error ? err.message : String(err));
@@ -290,6 +307,7 @@ function ComposeBox({ app, chiefId, e, target }) {
             <span>${withTarget ? "，你说的话会带上它" : "，这封信不带它"}</span>`
         : html`<span>现在没有在看的对象，信里不加“在看”。</span>`}
     </div>
+    ${general && !e && startDir === null && html`<p class="dnote">总管用的预设 ${chiefId} 是通用预设，没有工作目录。先打开一个项目再写第一句，或者给这个预设写上工作目录。</p>`}
     <${Thumbs} images=${images} class="ch-thumbs" onRemove=${(/** @type {number} */ i) => setImages(images.filter((_, j) => j !== i))} />
     <div class="ch-row">
       <label for="chief-input" class="sr">对总管说</label>

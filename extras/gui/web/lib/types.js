@@ -11,7 +11,8 @@
 
 /**
  * `ps` 里的进程视图，也是 `update` 的 `self` 的一部分。
- * @typedef {{ id: string, preset: string, model: string, phase: PhaseView, age: number, parent?: string }} ProcessView
+ * `memory` 是挂着的记忆库名（D112），没有记忆就没有这个键。
+ * @typedef {{ id: string, preset: string, memory?: string, model: string, phase: PhaseView, age: number, parent?: string }} ProcessView
  */
 
 /**
@@ -54,20 +55,27 @@
  *   | { type: "error", message: string }} Reply
  */
 
-/** 进程的会话快照里界面要的几项（`inspect` 读来，`reconfigure` 之后会变，所以每次读到都更新）。名字是历史遗留。 @typedef {{ workdir: string, tools: string[], memory: boolean, model?: string, thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[], input?: string[], threshold?: number }} Frozen */
+/** 进程的会话快照里界面要的几项（`inspect` 读来，`reconfigure` 之后会变，所以每次读到都更新）。名字是历史遗留。 `memoryNs` 是挂着的记忆库名（D112）。 @typedef {{ workdir: string, tools: string[], memory: boolean, memoryNs?: string, model?: string, thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[], input?: string[], threshold?: number }} Frozen */
 
 /**
- * `/api/presets` 回的一项。
- * @typedef {{ id: string, ok: true, workdir: string, model: string, tools: string[], memory: boolean, thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[], prompt?: string, agentsMd?: "none" | "legacy" }
+ * `/api/presets` 回的一项。通用预设（没写 `workdir`）的 `workdir` 是空串；`memoryNs` 是记忆库名（D112），没有记忆就没有这个键。
+ * @typedef {{ id: string, ok: true, workdir: string, model: string, tools: string[], memory: boolean, memoryNs?: string, thinking?: string, handoff?: number, options?: Record<string, unknown>, context?: string[], prompt?: string, agentsMd?: "none" | "legacy" }
  *   | { id: string, ok: false, error: string }} PresetInfo
  */
 
 /**
- * 界面数据文件（`~/.tau/extras/gui/state.json`）。
+ * 项目里的一个长期 Agent（D112）：`(工作目录, 记忆库, 预设)` 三样合起来才是一个具体的 Agent。
+ * 进程都删光了，这个槽位还留着，团队行和一键新建入口就还在。
+ * @typedef {{ workdir: string, memory: string, preset: string, name?: string }} AgentSlot
+ */
+
+/**
+ * 界面数据文件（`~/.tau/extras/gui/state.json`）。`current` 和 `names` 按记忆库名 `ns` 记（老数据里 `ns` 就是预设 ID）。
  * @typedef {{
  *   chief?: string,
  *   names: Record<string, string>,
  *   current: Record<string, string>,
+ *   agents: AgentSlot[],
  *   folders: string[],
  *   pinned: string[],
  *   short: Record<string, string>,

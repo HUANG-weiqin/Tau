@@ -57,7 +57,9 @@ export function MemoryDialog({ app, onClose }) {
 
   const list = entries ?? [];
   const info = app.presets[ns];
-  const noMemoryTool = info !== undefined && info.ok && !info.memory;
+  // 有进程挂着这个库就说明记忆是通的：独立记忆库（ns 不是预设 ID）、或者换了预设的库，都不该说“没有 memory 工具”（D112）。
+  const attached = app.entries.some((e) => e.memoryNs === ns);
+  const noMemoryTool = info !== undefined && info.ok && !info.memory && !attached;
 
   /** 把写入的结果落到界面上。回 true 表示写成了。 @param {Edit | null} cur @param {any} reply @param {string} what */
   const settle = async (cur, reply, what) => {
@@ -159,7 +161,7 @@ export function MemoryDialog({ app, onClose }) {
       <${DlgHead} icon="tau" title=${`${ns} 的记忆`} en="MEMORY" sub=${sub} onClose=${close} />
       <div class="dlg-body">
         <p class="dnote" style="color:var(--fg)">写入马上进库。进程提示词里挂的是开段时的索引（键、日期、字节数、摘要），换段或者新开进程才更新。要看值，进程用 memory_get，读到的是最新的。</p>
-        ${noMemoryTool && html`<p class="dnote">这个预设没有 memory 工具，进程自己读写不了这个库。</p>`}
+        ${noMemoryTool && html`<p class="dnote">预设 ${ns} 没挂记忆库，现在也没有进程挂着它；用它的进程读写不了这个库。</p>`}
         ${notice && html`<div class=${`callout ${notice.warn ? "warn" : ""}`} role="alert">${notice.text}</div>`}
         ${loadErr !== null && html`<div class="callout warn" role="alert">读不到记忆：${loadErr}</div>`}
         <${SecHead} n="01" title="键值" en="ENTRIES" right=${html`<button type="button" class="link" disabled=${editing || busy} onClick=${() => {

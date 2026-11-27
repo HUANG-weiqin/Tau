@@ -5,7 +5,7 @@
 import { html, Icon, Pill, useEffect, useState, Fragment } from "./common.js";
 import { tools as loadTools, agentsMd as loadAgentsMd } from "../api.js";
 import { ModelPicker, ThinkingBar, thinkingFor } from "./modelpicker.js";
-import { AGENTS_FILE, buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, defaultModelRef, findModel, hasAgents, moreSummary, nearestLevel, parseContext, withAgents } from "../lib/models.js";
+import { AGENTS_FILE, buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, defaultModelRef, findModel, hasAgents, memoryNsOk, moreSummary, nearestLevel, parseContext, withAgents } from "../lib/models.js";
 import { buildSession, EFFECT, EFFECT_TEXT } from "../lib/session.js";
 import { groupByServer, withGroup } from "../lib/mcp.js";
 import { formatBytes } from "../lib/format.js";
@@ -46,7 +46,8 @@ export function useAgentsInfo(workdir) {
  * 表的状态。`orig` 是改预设时现在的预设（读出来的样子），或者改这个会话时的会话快照（`session` 为真）。
  * `suggest` 是预设 ID 没填时的默认值，`model` 是想预填的模型。
  * 模型没传时：设置里的默认，没有就是最近用过的，再没有就是第一家配了 key 的第一个模型。
- * `workdir` 是预设的工作目录（改预设时取现在的），用来查项目里有没有 AGENTS.md；没有就不查。改这个会话时工作目录在表里改。
+ * `workdir` 是预设的工作目录的初值（改预设时取现在的，新建时可以给项目的路径），用来查项目里有没有 AGENTS.md；没有就不查。
+ * 工作目录在表里能改（D112）：留空就是通用预设。
  * @param {{ app: import("../app.js").App, orig?: Extract<import("../lib/types.js").PresetInfo, { ok: true }>, model?: string, suggest?: string, workdir?: string, session?: boolean }} o
  */
 export function usePresetForm(o) {
@@ -75,9 +76,12 @@ export function usePresetForm(o) {
     };
   }, []);
 
-  const [workdirText, setWorkdirText] = useState(orig?.workdir ?? "");
-  const workdir = session ? workdirText.trim() : (o.workdir ?? orig?.workdir ?? "");
+  // 工作目录三种模式都能改（D112）：留空就是通用预设。
+  const [workdirText, setWorkdirText] = useState(orig?.workdir ?? o.workdir ?? "");
+  const workdir = workdirText.trim();
   const agentsInfo = useAgentsInfo(workdir);
+  /** 记忆库名（D112）。新建/改预设里留空就是“按预设 ID”；改会话里留空就是卸下记忆。 */
+  const [memText, setMemText] = useState(orig?.memoryNs ?? "");
   /** 用户动过上下文文件的框以后是他的文字；没动过，新建时项目里有 AGENTS.md 就默认写上它，改预设和改会话取现在的。 */
   const [ctxPick, setCtxPick] = useState(/** @type {string | null} */ (null));
   const ctx = ctxPick ?? (orig ? contextText(orig.context) : agentsInfo?.exists ? AGENTS_FILE : "");
@@ -90,10 +94,10 @@ export function usePresetForm(o) {
   const thinking = thinkingSet ? thinkingSet.v : orig ? orig.thinking : nearestLevel(info?.thinking ?? [], app.gui.defaultThinking);
   const idFinal = id.trim() || o.suggest || "";
 
-  const draft = () => ({ model, thinking, tools, handoff, options, prompt, context: ctx, convert, ...(session ? { workdir: workdirText } : {}) });
+  const draft = () => ({ model, thinking, tools, handoff, options, prompt, context: ctx, convert, workdir: workdirText, memory: tools.includes("memory") ? memText.trim() : "" });
   return {
     orig, session, id, setId, idFinal, suggest: o.suggest ?? "",
-    model, thinking, note, tools, agentsInfo, ctx, convert, convertGate: convertGateNow, workdir,
+    model, thinking, note, tools, agentsInfo, ctx, convert, convertGate: convertGateNow, workdir, memText, setMemText,
     /** @param {string} v */
     setCtx: (v) => setCtxPick(v),
     /** “用项目的 AGENTS.md”：勾上加一行，取消去掉这一行。 @param {boolean} v */
@@ -206,6 +210,8 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
   };
   const toggleOf = (t) =>
     html`<button type="button" key=${t} class="toggle" aria-pressed=${tools.includes(t)} title=${have.has(t) ? undefined : "tools/ 下没有这个定义，原样保留"} onClick=${() => toggle(t)}>${t}</button>`;
+  /** 记忆库名写错了：留空是合法的（按预设 ID 或卸下记忆）。 */
+  const memErr = memory && (form.memText ?? "").trim() !== "" && !memoryNsOk((form.memText ?? "").trim()) ? "不能含空格、斜杠、冒号、.. 或控制字符" : "";
   const optErr = (() => {
     const b = form.draft().options.trim();
     if (b === "") return "";
@@ -216,6 +222,8 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
       return "要写成一行 JSON 对象";
     }
   })();
+  /** 聚焦的项目，用来一键填工作目录。 */
+  const projectPath = app.project?.path ?? "";
   const pickWorkdir = async () => {
     try {
       const p = await app.pickFolder();
@@ -232,8 +240,12 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
   const promptField = html`<label class="field"><span class="fl">提示词${edit ? "" : "（可以以后在编辑器里补）"}${eff("prompt")}</span><textarea class="input" rows=${edit ? 7 : 3} value=${form.prompt} onInput=${(/** @type {any} */ e) => form.setPrompt(e.currentTarget.value)} placeholder=${promptHint}></textarea></label>`;
   const restFields = html`<${Fragment}>
     <div class="twocol">
-      <div class="field">记忆
+      <div class="field">记忆${eff("memory")}
         <div class="toggles" role="group" aria-label="记忆"><button type="button" class="toggle" aria-pressed=${memory} onClick=${() => !memory && toggle("memory")}>带</button><button type="button" class="toggle" aria-pressed=${!memory} onClick=${() => memory && toggle("memory")}>不带</button></div>
+        ${memory && html`<input class="input mono" type="text" value=${form.memText} aria-label="记忆库名" aria-invalid=${memErr !== ""} placeholder=${session ? "记忆库名" : "留空 = 按预设 ID"} onInput=${(/** @type {any} */ e) => form.setMemText(e.currentTarget.value)} />`}
+        ${memory && memErr !== "" && html`<span class="dnote" style="color:var(--warn-t);font-size:11.5px">${memErr}</span>`}
+        ${memory && session && html`<span class="dnote" style="font-size:11.5px">填记忆库名就挂上它，留空或切“不带”就是卸下记忆。</span>`}
+        ${memory && !session && html`<span class="dnote" style="font-size:11.5px">留空就按预设 ID 当库名。</span>`}
       </div>
       <div class="field"><span class="fl">内置工具${eff("tools")}</span>
         <div class="toggles" role="group" aria-label="内置工具">${TOOLS.map((t) => html`<button type="button" key=${t} class="toggle" aria-pressed=${tools.includes(t)} onClick=${() => toggle(t)}>${t}</button>`)}</div>
@@ -274,9 +286,14 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
   return html`<${Fragment}>
     ${idField}
     ${folded && idExtra}
-    ${session && html`<div class="field"><span class="fl">工作目录${eff("workdir")}</span>
-      <div class="pathrow"><input class="input mono" type="text" value=${form.workdirText} aria-label="工作目录" onInput=${(/** @type {any} */ e) => form.setWorkdirText(e.currentTarget.value)} /><${Pill} label="选文件夹" onClick=${pickWorkdir} /></div>
-    </div>`}
+    <div class="field"><span class="fl">工作目录${eff("workdir")}</span>
+      <div class="pathrow">
+        <input class="input mono" type="text" value=${form.workdirText} aria-label="工作目录" placeholder=${session ? "必填" : "留空 = 通用预设，所有项目都能用"} onInput=${(/** @type {any} */ e) => form.setWorkdirText(e.currentTarget.value)} />
+        <${Pill} label="选文件夹" onClick=${pickWorkdir} />
+        ${!session && projectPath !== "" && html`<${Pill} label="当前项目" title=${projectPath} onClick=${() => form.setWorkdirText(projectPath)} />`}
+      </div>
+      ${!session && html`<span class="dnote" style="font-size:11.5px">留空就是通用预设：不绑项目，哪个项目都能用。</span>`}
+    </div>
     <${ModelPicker} app=${app} value=${form.model} onPick=${form.pickModel} tag=${eff("model")} />
     <${ThinkingBar} levels=${info === null ? null : info.thinking} value=${form.thinking} onChange=${form.setThinking} note=${form.note} tag=${eff("thinking")} />
     ${folded
