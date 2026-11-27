@@ -1660,8 +1660,8 @@ test("reconfigure 的请求校验：fields 和 revert 恰好一个；id、不认
   assert.match(await errors({ ...base, fields: { thinking: "low" }, revert: true }), /要带 fields 或者 revert: true，恰好一个/);
   for (const revert of [false, null, 1, "true"]) assert.match(await errors({ ...base, revert }), /要带 fields 或者 revert: true，恰好一个/, JSON.stringify(revert));
   for (const fields of [{}, [], null, "x", 1]) assert.match(await errors({ ...base, fields }), /fields 必须是至少一个键的对象|要带 fields 或者 revert: true，恰好一个/, JSON.stringify(fields));
-  assert.equal(await errors({ ...base, fields: { id: "other" } }), "id 不能改：它是记忆库的 ID，换角色用 fork 带 preset");
-  assert.equal(await errors({ ...base, fields: { thinking: "low", id: "p" } }), "id 不能改：它是记忆库的 ID，换角色用 fork 带 preset");
+  assert.equal(await errors({ ...base, fields: { id: "other" } }), "id 不能改：换预设用 fork 带 preset，换记忆库改 fields.memory");
+  assert.equal(await errors({ ...base, fields: { thinking: "low", id: "p" } }), "id 不能改：换预设用 fork 带 preset，换记忆库改 fields.memory");
   for (const key of ["color", "toolDefs", "contextWindow", "input", "next", "constructor", "__proto__", "toString"]) assert.match(await errors({ ...base, fields: JSON.parse(`{"${key}": 1}`) }), new RegExp(`fields 里没有这个键：${key}$`), key);
   const bad: [string, unknown][] = [["model", 1], ["tools", "read"], ["tools", [1]], ["tools", null], ["thinking", 5], ["handoff", "1000"], ["handoff", true], ["options", []], ["options", "{}"], ["prompt", null], ["prompt", 3], ["workdir", 3], ["workdir", null], ["context", "a.md"], ["context", [1]]];
   for (const [key, value] of bad) assert.equal(await errors({ ...base, fields: { [key]: value } }), `reconfigure 的 fields.${key} 类型不对`, `${key}: ${JSON.stringify(value)}`);
@@ -1993,4 +1993,242 @@ tools: read, bash
   assert.match(JSON.stringify(seg.at(-2)?.content), /\[后台任务 [0-9a-f]{6}\] 退出码 0/);
   starter.socket.destroy();
   letter.socket.destroy();
+});
+
+// D112：预设、项目与记忆库正交。workdir 和 memory 都可以由 start、check、fork、reconfigure 给。
+
+/** 通用预设：不写 workdir，也不写 memory。 */
+function generic(e: Env, id: string, extra: string[] = []): void {
+  writeFileSync(join(e.presetsDir, `${id}.md`), ["---", `model: ${e.faux.getModel().provider}/m`, "tools: read", ...extra, "---", "通用。", ""].join("\n"));
+}
+
+const snapOf = (e: Env, id: string) => loadProcess(e.svc.db, id)!.preset;
+
+/** 起一个进程，拿到回执就返回：模型调用挡在门上，它一直在跑。 */
+async function startRunning(e: Env, req: Request): Promise<string> {
+  const client = open(e.pipe, req);
+  await until(() => client.replies.length > 0, "start 的回执");
+  return receiptOf(client.replies);
+}
+
+/** 挡在模型调用上的门，用完要 `open`。 */
+function door(): { pass: () => Promise<void>; open: () => void } {
+  const opened = Promise.withResolvers<void>();
+  return { open: () => opened.resolve(), pass: () => opened.promise };
+}
+
+/** 用通用预设建一个挂在 proj.a 的进程，跑完一轮：之后的记忆库改动只能等换段生效。 */
+async function startIdleGeneric(e: Env): Promise<string> {
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  return receiptOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work, memory: "proj.a" }));
+}
+
+/** 请求里第一条用户消息的文字：用它认出是哪个进程。 */
+function firstText(messages: readonly { role: string; content?: unknown }[]): string {
+  for (const m of messages) {
+    if (m.role !== "user") continue;
+    return typeof m.content === "string" ? m.content : (m.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join("");
+  }
+  return "";
+}
+
+test("通用预设：check 通过且工作目录是空串；start 不传 workdir 报错；只传 workdir 是临时进程；带 memory 自动挂库和记忆工具", async (t) => {
+  const e = await setup(t);
+  generic(e, "gen");
+  const c = (await collect(e.pipe, { op: "check", preset: "gen" }))[0] as Checked;
+  assert.equal(c.type, "check");
+  assert.deepEqual([c.error, c.snapshot.workdir, "memory" in c.snapshot, c.snapshot.tools], [null, "", false, ["read"]]);
+  assert.equal(errorOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好" })), "预设 gen 没有工作目录：请在预设里写 workdir，或在启动时传入 workdir");
+  // 临时进程：只给 workdir，没有记忆库。
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  const tmp = receiptOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work }));
+  assert.deepEqual([snapOf(e, tmp).workdir, "memory" in snapOf(e, tmp), snapOf(e, tmp).tools], [e.work, false, ["read"]]);
+  // 同一个预设带 memory：挂库、补上记忆工具；check 给的快照和 start 冻结的一样。
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  const lib = receiptOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work, memory: "proj.a" }));
+  assert.deepEqual([snapOf(e, lib).memory, snapOf(e, lib).tools], ["proj.a", ["read", "memory"]]);
+  const again = (await collect(e.pipe, { op: "check", preset: "gen", workdir: e.work, memory: "proj.a" }))[0] as Checked;
+  assert.deepEqual(again.snapshot, snapOf(e, lib));
+  // memory 给了不合法的命名空间：check、start 都回 error，什么都不建。
+  for (const req of [{ op: "check", preset: "gen", memory: "a/b" }, { op: "start", preset: "gen", text: "你好", workdir: e.work, memory: "" }]) {
+    assert.match(errorOf(await collect(e.pipe, req as Request)), /预设 ID 不合法/);
+  }
+  const ps = (await collect(e.pipe, { op: "ps" }))[0];
+  assert.deepEqual(ps?.type === "ps" ? ps.processes.map((p) => p.self.id).sort() : [], [lib, tmp].sort(), "只有两个成功的 start 建了进程");
+});
+
+test("同一个通用预设挂在两个项目的不同记忆库：记忆隔离、开段视图各自独立、不互为兄弟", async (t) => {
+  const e = await setup(t);
+  generic(e, "gen");
+  mkdirSync(join(e.work, "other"));
+  assert.deepEqual(await collect(e.pipe, w([setOp("proj.a", "城市", "杭州", null, "住哪")])), [{ type: "memory_written", versions: [1] }]);
+  const gate = door();
+  e.faux.setResponses(Array.from({ length: 10 }, () => () => gate.pass().then(() => fauxAssistantMessage(fauxText("好。")))));
+  try {
+    const a = await startRunning(e, { op: "start", preset: "gen", text: "甲", workdir: e.work, memory: "proj.a" });
+    const b = await startRunning(e, { op: "start", preset: "gen", text: "乙", workdir: join(e.work, "other"), memory: "proj.b" });
+    // 开段视图各自独立：a 的库里有那条键，b 的是空串。
+    assert.match(loadProcess(e.svc.db, a)!.segment.memoryView, /"城市"/);
+    assert.equal(loadProcess(e.svc.db, b)!.segment.memoryView, "");
+    // 不互为兄弟：两个都在跑，但挂的库不同。
+    const ps = (await collect(e.pipe, { op: "ps" }))[0];
+    assert.equal(ps?.type, "ps");
+    for (const p of ps?.type === "ps" ? ps.processes : []) {
+      assert.deepEqual([p.self.memory, p.siblings, p.sameDir], [p.self.id === a ? "proj.a" : "proj.b", [], []]);
+    }
+    // 记忆隔离：proj.b 里没有 a 写的键。
+    assert.deepEqual(await collect(e.pipe, { op: "memory", ns: "proj.b" }), [{ type: "memory", ns: "proj.b", entries: [] }]);
+  } finally {
+    gate.open();
+  }
+});
+
+test("不同预设挂在同一个记忆库：互为兄弟、共享记忆、版本冲突照常", async (t) => {
+  const e = await setup(t);
+  const preset = (id: string, lib: string) => writeFileSync(join(e.presetsDir, `${id}.md`), `---\nworkdir: ${e.work}\nmodel: ${e.faux.getModel().provider}/m\ntools: read\nmemory: ${lib}\n---\n${id}。\n`);
+  preset("one", "proj.share");
+  preset("two", "proj.share");
+  const aOut = door();
+  const bOut = door();
+  let bSaw = "";
+  e.faux.setResponses(
+    Array.from({ length: 20 }, () => (context: { messages: readonly { role: string; content?: unknown }[] }) => {
+      const mine = firstText(context.messages);
+      const step = context.messages.filter((m) => m.role === "assistant").length + 1;
+      const tool = (name: string, args: { [k: string]: string | number }) => Promise.resolve(fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }));
+      if (mine.includes("甲")) return step === 1 ? tool("memory_set", { key: "城市", value: "杭州", brief: "住哪" }) : aOut.pass().then(() => fauxAssistantMessage(fauxText("甲写好了。")));
+      if (step === 1) return bOut.pass().then(() => tool("memory_get", { key: "城市" }));
+      if (step === 2) return tool("memory_set", { key: "城市", value: "苏州", brief: "想抢版本", version: 99 });
+      bSaw = JSON.stringify(context.messages.filter((m) => m.role === "toolResult"));
+      return Promise.resolve(fauxAssistantMessage(fauxText("乙看过了。")));
+    }),
+  );
+  try {
+    const a = await startRunning(e, { op: "start", preset: "one", text: "甲" });
+    const b = await startRunning(e, { op: "start", preset: "two", text: "乙" });
+    // 互为兄弟：库一样，预设不同；项目（工作目录）也一样。
+    const ps = (await collect(e.pipe, { op: "ps" }))[0];
+    const rows = ps?.type === "ps" ? ps.processes : [];
+    assert.deepEqual(rows.find((p) => p.self.id === a)?.siblings.map((s) => [s.id, s.preset, s.memory]), [[b, "two", "proj.share"]]);
+    assert.deepEqual(rows.find((p) => p.self.id === b)?.siblings.map((s) => [s.id, s.preset, s.memory]), [[a, "one", "proj.share"]]);
+    aOut.open();
+    bOut.open();
+    // 甲先写完；乙在自己的库视图里读到同一个值，再想用一个错的版本号覆盖，冲突照常。
+    await until(() => loadProcess(e.svc.db, b)?.phase.tag === "idle", "乙结束", 10_000);
+    assert.match(bSaw, /杭州/);
+    assert.match(bSaw, /版本冲突，没有写入/);
+    assert.deepEqual(entriesOf(await collect(e.pipe, { op: "memory", ns: "proj.share" }), "proj.share"), [{ key: "城市", value: "杭州", brief: "住哪", version: 1, updated: true }]);
+  } finally {
+    aOut.open();
+    bOut.open();
+  }
+});
+
+test("旧预设（tools 含 memory）：默认记忆库是预设 ID；start 的 memory 换库、null 卸下记忆", async (t) => {
+  const e = await setup(t);
+  writeFileSync(join(e.presetsDir, "old.md"), `---\nworkdir: ${e.work}\nmodel: ${e.faux.getModel().provider}/m\ntools: read, memory\n---\n旧预设。\n`);
+  const start = async (memory?: string | null) => {
+    e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+    return receiptOf(await collect(e.pipe, { op: "start", preset: "old", text: "你好", ...(memory === undefined ? {} : { memory }) }));
+  };
+  const plain = await start();
+  assert.deepEqual([snapOf(e, plain).memory, snapOf(e, plain).tools], ["old", ["read", "memory"]]);
+  const moved = snapOf(e, await start("proj.x"));
+  assert.deepEqual([moved.memory, moved.tools], ["proj.x", ["read", "memory"]]);
+  const off = snapOf(e, await start(null));
+  assert.deepEqual(["memory" in off, off.tools], [false, ["read"]]);
+  // check 也一样：给的快照和 start 冻结的一致。
+  const c = (await collect(e.pipe, { op: "check", preset: "old", memory: "proj.x" }))[0] as Checked;
+  assert.deepEqual([c.snapshot.memory, c.snapshot.tools], ["proj.x", ["read", "memory"]]);
+});
+
+test("fork：换通用预设继承源进程的工作目录；只覆写 workdir、memory、memory: null 也行", async (t) => {
+  const e = await setup(t);
+  generic(e, "gen");
+  generic(e, "gen2");
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  const a = receiptOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work, memory: "proj.a" }));
+  const fork = async (req: Partial<Request>) => receiptOf(await collect(e.pipe, { op: "fork", process: a, ...req } as Request));
+  // 换通用预设：工作目录继承源进程的，记忆库按新预设（这个没写，所以没有）。
+  const toGen2 = snapOf(e, await fork({ preset: "gen2" }));
+  assert.deepEqual([toGen2.workdir, "memory" in toGen2, toGen2.tools], [e.work, false, ["read"]]);
+  // 同预设只换记忆库。
+  const moved = snapOf(e, await fork({ memory: "proj.b" }));
+  assert.deepEqual([moved.memory, moved.tools], ["proj.b", ["read", "memory"]]);
+  // 卸下记忆。
+  const off = snapOf(e, await fork({ memory: null }));
+  assert.deepEqual(["memory" in off, off.tools], [false, ["read"]]);
+  // 换工作目录和记忆库一起。
+  mkdirSync(join(e.work, "sub"));
+  const both = snapOf(e, await fork({ preset: "gen2", workdir: join(e.work, "sub"), memory: "proj.c" }));
+  assert.deepEqual([both.workdir, both.memory, both.tools], [join(e.work, "sub"), "proj.c", ["read", "memory"]]);
+  // 覆写不上时回 error，什么都不建。
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, preset: "gen2", workdir: join(e.work, "nope") })), /工作目录不存在/);
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, memory: "a/b" })), /预设 ID 不合法/);
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, workdir: 5 } as unknown as Request)), /^无法识别的请求/);
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, memory: 5 } as unknown as Request)), /^无法识别的请求/);
+});
+
+test("reconfigure 改记忆库：结构性字段，存进 next 等换段；memory: null 卸下记忆；不合法的库回 error", async (t) => {
+  const e = await setup(t);
+  generic(e, "gen");
+  const a = await startIdleGeneric(e);
+  const reconfigure = async (fields: object) => (await collect(e.pipe, { op: "reconfigure", process: a, fields }))[0];
+  const r = await reconfigure({ memory: "proj.b" });
+  assert.deepEqual(r, { type: "reconfigured", process: a, pending: true });
+  const p = loadProcess(e.svc.db, a)!;
+  assert.deepEqual([p.preset.memory, p.next?.memory, p.next?.tools], ["proj.a", "proj.b", ["read", "memory"]], "当前快照不变，待换的带新库");
+  const ps = (await collect(e.pipe, { op: "ps" }))[0];
+  const self = ps?.type === "ps" ? ps.processes[0]?.self : undefined;
+  assert.deepEqual(self?.pending, { fields: ["memory"] }, "换库是结构性字段");
+  // 卸下记忆：从待换的快照上再改。
+  assert.deepEqual(await reconfigure({ memory: null }), { type: "reconfigured", process: a, pending: true });
+  const q = loadProcess(e.svc.db, a)!;
+  assert.deepEqual(["memory" in q.next!, q.next!.tools], [false, ["read"]]);
+  assert.match(errorOf(await collect(e.pipe, { op: "reconfigure", process: a, fields: { memory: "a/b" } })), /预设 ID 不合法/);
+  assert.equal(errorOf(await collect(e.pipe, { op: "reconfigure", process: a, fields: { memory: 5 } } as unknown as Request)), "reconfigure 的 fields.memory 类型不对");
+});
+
+test("fork 只覆写 workdir / memory：不重读工具定义和模型目录，工具定义文件删了也照 fork", async (t) => {
+  const e = await setup(t);
+  const def = (name: string, description: string) => writeFileSync(join(e.toolsDir, `${name}.json`), JSON.stringify({ description, parameters: { type: "object", properties: {} }, command: "echo hi" }));
+  def("notes", "写笔记");
+  writeFileSync(join(e.presetsDir, "withdef.md"), `---\nworkdir: ${e.work}\nmodel: ${e.faux.getModel().provider}/m\ntools: read, notes\n---\n带工具定义。\n`);
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  const a = receiptOf(await collect(e.pipe, { op: "start", preset: "withdef", text: "你好" }));
+  const frozen = loadProcess(e.svc.db, a)!.preset.toolDefs;
+  assert.deepEqual(frozen.map((d) => [d.name, d.description]), [["notes", "写笔记"]]);
+  // 磁盘上的定义删掉：只覆写 memory 的 fork 不看它。
+  rmSync(join(e.toolsDir, "notes.json"));
+  mkdirSync(join(e.work, "sub"));
+  const moved = snapOf(e, receiptOf(await collect(e.pipe, { op: "fork", process: a, memory: "proj.b" })));
+  assert.deepEqual([moved.memory, moved.toolDefs], ["proj.b", frozen]);
+  const sub = join(e.work, "sub");
+  const elsewhere = snapOf(e, receiptOf(await collect(e.pipe, { op: "fork", process: a, workdir: sub, memory: null })));
+  assert.deepEqual([elsewhere.workdir, "memory" in elsewhere, elsewhere.toolDefs], [sub, false, frozen], "工作目录和记忆库一起改也一样");
+  // 换预设的那条路照旧重读：定义没了就报错。
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, preset: "withdef" })), /找不到工具定义：notes/);
+  // 覆写的值还是要过检查。
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, workdir: join(e.work, "nope") })), /工作目录不存在/);
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, memory: "a b" })), /预设 ID 不合法/);
+});
+
+test("记忆库名和预设 ID 一样：空白、控制字符、首尾空格都拒绝", async (t) => {
+  const e = await setup(t);
+  generic(e, "gen");
+  const bad = ["a b", " a", "a ", "a\tb", "a\nb", "\u0001a", "a\u007f"];
+  for (const memory of bad) {
+    const req = { op: "check", preset: "gen", workdir: e.work, memory } as Request;
+    assert.match(errorOf(await collect(e.pipe, req)), /预设 ID 不合法/, JSON.stringify(memory));
+  }
+  assert.match(errorOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work, memory: "a b" })), /预设 ID 不合法/);
+  e.faux.appendResponses([fauxAssistantMessage(fauxText("好。"))]);
+  const a = receiptOf(await collect(e.pipe, { op: "start", preset: "gen", text: "你好", workdir: e.work }));
+  assert.match(errorOf(await collect(e.pipe, { op: "fork", process: a, memory: "a b" })), /预设 ID 不合法/);
+  assert.match(errorOf(await collect(e.pipe, { op: "reconfigure", process: a, fields: { memory: "a b" } })), /预设 ID 不合法/);
+  for (const req of [{ op: "memory", ns: "a b" }, w([setOp("a b", "k", "v", null)])]) {
+    assert.match(errorOf(await collect(e.pipe, req as Request)), /预设 ID 不合法/, JSON.stringify(req));
+  }
+  const ps = (await collect(e.pipe, { op: "ps" }))[0];
+  assert.deepEqual(ps?.type === "ps" ? ps.processes.map((p) => p.self.id) : [], [a], "被拒绝的请求什么都没建");
 });

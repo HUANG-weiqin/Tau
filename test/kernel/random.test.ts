@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { HANDOFF_INSTRUCTION } from "../../src/kernel/context.ts";
 import { decide, effectOf } from "../../src/kernel/decide.ts";
 import { contextUsed, endedReason, estimatedUsed, finalReply, handoffRequested, handoffThreshold, MESSAGE_MAX_BYTES, RETRIES_PER_REPLY, tokens, utf8Bytes } from "../../src/kernel/derive.ts";
+import { memoryNs } from "../../src/kernel/tools.ts";
 import { unreachable } from "../../src/kernel/types.ts";
 import type { AssistantMessage, Effect, Ended, Env, ImageContent, Input, Letter, Message, PresetSnapshot, PresetTool, Process } from "../../src/kernel/types.ts";
 import { res } from "../plain.ts";
@@ -209,7 +210,7 @@ function checkReplies(prev: Process, seg: readonly Message[], input: Input, next
 }
 
 /** 结构性字段（D71）的一份摘要：位置固定，所以键的顺序不影响比较。 */
-const structure = (p: PresetSnapshot): string => JSON.stringify([p.id, p.workdir, p.model, p.tools, p.toolDefs, p.prompt, p.contextWindow, p.input, p.context ?? null]);
+const structure = (p: PresetSnapshot): string => JSON.stringify([p.id, p.workdir, p.model, p.tools, p.toolDefs, p.prompt, p.contextWindow, p.input, p.context ?? null, memoryNs(p) ?? null]);
 const hasAssistant = (seg: readonly Message[]): boolean => seg.some((m) => m.role === "assistant");
 const hasImageBlock = (seg: readonly Message[]): boolean => seg.some((m) => m.role !== "assistant" && typeof m.content !== "string" && m.content.some((c) => c.type === "image"));
 /** 开段视图：`fresh` 的两个视图，上下文视图为空串时没有这个键。 */
@@ -432,6 +433,16 @@ function simulate(profile: Profile, seed: number, stats: Stats): void {
     }
     if (r.chance(0.3)) s.prompt = text(r, r.int(0, 600));
     if (r.chance(0.25)) s.tools = (["read", "write", "edit", "bash", "memory"] as PresetTool[]).filter(() => r.chance(0.6));
+    // D112：记忆库和预设正交。显式的库、等于预设 ID 的库、卸下记忆、旧形状（没有 memory 键，只靠工具列）都会出现；
+    // 挂库就一定有 memory 工具，没挂就没有。
+    if (r.chance(0.2)) {
+      const kind = r.int(0, 3);
+      if (kind === 0) s.memory = `lib${r.int(1, 3)}`;
+      else if (kind === 1) s.memory = s.id;
+      else delete s.memory;
+      const ns = kind === 2 ? undefined : (s.memory ?? (r.chance(0.5) ? s.id : undefined));
+      s.tools = ns === undefined ? s.tools.filter((t) => t !== "memory") : [...new Set<PresetTool>([...s.tools, "memory"])];
+    }
     if (r.chance(0.25)) {
       s.model = `faux/m${r.int(1, 3)}`;
       s.contextWindow = r.pick(profile.windows);
@@ -457,7 +468,7 @@ ${text(r, r.int(1, 300))}`;
     const seg: readonly Message[] = current(w);
     // 存储层只在两种输入上算 fresh（instore.ts 的 freshFor）：reconfigure，和接受交接的那条模型结果。
     const target = input.kind === "reconfigure" ? input.preset : input.kind === "modelResult" && prev.phase.tag === "awaitingModel" && prev.phase.purpose === "handoff" && input.n === prev.lastEffect && input.outcome.status === "ok" ? (prev.next ?? prev.preset) : undefined;
-    const e: Env = { now, memoryView, ...(target === undefined ? {} : { fresh: { memoryView: target.tools.includes("memory") ? memoryView : "", contextView: target.context === undefined ? "" : contextView } }) };
+    const e: Env = { now, memoryView, ...(target === undefined ? {} : { fresh: { memoryView: memoryNs(target) === undefined ? "" : memoryView, contextView: target.context === undefined ? "" : contextView } }) };
     const s = feed(w, input, e); // 包括 assertInvariants
 
     // decide 是纯函数：同样的输入给同样的结果。

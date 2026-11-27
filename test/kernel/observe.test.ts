@@ -29,6 +29,7 @@ test("自己：ID、预设、模型、阶段、第几段、本段开始多久、
   assert.deepEqual(v.self, {
     id: "me",
     preset: "a",
+    memory: "a",
     model: "faux/a",
     phase: { tag: "awaitingTool", steps: 1, queued: 2 },
     age: 8_000,

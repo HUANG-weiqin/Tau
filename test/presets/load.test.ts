@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
-import { loadPreset } from "../../src/presets/load.ts";
+import { buildPreset, loadPreset, presetFields } from "../../src/presets/load.ts";
 
 const faux = fauxProvider({ models: [{ id: "m1", contextWindow: 123456 }, { id: "org/m2", contextWindow: 777 }] });
 const models = createModels();
@@ -106,12 +106,12 @@ test("duplicate key is an error", () => {
   assert.throws(() => loadPreset(dir, "dupkey", models, toolsRoot), /workdir/);
 });
 
-for (const key of ["workdir", "model", "tools"]) {
+for (const key of ["model", "tools"]) {
   test(`missing key ${key} is an error`, () => {
     const all: Record<string, string> = { workdir: `workdir: ${work}`, model: `model: ${modelStr}`, tools: "tools: read" };
     const lines = Object.entries(all).filter(([k]) => k !== key).map(([, v]) => v);
     const dir = write(`miss-${key}`, front(lines));
-    assert.throws(() => loadPreset(dir, `miss-${key}`, models, toolsRoot), new RegExp(key));
+    assert.throws(() => loadPreset(dir, `miss-${key}`, models, toolsRoot), new RegExp(`缺少字段：${key}`));
   });
 }
 
@@ -183,8 +183,9 @@ for (const [name, line] of [
   ["drive-less backslash", "workdir: \\foo"],
 ] as const) {
   test(`workdir that is ${name} must be absolute`, () => {
-    const dir = write(`rel-${name}`, front([line, `model: ${modelStr}`, "tools:"]));
-    assert.throws(() => loadPreset(dir, `rel-${name}`, models, toolsRoot), /工作目录必须是绝对路径/);
+    const id = `rel-${name.replaceAll(" ", "-")}`;
+    const dir = write(id, front([line, `model: ${modelStr}`, "tools:"]));
+    assert.throws(() => loadPreset(dir, id, models, toolsRoot), /工作目录必须是绝对路径/);
   });
 }
 
@@ -199,7 +200,8 @@ test("UTF-8 BOM is ignored", () => {
 });
 
 test("bad preset ids are rejected", () => {
-  for (const id of ["../x", "a/b", "a\\b", "a:b", ""]) {
+  // 空白和控制字符也拒绝：ID 会进信头、`self` 的文字和路径。
+  for (const id of ["../x", "a/b", "a\\b", "a:b", "", "a b", " a", "a ", "a\tb", "a\nb", "a\u0001b", "a\u007fb"]) {
     assert.throws(() => loadPreset(root, id, models, toolsRoot), /预设 ID 不合法/, id);
   }
 });
@@ -426,4 +428,88 @@ test("options 超过 4096 字节报错；刚好 4096 字节可以", () => {
 
 test("duplicate options 报错", () => {
   assert.throws(() => loadPreset(write("dupopt", valid(["options: {}", "options: {}"])), "dupopt", models, toolsRoot), /options/);
+});
+
+// D112：预设、项目与记忆库正交。workdir 和 memory 都可以不写，由 start、spawn、fork 给。
+
+/** 通用预设：不写 workdir，也不写 memory。`lines` 里可以再补。 */
+function generic(id: string, lines: string[] = ["tools: read"]): string {
+  return write(id, front([`model: ${modelStr}`, ...lines]));
+}
+
+test("通用预设：没有 workdir 时默认报错；allowNoWorkdir 得空串；给了 workdir 就当临时进程", () => {
+  const dir = generic("gen");
+  assert.throws(() => loadPreset(dir, "gen", models, toolsRoot), /^Error: 预设 gen 没有工作目录：请在预设里写 workdir，或在启动时传入 workdir$/);
+  const checked = loadPreset(dir, "gen", models, toolsRoot, undefined, { allowNoWorkdir: true });
+  assert.deepEqual([checked.workdir, checked.tools, "memory" in checked], ["", ["read"], false]);
+  const started = loadPreset(dir, "gen", models, toolsRoot, work);
+  assert.deepEqual([started.workdir, "memory" in started], [work, false]);
+});
+
+test("通用预设：fallbackWorkdir 是文件里没写这一行时才用的默认值；文件写了就听文件的", () => {
+  const dir = generic("gen-fb");
+  assert.equal(loadPreset(dir, "gen-fb", models, toolsRoot, undefined, { fallbackWorkdir: work }).workdir, work);
+  write("gen-own", front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read"]));
+  const other = path.join(root, "gen-own-work");
+  mkdirSync(other);
+  assert.equal(loadPreset(root, "gen-own", models, toolsRoot, undefined, { fallbackWorkdir: other }).workdir, work);
+  // 显式写的空行是空串，不拿 fallback 顶：它要过“必须是绝对路径”的检查。
+  write("gen-empty", front([`workdir:`, `model: ${modelStr}`, "tools: read"]));
+  assert.throws(() => loadPreset(root, "gen-empty", models, toolsRoot, undefined, { fallbackWorkdir: work }), /工作目录必须是绝对路径：。要写盘符路径/);
+});
+
+test("memory：不写就没有记忆库和 memory 工具；写了就挂这个库，工具自动补上", () => {
+  const dir = generic("mem-none");
+  assert.equal("memory" in loadPreset(dir, "mem-none", models, toolsRoot, work), false);
+  write("mem-lib", front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read", "memory: proj.x"]));
+  const s = loadPreset(root, "mem-lib", models, toolsRoot);
+  assert.deepEqual([s.memory, s.tools], ["proj.x", ["read", "memory"]]);
+  // 工具里写了 memory 也只是一个工具：库还是 memory 行的。
+  write("mem-lib2", front([`workdir: ${work}`, `model: ${modelStr}`, "tools: memory, read", "memory: proj.x"]));
+  assert.deepEqual([loadPreset(root, "mem-lib2", models, toolsRoot).memory, loadPreset(root, "mem-lib2", models, toolsRoot).tools], ["proj.x", ["memory", "read"]]);
+});
+
+test("memory：空行、不合法（斜杠、冒号、..）都报预设 ID 不合法", () => {
+  for (const bad of ["", "a/b", "a\\b", "a:b", "..", "x/../y"]) {
+    const id = `membad-${bad === "" ? "empty" : bad.replace(/[^a-z0-9]/g, "")}`;
+    write(id, front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read", `memory: ${bad}`]));
+    assert.throws(() => loadPreset(root, id, models, toolsRoot), /预设 ID 不合法/, bad);
+  }
+});
+
+test("旧预设（tools 含 memory）：默认记忆库是预设 ID；opts.memory 可以换库，null 卸下记忆", () => {
+  const id = "old-mem";
+  write(id, front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read, memory"]));
+  const plain = loadPreset(root, id, models, toolsRoot);
+  assert.deepEqual([plain.memory, plain.tools], [id, ["read", "memory"]]);
+  const moved = loadPreset(root, id, models, toolsRoot, undefined, { memory: "proj.b" });
+  assert.deepEqual([moved.memory, moved.tools], ["proj.b", ["read", "memory"]]);
+  const off = loadPreset(root, id, models, toolsRoot, undefined, { memory: null });
+  assert.deepEqual(["memory" in off, off.tools], [false, ["read"]]);
+  // 没开 memory 工具的预设也能挂库：工具跟着补上。
+  const on = loadPreset(root, id, models, toolsRoot, undefined, { memory: "proj.c" });
+  assert.deepEqual([on.memory, on.tools], ["proj.c", ["read", "memory"]]);
+});
+
+test("memory 覆写的值也要过检查；workdir 和 memory 一起给时都用覆写值", () => {
+  const id = "mem-over";
+  write(id, front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read"]));
+  assert.throws(() => loadPreset(root, id, models, toolsRoot, undefined, { memory: "a/b" }), /预设 ID 不合法：a\/b/);
+  const other = path.join(root, "mem-over-work");
+  mkdirSync(other);
+  const s = loadPreset(root, id, models, toolsRoot, other, { memory: "proj.d" });
+  assert.deepEqual([s.workdir, s.memory, s.tools], [other, "proj.d", ["read", "memory"]]);
+});
+
+test("presetFields：没工作目录时不写 workdir；有记忆库写 memory，没有就不写", () => {
+  write("pf-gen", front([`model: ${modelStr}`, "tools: read"]));
+  const gen = loadPreset(root, "pf-gen", models, toolsRoot, work);
+  const bare = presetFields(gen);
+  assert.deepEqual(Object.keys(bare).sort(), ["model", "prompt", "tools", "workdir"]);
+  assert.deepEqual(buildPreset("pf-gen", bare, models, toolsRoot, { allowNoWorkdir: true }), gen);
+  write("pf-mem", front([`workdir: ${work}`, `model: ${modelStr}`, "tools: read", "memory: proj.e"]));
+  const withLib = loadPreset(root, "pf-mem", models, toolsRoot);
+  assert.equal(presetFields(withLib).memory, "proj.e");
+  assert.deepEqual(buildPreset("pf-mem", presetFields(withLib), models, toolsRoot), withLib);
+  assert.equal("memory" in presetFields(loadPreset(root, "pf-gen", models, toolsRoot, work)), false);
 });

@@ -97,7 +97,7 @@ test("self 的文字：同一个工作目录下别的预设的运行中进程单
   assert.match(text, /^全部运行中的进程：2 个（含自己）$/m);
 });
 
-test("self 的文字：同预设同目录的进程只在兄弟段出现一次，同目录段去重", (t) => {
+test("self 的文字：同记忆库同目录的进程只在兄弟段出现一次，同目录段去重", (t) => {
   const db = tempDb(t);
   const memory = fakeMemory();
   startProcess(db, memory, "me", BOSS, "开始", 0);
@@ -105,7 +105,7 @@ test("self 的文字：同预设同目录的进程只在兄弟段出现一次，
   run(db, "me");
   run(db, "sib");
   const text = selfText(db, loadProcess(db, "me")!);
-  assert.match(text, /^同一个预设下运行中的其他进程：$/m);
+  assert.match(text, /^同一个记忆库（boss）下运行中的其他进程：$/m);
   assert.equal(text.match(/^- sib：/gm)?.length, 1, text);
   assert.doesNotMatch(text, /同一个工作目录下/);
 });

@@ -218,3 +218,44 @@ test("buildPreset 的工具名去重不是平方级：十万个不同的名字�
   assert.deepEqual(s.tools, ["read", "bash"]);
   assert.deepEqual(s.toolDefs.map((d) => d.name), ["dd-b", "dd-a"]);
 });
+
+// D112：改记忆库是结构性字段，走 buildPreset 的校验。
+
+/** 开了 memory 工具的老预设快照：记忆库是预设 ID。 */
+const withMemory = (): PresetSnapshot => {
+  write("m", ["tools: read, memory"]);
+  return load("m");
+};
+
+test("reconfigured 改 memory：快照带新库，memory 工具自动补上；null 卸下记忆，工具一起去掉", () => {
+  const s = withMemory();
+  assert.equal(s.memory, "m");
+  const moved = reconfigured(s, { memory: "proj.b" }, models, tools);
+  assert.deepEqual([moved.memory, moved.tools], ["proj.b", ["read", "memory"]]);
+  const off = reconfigured(s, { memory: null }, models, tools);
+  assert.deepEqual(["memory" in off, off.tools], [false, ["read"]]);
+  // 卸下以后再挂回来。
+  assert.deepEqual(reconfigured(off, { memory: "proj.c" }, models, tools).memory, "proj.c");
+});
+
+test("reconfigured 改 tools 时：新 tools 没有 memory 就卸下记忆；带上 memory 就还是这个库", () => {
+  const s = withMemory();
+  const off = reconfigured(s, { tools: ["read"] }, models, tools);
+  assert.deepEqual(["memory" in off, off.tools], [false, ["read"]]);
+  const keep = reconfigured(s, { tools: ["read", "memory", "bash"] }, models, tools);
+  assert.deepEqual([keep.memory, keep.tools], ["m", ["read", "memory", "bash"]]);
+});
+
+test("reconfigured 的 memory 过 checkPresetId：不合法时报错，什么都不改", () => {
+  const s = withMemory();
+  for (const bad of ["", "a/b", "a:b", ".."]) assert.match(message(() => reconfigured(s, { memory: bad }, models, tools)), /^预设 ID 不合法：/, bad);
+  assert.deepEqual(s, load("m"));
+});
+
+test("reconfigured 没碰 memory 时保留原库：改提示词、工作目录都不影响", () => {
+  const s = withMemory();
+  const t = reconfigured(s, { prompt: "新。" }, models, tools);
+  assert.deepEqual([t.memory, t.tools], ["m", ["read", "memory"]]);
+  const noMem = load("r2");
+  assert.equal("memory" in reconfigured(noMem, { prompt: "新。" }, models, tools), false);
+});

@@ -3,13 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import type { Models, ThinkingLevel } from "@earendil-works/pi-ai";
 import { withCallParams } from "../kernel/snapshot.ts";
+import { memoryNs } from "../kernel/tools.ts";
 import type { PresetOptions, PresetSnapshot, PresetTool } from "../kernel/types.ts";
 import type { ReconfigureFields } from "../protocol.ts";
 import { loadToolDefs } from "./tooldefs.ts";
 
 const TOOLS: readonly PresetTool[] = ["read", "write", "edit", "bash", "memory", "agents"];
-const REQUIRED = ["workdir", "model", "tools"];
-const KEYS = [...REQUIRED, "thinking", "handoff", "options", "context"];
+const REQUIRED = ["model", "tools"];
+const KEYS = [...REQUIRED, "workdir", "memory", "thinking", "handoff", "options", "context"];
 const THINKING: readonly ThinkingLevel[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** 预设 `options` 的字节上限。 */
@@ -77,9 +78,9 @@ function isTool(s: string): s is PresetTool {
   return (TOOLS as readonly string[]).includes(s);
 }
 
-/** 预设 ID 的检查：记忆的 `ns` 也用它。不合法就抛错。 */
+/** 预设 ID 的检查：记忆的 `ns` 也用它。不许空、不许斜杠冒号、不许任何空白和控制字符（`start`、`spawn`、`fork`、`reconfigure`、`memory` 都走它）。不合法就抛错。 */
 export function checkPresetId(id: string): void {
-  if (id === "" || /[/\\:]|\.\./.test(id)) throw new Error(`预设 ID 不合法：${id}`);
+  if (id === "" || /[/\\:\s\x00-\x1f\x7f]|\.\./.test(id)) throw new Error(`预设 ID 不合法：${id}`);
 }
 
 /** Windows 的绝对路径：盘符路径和 UNC 路径。`path.isAbsolute("/foo")` 在 Windows 上为真，但它会落在服务当前盘符下，所以不认。 */
@@ -87,10 +88,13 @@ const isWindowsAbsolute = (s: string): boolean => /^[A-Za-z]:[\\/]/.test(s) || /
 
 /** 预设文件头和正文读出的字段，值是文件里写的原样（`tools`、`context` 已按逗号拆开，`handoff`、`options` 还是文本），还没有校验。`reconfigure` 的字段也先变成它，所以两条路用同一套校验。 */
 export interface PresetFields {
-  workdir: string;
+  /** 没写这一行就没有这个键（`start`、`spawn`、`fork` 可以另给）。 */
+  workdir?: string;
   model: string;
   tools: string[];
   prompt: string;
+  /** 记忆库的命名空间（D112）。没写这一行就没有这个键。 */
+  memory?: string;
   thinking?: string;
   handoff?: string;
   options?: string;
@@ -131,15 +135,19 @@ function parsePresetFile(dir: string, id: string): PresetFields {
   for (const key of REQUIRED) {
     if (!fields.has(key)) throw new Error(`预设 ${id} 缺少字段：${key}`);
   }
+  const workdir = fields.get("workdir");
+  const memory = fields.get("memory");
   const thinking = fields.get("thinking");
   const handoff = fields.get("handoff");
   const options = fields.get("options");
   const context = fields.get("context");
   return {
-    workdir: fields.get("workdir") ?? "",
+    // 这一行写了就带这个键：写了空行就是空串，没写就没有。
+    ...(workdir === undefined ? {} : { workdir }),
     model: fields.get("model") ?? "",
     tools: items(fields.get("tools") ?? ""),
     prompt: lines.slice(end + 1).join("\n").trim(),
+    ...(memory === undefined ? {} : { memory }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(handoff === undefined ? {} : { handoff }),
     ...(options === undefined ? {} : { options }),
@@ -170,16 +178,30 @@ function parseContext(id: string, list: readonly string[]): string[] | undefined
   return paths.length === 0 ? undefined : paths;
 }
 
-/** 字段变成快照：工作目录要存在，模型要在目录里，工具定义要读得出，调用参数和上下文要合格。`loadPreset` 和 `reconfigure` 都走它，所以两处的拒绝永远一致。 */
-export function buildPreset(id: string, f: PresetFields, models: Models, toolsDir: string): PresetSnapshot {
-  const raw = f.workdir;
+/** 工作目录的值：Windows 绝对路径，目录要在。空串只出现在 `allowNoWorkdir` 得出的快照里，不走到这里。 */
+function resolveWorkdir(id: string, raw: string): string {
   if (!isWindowsAbsolute(raw)) throw new Error(`预设 ${id} 的工作目录必须是绝对路径：${raw}。要写盘符路径（如 C:/x）或 UNC 路径；bash 里的 /tmp 这类路径，先在 bash 里用 cygpath -m 换算`);
-  const workdir = path.resolve(raw);
+  const dir = path.resolve(raw);
   try {
-    if (!statSync(workdir).isDirectory()) throw new Error();
+    if (!statSync(dir).isDirectory()) throw new Error();
   } catch {
-    throw new Error(`预设 ${id} 的工作目录不存在：${workdir}`);
+    throw new Error(`预设 ${id} 的工作目录不存在：${dir}`);
   }
+  return dir;
+}
+
+/** `loadPreset` 能给的几样：记忆库（`null` 卸下记忆）、`workdir` 的默认值、允许没有工作目录（`check` 用）。 */
+export interface LoadPresetOptions {
+  memory?: string | null;
+  fallbackWorkdir?: string;
+  allowNoWorkdir?: boolean;
+}
+
+/** 字段变成快照：工作目录要存在（文件没写就用 `fallbackWorkdir`，两个都没有按 `allowNoWorkdir` 处理），模型要在目录里，工具定义要读得出，调用参数和上下文要合格。`loadPreset` 和 `reconfigure` 都走它，所以两处的拒绝永远一致。 */
+export function buildPreset(id: string, f: PresetFields, models: Models, toolsDir: string, opts?: Pick<LoadPresetOptions, "fallbackWorkdir" | "allowNoWorkdir">): PresetSnapshot {
+  const raw = f.workdir ?? opts?.fallbackWorkdir;
+  if (raw === undefined && opts?.allowNoWorkdir !== true) throw new Error(`预设 ${id} 没有工作目录：请在预设里写 workdir，或在启动时传入 workdir`);
+  const workdir = raw === undefined ? "" : resolveWorkdir(id, raw);
 
   const { model } = f;
   const slash = model.indexOf("/");
@@ -190,7 +212,10 @@ export function buildPreset(id: string, f: PresetFields, models: Models, toolsDi
   if (!found) throw new Error(`模型目录里没有 ${model}`);
 
   // 去重保序：名字很多时数组的 includes 是平方级，用 Set 收敛。
-  const tools: PresetTool[] = [...new Set(f.tools.filter(isTool))];
+  const rawTools: PresetTool[] = [...new Set(f.tools.filter(isTool))];
+  // 记忆库（D112）：写了就挂；没写时，开了 memory 工具的老预设按预设 ID。挂了库就一定有 memory 工具，没挂就没有。
+  const ns = f.memory !== undefined ? (checkPresetId(f.memory), f.memory) : rawTools.includes("memory") ? id : undefined;
+  const tools: PresetTool[] = ns !== undefined ? (rawTools.includes("memory") ? rawTools : [...rawTools, "memory"]) : rawTools.filter((t) => t !== "memory");
   const defNames = new Set(f.tools.filter((t) => !isTool(t)));
   const toolDefs = loadToolDefs(toolsDir, [...defNames]);
   const call = callParams(id, f);
@@ -207,28 +232,48 @@ export function buildPreset(id: string, f: PresetFields, models: Models, toolsDi
     input: [...found.input],
     ...call,
     ...(context === undefined ? {} : { context }),
+    ...(ns === undefined ? {} : { memory: ns }),
   };
 }
 
 /** `dir` 是预设目录，`toolsDir` 是工具定义目录；预设的 tools 里不是内置工具的名字，都按工具定义读，一起冻结进快照。`workdir` 给了就顶掉文件里的那个，检查照样走 `buildPreset`。 */
-export function loadPreset(dir: string, id: string, models: Models, toolsDir: string, workdir?: string): PresetSnapshot {
+export function loadPreset(dir: string, id: string, models: Models, toolsDir: string, workdir?: string, opts?: LoadPresetOptions): PresetSnapshot {
   checkPresetId(id);
   const fields = parsePresetFile(dir, id);
-  return buildPreset(id, workdir === undefined ? fields : { ...fields, workdir }, models, toolsDir);
+  if (workdir !== undefined) fields.workdir = workdir;
+  if (opts?.memory !== undefined) {
+    if (opts.memory === null) {
+      delete fields.memory;
+      fields.tools = fields.tools.filter((t) => t !== "memory");
+    } else fields.memory = opts.memory;
+  }
+  return buildPreset(id, fields, models, toolsDir, opts);
 }
 
-/** 快照还原成预设字段：`tools` 是内置工具名加工具定义的名字。`buildPreset(id, presetFields(s))` 重读文件和目录以后，得到和 `s` 同样的快照。 */
+/** 快照还原成预设字段：`tools` 是内置工具名加工具定义的名字。`buildPreset(id, presetFields(s))` 重读文件和目录以后得到和 `s` 结构等价的快照（旧快照会补上显式的 `memory` 键）。 */
 export function presetFields(s: PresetSnapshot): PresetFields {
+  const mem = memoryNs(s);
   return {
-    workdir: s.workdir,
+    ...(s.workdir === "" ? {} : { workdir: s.workdir }),
     model: s.model,
     tools: [...s.tools, ...s.toolDefs.map((d) => d.name)],
     prompt: s.prompt,
+    ...(mem === undefined ? {} : { memory: mem }),
     ...(s.thinking === undefined ? {} : { thinking: s.thinking }),
     ...(s.handoff === undefined ? {} : { handoff: String(s.handoff) }),
     ...(s.options === undefined ? {} : { options: JSON.stringify(s.options) }),
     ...(s.context === undefined ? {} : { context: [...s.context] }),
   };
+}
+
+/** `fork` 只覆写工作目录或记忆库时的快照（D112）：不重读工具定义、不查模型目录，其余字段原样。`memory` 不写就保留原来的库，`null` 卸下记忆。 */
+export function overridePreset(base: PresetSnapshot, over: { workdir?: string; memory?: string | null }): PresetSnapshot {
+  const workdir = over.workdir === undefined ? base.workdir : resolveWorkdir(base.id, over.workdir);
+  const ns = over.memory === undefined ? memoryNs(base) : over.memory === null ? undefined : (checkPresetId(over.memory), over.memory);
+  const { memory: _old, ...rest } = base;
+  // 和 `buildPreset` 同一条规则：挂了库就一定有 memory 工具。
+  const tools: PresetTool[] = ns !== undefined ? (base.tools.includes("memory") ? base.tools : [...base.tools, "memory"]) : base.tools.filter((t) => t !== "memory");
+  return { ...rest, workdir, tools, ...(ns === undefined ? {} : { memory: ns }) };
 }
 
 /**
@@ -238,9 +283,16 @@ export function presetFields(s: PresetSnapshot): PresetFields {
 export function reconfigured(target: PresetSnapshot, fields: ReconfigureFields, models: Models, toolsDir: string): PresetSnapshot {
   const merged: Record<string, unknown> = { ...presetFields(target) };
   for (const [key, v] of Object.entries(fields)) {
+    if (key === "memory") continue;
     if (v === null) delete merged[key];
     else merged[key] = typeof v === "number" ? String(v) : key === "options" ? JSON.stringify(v) : v;
   }
+  // 记忆库是结构性字段（D112）：`null` 卸下记忆，改 `tools` 去掉 memory 工具也一样卸下。
+  if ("memory" in fields && fields.memory !== null) merged.memory = fields.memory;
+  else if ("memory" in fields) {
+    delete merged.memory;
+    merged.tools = (merged.tools as string[]).filter((t) => t !== "memory");
+  } else if (fields.tools !== undefined && !fields.tools.includes("memory")) delete merged.memory;
   const f = merged as unknown as PresetFields;
   if (Object.keys(fields).every((k) => k === "thinking" || k === "handoff" || k === "options")) return withCallParams(target, callParams(target.id, f));
   return buildPreset(target.id, f, models, toolsDir);

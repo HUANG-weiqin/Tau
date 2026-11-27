@@ -14,7 +14,8 @@ import { withCallParams } from "../kernel/snapshot.ts";
 import { unreachable, userLetter } from "../kernel/types.ts";
 import type { Instant, Memory, MemoryOp, Process, ProcessId } from "../kernel/types.ts";
 import { checkImages, imageType } from "../images.ts";
-import { checkPresetId, loadPreset, reconfigured } from "../presets/load.ts";
+import { checkPresetId, loadPreset, overridePreset, reconfigured } from "../presets/load.ts";
+import type { LoadPresetOptions } from "../presets/load.ts";
 import type { Reply, Request } from "../protocol.ts";
 import { countMessages, loadProcess, loadProcesses, loadSegment, openDb, readSegment } from "../store/db.ts";
 import { readBlob } from "../store/blobs.ts";
@@ -69,8 +70,8 @@ export async function serve(opts: ServeOptions): Promise<Service> {
   const exec = createExecutor(db, createActions(opts.models, onText, opts.pipe, (hash) => readBlob(db, hash), (id, n, delta) => onText(id, n, delta, "output")));
   const mustLoad = (id: ProcessId): Process => { const p = loadProcess(db, id); if (!p) throw new Error(`没有这个进程：${id}`); return p; };
 
-  /** `workdir` 顶掉预设文件里的工作目录（`spawn`、`start`、`check` 用）。 */
-  const readPreset = (id: string, workdir?: string) => loadPreset(opts.presetsDir, id, opts.models, opts.toolsDir, workdir);
+  /** `workdir` 顶掉预设文件里的工作目录，`over` 改记忆库或给工作目录的默认值（`spawn`、`start`、`check`、`fork` 用）。 */
+  const readPreset = (id: string, workdir?: string, over?: LoadPresetOptions) => loadPreset(opts.presetsDir, id, opts.models, opts.toolsDir, workdir, over);
 
   function pump(): void {
     for (;;) {
@@ -125,12 +126,18 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     pump();
   }
 
+  /** `fork` 带 `preset` 换角色：用新预设，工作目录和记忆库可以覆写；只覆写 `workdir`/`memory` 时在源进程的快照上改，不重读工具定义和模型目录。 */
+  function forkPreset(req: Extract<Request, { op: "fork" }>): Process["preset"] {
+    if (req.preset !== undefined) return readPreset(req.preset, req.workdir, { fallbackWorkdir: mustLoad(req.process).preset.workdir, ...(req.memory === undefined ? {} : { memory: req.memory }) });
+    return overridePreset(mustLoad(req.process).preset, { ...(req.workdir === undefined ? {} : { workdir: req.workdir }), ...(req.memory === undefined ? {} : { memory: req.memory }) });
+  }
+
   function handle(s: Socket, req: Request): void {
     const now = Date.now();
     switch (req.op) {
       case "start": {
         const images = checkImages(req.images ?? []);
-        const preset = readPreset(req.preset, req.workdir);
+        const preset = readPreset(req.preset, req.workdir, req.memory === undefined ? undefined : { memory: req.memory });
         const id = req.id ?? randomBytes(4).toString("hex");
         startProcess(db, memory, id, preset, req.text, now, images);
         return awaitFinal(s, id);
@@ -144,7 +151,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
         return pump();
       case "fork": {
         const id = req.id ?? randomBytes(4).toString("hex");
-        const preset = req.preset === undefined ? undefined : readPreset(req.preset);
+        const preset = req.preset === undefined && req.workdir === undefined && req.memory === undefined ? undefined : forkPreset(req);
         const h = forkProcess(db, memory, id, req.process, req.before, now, preset);
         if (subscriptions.size > 0) push(id, update(h, now));
         reply(s, { type: "receipt", process: id }).end();
@@ -179,7 +186,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
         return;
       }
       case "check": {
-        const snapshot = readPreset(req.preset, req.workdir);
+        const snapshot = readPreset(req.preset, req.workdir, { allowNoWorkdir: true, ...(req.memory === undefined ? {} : { memory: req.memory }) });
         reply(s, { type: "check", snapshot, limits: limits(snapshot), error: startError(snapshot) }).end();
         return;
       }
@@ -313,6 +320,11 @@ function withHandoff(i: ReturnType<typeof userLetter>): ReturnType<typeof userLe
 const idOk = (v: unknown): boolean => v === undefined || (typeof v === "string" && /^[0-9a-z][0-9a-z_-]{0,31}$/.test(v));
 
 const isString = (v: unknown): boolean => typeof v === "string";
+/** `memory` 的可选值：不写、`null`（卸下记忆）、字符串（命名空间）。 */
+const memOk = (r: object): boolean => {
+  const v = (r as Record<string, unknown>).memory;
+  return v === undefined || v === null || typeof v === "string";
+};
 const isStrings = (v: unknown): boolean => Array.isArray(v) && v.every(isString);
 /** `reconfigure` 的 `fields.tools` 最多几项（D71）：每个名字都要读一个工具定义文件，请求里的个数不能不设限。 */
 export const TOOLS_FIELD_MAX = 128;
@@ -326,6 +338,7 @@ const FIELD_SHAPES: Record<string, (v: unknown) => boolean> = {
   prompt: isString,
   workdir: isString,
   context: (v) => v === null || isStrings(v),
+  memory: (v) => v === null || isString(v),
 };
 
 /** `reconfigure` 的请求（D71）：`fields` 和 `revert` 恰好给一个；`fields` 至少一个键，不许 `id`，不认识的键、类型不对都报错。 */
@@ -335,7 +348,7 @@ function checkReconfigure(r: Record<string, unknown>): Record<string, unknown> {
   if (fields === undefined) return r;
   if (typeof fields !== "object" || fields === null || Array.isArray(fields) || Object.keys(fields).length === 0) throw new Error("reconfigure 的 fields 必须是至少一个键的对象");
   for (const [key, v] of Object.entries(fields)) {
-    if (key === "id") throw new Error("id 不能改：它是记忆库的 ID，换角色用 fork 带 preset");
+    if (key === "id") throw new Error("id 不能改：换预设用 fork 带 preset，换记忆库改 fields.memory");
     if (!Object.hasOwn(FIELD_SHAPES, key)) throw new Error(`reconfigure 的 fields 里没有这个键：${key}`);
     if (!FIELD_SHAPES[key]!(v)) throw new Error(`reconfigure 的 fields.${key} 类型不对`);
     if (key === "tools" && (v as string[]).length > TOOLS_FIELD_MAX) throw new Error(`reconfigure 的 fields.tools 最多 ${TOOLS_FIELD_MAX} 项：现在有 ${(v as string[]).length} 项`);
@@ -380,21 +393,21 @@ function parseRequest(line: string): Request {
       return { op: "backup", path };
     }
     if (r.op === "inspect" && (!("process" in r) || str(r, "process"))) return r as Request;
-    if (r.op === "check" && str(r, "preset") && (!("workdir" in r) || str(r, "workdir"))) return r as Request;
+    if (r.op === "check" && str(r, "preset") && (!("workdir" in r) || str(r, "workdir")) && memOk(r)) return r as Request;
     if (r.op === "remove" && str(r, "process")) return r as Request;
     if (r.op === "prune" && str(r, "process") && "before" in r && num("before")) return r as Request;
     if (r.op === "history" && str(r, "process") && num("segment") && num("from")) return r as Request;
     if (r.op === "watch" && (!("process" in r) || str(r, "process")) && ((r as Record<string, unknown>).messages === undefined || typeof (r as Record<string, unknown>).messages === "boolean")) return r as Request;
     if (r.op === "stop" && str(r, "process")) return r as Request;
     if (r.op === "reconfigure" && str(r, "process")) return checkReconfigure(r as Record<string, unknown>) as Request;
-    if (r.op === "fork" && str(r, "process") && num("before") && ((r as Record<string, unknown>).preset === undefined || str(r, "preset")) && idOk((r as Record<string, unknown>).id)) return r as Request;
+    if (r.op === "fork" && str(r, "process") && num("before") && ((r as Record<string, unknown>).preset === undefined || str(r, "preset")) && (!("workdir" in r) || str(r, "workdir")) && memOk(r) && idOk((r as Record<string, unknown>).id)) return r as Request;
     const images = "images" in r ? r.images : [];
     const imagesOk = Array.isArray(images) && images.every((x) => typeof x === "string");
     if (r.op === "blob" && str(r, "hash")) return r as Request;
     const handoff = (r as Record<string, unknown>).handoff;
     const { from, reply, id } = r as Record<string, unknown>;
     if (r.op === "send" && str(r, "process") && str(r, "text") && imagesOk && (handoff === undefined || typeof handoff === "boolean") && (from === undefined || typeof from === "string") && (reply === undefined || (typeof reply === "boolean" && (reply === false || from !== undefined)))) return r as Request;
-    if (r.op === "start" && str(r, "preset") && str(r, "text") && imagesOk && idOk(id) && (!("workdir" in r) || str(r, "workdir"))) return r as Request;
+    if (r.op === "start" && str(r, "preset") && str(r, "text") && imagesOk && idOk(id) && (!("workdir" in r) || str(r, "workdir")) && memOk(r)) return r as Request;
   }
   throw new Error(`无法识别的请求：${line}`);
 }

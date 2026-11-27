@@ -1,7 +1,7 @@
 // 投影：CLI 的 `tau ps` 和 Agent 的 `self` 看同一份（设计稿第 9 节）。只给时刻和时长，本地时间在内核外格式化。
 import { contextUsed, endedReason, handoffThreshold, segmentStartedAt } from "./derive.ts";
 import { pendingFields } from "./snapshot.ts";
-import { findTool } from "./tools.ts";
+import { findTool, memoryNs } from "./tools.ts";
 import { unreachable } from "./types.ts";
 import type { Ended, Instant, Message, Process, ProcessId, Purpose, Usage } from "./types.ts";
 
@@ -13,6 +13,8 @@ export type PhaseView =
 export interface ProcessView {
   id: ProcessId;
   preset: string;
+  /** 挂的记忆库命名空间；没有记忆就没有这个键。 */
+  memory?: string;
   model: string;
   phase: PhaseView;
   /** 进程运行了多久（毫秒）。 */
@@ -40,7 +42,7 @@ export interface Projection {
     /** 当前段里转入后台、还没收到完成信的 bash 任务（D90 第 2 阶段）。没有就没有这个键。 */
     bgJobs?: { id: string; age: number }[];
   };
-  /** 同一个预设下不处于 idle 的其他进程。 */
+  /** 兄弟：有记忆库时是同一个记忆库下不处于 idle 的其他进程（不限预设），没有记忆库时是同一个预设下同样没有记忆库的。 */
   siblings: ProcessView[];
   /** parent 是自己、不处于 idle 的进程。 */
   children: ProcessView[];
@@ -58,6 +60,9 @@ export function observe(p: Process, segment: readonly Message[], siblings: reado
   const dir = p.preset.workdir.toLowerCase();
   const hot = siblings.filter((s) => s.phase.tag !== "idle");
   const bgJobs = activeBgJobs(segment, now, p.preset);
+  const myMem = memoryNs(p.preset);
+  // 兄弟：有记忆库时看记忆库（不限预设），没有时看预设，且对方也没有记忆库。
+  const brother = (s: Process): boolean => s.id !== p.id && s.phase.tag !== "idle" && (myMem === undefined ? s.preset.id === p.preset.id && memoryNs(s.preset) === undefined : memoryNs(s.preset) === myMem);
   return {
     now,
     self: {
@@ -70,7 +75,7 @@ export function observe(p: Process, segment: readonly Message[], siblings: reado
       ...(p.next === undefined ? {} : { pending: { fields: pendingFields(p.preset, p.next) } }),
       ...(bgJobs.length === 0 ? {} : { bgJobs }),
     },
-    siblings: siblings.filter((s) => s.id !== p.id && s.preset.id === p.preset.id && s.phase.tag !== "idle").map((s) => view(s, now)),
+    siblings: siblings.filter(brother).map((s) => view(s, now)),
     children: kids.filter((s) => s.phase.tag !== "idle").map((s) => view(s, now)),
     idleChildren: kids.filter((s) => s.phase.tag === "idle").length,
     sameDir: hot.filter((s) => s.id !== p.id && s.preset.workdir.toLowerCase() === dir).map((s) => view(s, now)),
@@ -101,7 +106,8 @@ function activeBgJobs(segment: readonly Message[], now: Instant, preset: Process
 }
 
 function view(p: Process, now: Instant): ProcessView {
-  return { id: p.id, preset: p.preset.id, model: p.preset.model, phase: phaseView(p), age: now - p.createdAt, ...(p.since === undefined ? {} : { since: p.since }), ...(p.parent === undefined ? {} : { parent: p.parent }) };
+  const mem = memoryNs(p.preset);
+  return { id: p.id, preset: p.preset.id, ...(mem === undefined ? {} : { memory: mem }), model: p.preset.model, phase: phaseView(p), age: now - p.createdAt, ...(p.since === undefined ? {} : { since: p.since }), ...(p.parent === undefined ? {} : { parent: p.parent }) };
 }
 
 function phaseView(p: Process): PhaseView {

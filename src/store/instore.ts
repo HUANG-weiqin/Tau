@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { start } from "../kernel/decide.ts";
 import { briefOf, endedText, HOPS_MAX, startError } from "../kernel/derive.ts";
 import { observe } from "../kernel/observe.ts";
-import { findBuiltin, MEMORY_KEY_MAX_BYTES, MEMORY_VALUE_MAX_BYTES, MEMORY_VIEW_MAX_BYTES } from "../kernel/tools.ts";
+import { findBuiltin, MEMORY_KEY_MAX_BYTES, MEMORY_VALUE_MAX_BYTES, MEMORY_VIEW_MAX_BYTES, memoryNs } from "../kernel/tools.ts";
 import { textContent, unreachable } from "../kernel/types.ts";
 import { utcDate } from "../memory/kv.ts";
 import { fixArgs, noted } from "../tools/args.ts";
@@ -15,16 +15,17 @@ import type { DeclaredCall, Env, Input, Instant, Memory, Message, PresetSnapshot
 import { readContextView } from "./context-files.ts";
 import { loadProcess, loadProcesses, putMail } from "./db.ts";
 
-/** 读预设的函数，由服务传进来；测试传假的。`workdir` 顶掉预设文件里的工作目录。读不出时抛出，原因是错误信息。 */
-export type ReadPreset = (id: string, workdir?: string) => PresetSnapshot;
+/** 读预设的函数，由服务传进来；测试传假的。`workdir` 顶掉预设文件里的工作目录，`opts.memory` 改记忆库（`null` 卸下），`opts.fallbackWorkdir` 是文件里没写工作目录时用的。读不出时抛出，原因是错误信息。 */
+export type ReadPreset = (id: string, workdir?: string, opts?: { memory?: string | null; fallbackWorkdir?: string }) => PresetSnapshot;
 
 const noPresets: ReadPreset = (id) => {
   throw new Error(`找不到预设：${id}`);
 };
 
-/** 一个进程的 `Env`：记忆视图按它自己的预设算。 */
+/** 一个进程的 `Env`：记忆视图按它挂的记忆库算（D112），没有记忆库时是空串。 */
 export function envFor(memory: Memory, preset: PresetSnapshot, now: Instant): Env {
-  return { now, memoryView: preset.tools.includes("memory") ? memory.view(preset.id) : "" };
+  const ns = memoryNs(preset);
+  return { now, memoryView: ns === undefined ? "" : memory.view(ns) };
 }
 
 /**
@@ -52,7 +53,8 @@ export function runInStore(db: DatabaseSync, memory: Memory, p: Process, segment
 
 function run(db: DatabaseSync, memory: Memory, p: Process, segment: readonly Message[], name: string, args: Record<string, unknown>, now: Instant, readPreset: ReadPreset, notes: string[]): ToolResultContent {
   const { key, value, brief, version } = args as { key: string; value: string; brief?: string; version?: unknown };
-  const ns = p.preset.id;
+  // 记忆工具的命名空间：挂载的库优先；没有记忆库的进程按 D64 用预设 ID（声明的动作不看预设有没有 memory）。
+  const ns = memoryNs(p.preset) ?? p.preset.id;
   switch (name) {
     case "self":
       return ok(formatSelf(observe(p, segment, loadProcesses(db), now)));
@@ -69,15 +71,19 @@ function run(db: DatabaseSync, memory: Memory, p: Process, segment: readonly Mes
       return ok(`已寄给 ${to}。${reply === true ? POST_REPLY : ""}`);
     }
     case "spawn": {
-      const { preset, text, workdir } = args as { preset: string; text: string; workdir?: string };
+      const { preset, text, workdir, memory: memArg } = args as { preset: string; text: string; workdir?: string; memory?: string };
       const hops = nextHops(p);
       if (hops > HOPS_MAX) return hopsFail();
       // workdir 只换写法（~、/c/x、错写法），不按工作目录解析：相对路径、/tmp 这类仍交给读预设拒绝。空串当没写。
       const wd = workdir === undefined || workdir.trim() === "" ? undefined : rewrite(workdir).path;
       if (wd !== undefined && wd !== workdir) notes.push(`参数 workdir ${JSON.stringify(workdir)} 当作 ${wd}`);
+      // memory：不写按预设默认；空串是卸下记忆。首尾空白按 D109 的惯例换掉并说一句。
+      const trimmed = memArg?.trim();
+      if (trimmed !== undefined && trimmed !== "" && trimmed !== memArg) notes.push(`参数 memory ${JSON.stringify(memArg)} 当作 ${trimmed}`);
+      const mem = trimmed === undefined ? undefined : trimmed === "" ? null : trimmed;
       let snapshot: PresetSnapshot;
       try {
-        snapshot = readPreset(preset, wd);
+        snapshot = readPreset(preset, wd, { fallbackWorkdir: p.preset.workdir, ...(mem === undefined ? {} : { memory: mem }) });
       } catch (e) {
         return fail(`预设 ${preset} 读不出：${e instanceof Error ? e.message : String(e)}。${SPAWN_AGAIN}`);
       }
@@ -250,12 +256,12 @@ function conflict(key: string, current: Versioned | null, hint = ""): ToolResult
 /** 本地时间和时区在内核外格式化（见 .knowledge/kb-kernel.md）。 */
 function formatSelf(v: Projection): string {
   const s = v.self;
-  // 同预设的、子进程的已经在别的段列过，这里不重复。
+  // 兄弟的、子进程的已经在别的段列过，这里不重复。
   const shown = new Set([...v.siblings, ...v.children].map((x) => x.id));
   const dir = (v.sameDir ?? []).filter((x) => !shown.has(x.id));
   const lines = [
     `现在：${new Date(v.now).toLocaleString("zh-CN", { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`,
-    `进程：${s.id}，预设 ${s.preset}，模型 ${s.model}，已运行 ${duration(s.age)}`,
+    `进程：${s.id}，预设 ${s.preset}${s.memory === undefined ? "" : `，记忆 ${s.memory}`}，模型 ${s.model}，已运行 ${duration(s.age)}`,
     ...(s.parent === undefined ? [] : [`父进程：${s.parent}`]),
     `阶段：${phaseText(s.phase)}`,
     `工作段：第 ${s.segment} 段${s.segmentAge === null ? "" : `，开始于 ${duration(s.segmentAge)}前`}，共 ${s.messages} 条消息`,
@@ -264,8 +270,8 @@ function formatSelf(v: Projection): string {
     ...(s.pending === undefined ? [] : [`待换配置：${s.pending.fields.join("、")}（换段时生效）`]),
     ...(s.bgJobs === undefined ? [] : ["当前段仍在运行的后台命令：", ...s.bgJobs.map((j) => `- ${j.id}（已转后台 ${duration(j.age)}）`)]),
     `累计用量：输入 ${s.usage.input}，输出 ${s.usage.output}，缓存读 ${s.usage.cacheRead}，缓存写 ${s.usage.cacheWrite}（token）`,
-    v.siblings.length === 0 ? "同一个预设下没有其他运行中的进程。" : "同一个预设下运行中的其他进程：",
-    ...v.siblings.map((x) => `- ${x.id}：${phaseText(x.phase)}，已运行 ${duration(x.age)}`),
+    `${s.memory === undefined ? "同一个预设（无记忆）" : `同一个记忆库（${s.memory}）`}下${v.siblings.length === 0 ? "没有其他运行中的进程。" : "运行中的其他进程："}`,
+    ...v.siblings.map((x) => `- ${x.id}：${x.preset === s.preset ? "" : `预设 ${x.preset}，`}${phaseText(x.phase)}，已运行 ${duration(x.age)}`),
     ...(dir.length === 0 ? [] : ["同一个工作目录下运行中的其他进程：", ...dir.map((x) => `- ${x.id}：预设 ${x.preset}，${phaseText(x.phase)}，已运行 ${duration(x.age)}`)]),
     ...(v.children.length === 0 ? [] : ["运行中的子进程：", ...v.children.map((x) => `- ${x.id}：预设 ${x.preset}，${phaseText(x.phase)}，已运行 ${duration(x.age)}`)]),
     ...(v.idleChildren === 0 ? [] : [`空闲的子进程：${v.idleChildren} 个`]),

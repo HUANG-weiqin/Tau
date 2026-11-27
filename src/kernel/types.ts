@@ -70,6 +70,8 @@ export interface PresetSnapshot {
   options?: PresetOptions;
   /** 上下文文件（D72）：每次开段重读进系统提示词的文件，相对 `workdir` 或 Windows 绝对路径，写的原样。没写就没有这个键。 */
   context?: string[];
+  /** 记忆库的命名空间（D112）。没有这个键时，`tools` 里有 `memory` 就当预设 ID 是命名空间；都没有就是没有记忆。 */
+  memory?: string;
 }
 
 /** 预设能带的 `streamSimple` 参数：pi-ai 转发、能用 JSON 写、又不归内核管的键。 */

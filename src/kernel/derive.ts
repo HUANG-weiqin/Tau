@@ -1,6 +1,6 @@
 // 能从工作段算出来的值都在这里算，不存（见 .knowledge/kb-kernel.md）。
 import { CONTEXT_HEADING, contextSection, fixedPrompt, HANDOFF_INSTRUCTION, HANDOFF_RETRY, MEMORY_HEADING, memorySection, systemPrompt, toolDescriptions } from "./context.ts";
-import { CONTEXT_VIEW_MAX_BYTES, findTool, MEMORY_BRIEF_MAX_BYTES, MEMORY_VIEW_MAX_BYTES } from "./tools.ts";
+import { CONTEXT_VIEW_MAX_BYTES, findTool, MEMORY_BRIEF_MAX_BYTES, MEMORY_VIEW_MAX_BYTES, memoryNs } from "./tools.ts";
 import { unreachable } from "./types.ts";
 import type { AssistantMessage, Ended, Instant, Message, PresetSnapshot, Process, ToolCall } from "./types.ts";
 
@@ -48,7 +48,7 @@ export function fixedTokens(p: PresetSnapshot): number {
   return tokens(utf8Bytes(fixedPrompt(p)) + utf8Bytes(JSON.stringify(toolDescriptions(p))));
 }
 
-/** 一份快照的限度，单位 token：固定部分、记忆视图的上界（没有 memory 工具时是 0）、上下文视图的上界（没有声明 `context` 时是 0）、换段阈值。只看快照。 */
+/** 一份快照的限度，单位 token：固定部分、记忆视图的上界（没有记忆库时是 0）、上下文视图的上界（没有声明 `context` 时是 0）、换段阈值。只看快照。 */
 export interface Limits {
   fixed: number;
   memoryMax: number;
@@ -59,7 +59,7 @@ export interface Limits {
 export function limits(p: PresetSnapshot): Limits {
   return {
     fixed: fixedTokens(p),
-    memoryMax: p.tools.includes("memory") ? tokens(utf8Bytes(MEMORY_HEADING) + MEMORY_VIEW_MAX_BYTES) : 0,
+    memoryMax: memoryNs(p) === undefined ? 0 : tokens(utf8Bytes(MEMORY_HEADING) + MEMORY_VIEW_MAX_BYTES),
     contextMax: p.context !== undefined && p.context.length > 0 ? tokens(utf8Bytes(CONTEXT_HEADING) + CONTEXT_VIEW_MAX_BYTES) : 0,
     threshold: handoffThreshold(p),
   };

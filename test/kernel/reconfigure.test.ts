@@ -440,7 +440,7 @@ test("self.pending：next 和当前快照结构性字段里不一样的键名，
   const w = idleWithReply();
   assert.equal("pending" in observe(w.p, current(w), [], 5).self, false);
   feed(w, rc(NEW), withFresh("M"));
-  assert.deepEqual(observe(w.p, current(w), [], 5).self.pending, { fields: ["model", "prompt", "tools", "workdir", "context"] });
+  assert.deepEqual(observe(w.p, current(w), [], 5).self.pending, { fields: ["model", "prompt", "tools", "workdir", "memory", "context"] });
   assert.deepEqual(observe(w.p, current(w), [w.p], 5).self, observe(w.p, current(w), [], 5).self);
   // 只改了调用参数：没有 next。
   const v = idleWithReply();

@@ -165,7 +165,7 @@ test("self：投影写成文字，带本地时间、时区和运行中的兄弟�
   assert.ok(result?.input.kind === "toolResult" && result.input.outcome.status === "ok");
   const text = plain(result.input.outcome.content).text;
   assert.match(text, new RegExp(`（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`));
-  assert.match(text, /进程：p2，预设 helper，模型 faux\/model-1，已运行 1 小时 1 分/);
+  assert.match(text, /进程：p2，预设 helper，记忆 helper，模型 faux\/model-1，已运行 1 小时 1 分/);
   assert.match(text, /阶段：等工具结果，本轮第 1 步/);
   assert.match(text, /工作段：第 1 段/);
   assert.match(text, /- p1：等模型回复，本轮第 1 步，排队消息 0 条，已运行 1 小时 2 分/);

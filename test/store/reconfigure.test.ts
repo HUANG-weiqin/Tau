@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createExecutor } from "../../src/executor/executor.ts";
 import { start } from "../../src/kernel/decide.ts";
+import { observe } from "../../src/kernel/observe.ts";
 import { userLetter } from "../../src/kernel/types.ts";
 import type { Input, Memory, PresetSnapshot, Process } from "../../src/kernel/types.ts";
 import { loadProcess, loadSegment, openDb, putMail, tx } from "../../src/store/db.ts";
@@ -340,10 +341,105 @@ test("self：有待换配置时多一行，写明哪些字段、换段时生效�
   drain(db, memory);
   const lines = text().split("\n");
   const at = lines.findIndex((l) => l.startsWith("换段阈值："));
-  assert.equal(lines[at + 1], "待换配置：model、prompt、tools（换段时生效）");
+  assert.equal(lines[at + 1], "待换配置：model、prompt、tools、memory（换段时生效）", "新快照的 tools 不含 memory，记忆库一起没了");
   assert.ok(lines[at + 2]?.startsWith("累计用量："));
   // 只改调用参数：没有 next，没有这一行。
   send(db, "a", rc({ ...P, thinking: "high" }));
   drain(db, memory);
   assert.doesNotMatch(text(), /待换配置/);
+});
+
+// D112：记忆库是结构性字段。换库走同一条路：空闲没回复过就直接采用，否则存 next，换段时开新段、视图换成新库的。
+
+const M1: PresetSnapshot = { ...P, tools: ["read", "memory"], memory: "lib.a" };
+const M2: PresetSnapshot = { ...M1, memory: "lib.b" };
+/** 记忆视图的种子：两个库各一个键，看文本就知道用的是哪个。 */
+function twoLibs(memory: ReturnType<typeof fakeMemory>): void {
+  assert.equal(memory.set("lib.a", "旧", { value: "a", brief: "旧库", now: 0 }, null).ok, true);
+  assert.equal(memory.set("lib.b", "新", { value: "b", brief: "新库", now: 0 }, null).ok, true);
+}
+
+test("reconfigure 换记忆库：空闲没回复过就直接采用，视图立刻换成新库的", (t) => {
+  const db = tempDb(t);
+  const memory = fakeMemory();
+  twoLibs(memory);
+  idleWithoutReply(db, memory, M1);
+  assert.equal(loadProcess(db, "a")?.segment.memoryView, "旧: a");
+  send(db, "a", rc(M2));
+  handleNext(db, memory, 5);
+  const p = loadProcess(db, "a")!;
+  assert.deepEqual(p.preset, M2);
+  assert.equal("next" in p, false);
+  assert.equal(p.segment.memoryView, "新: b");
+  assertStoreInvariants(db);
+});
+
+test("reconfigure 换记忆库：跑过一轮以后存进 next，pending 里有 memory；换段采用后新段用新库", (t) => {
+  const db = tempDb(t);
+  const memory = fakeMemory();
+  twoLibs(memory);
+  idleWithReply(db, memory, M1);
+  send(db, "a", rc(M2));
+  drain(db, memory);
+  const pending = loadProcess(db, "a")!;
+  assert.deepEqual(pending.next, M2);
+  assert.deepEqual(pending.preset, M1, "当前快照不变");
+  assert.deepEqual(observe(pending, loadSegment(db, pending), [], 5).self.pending, { fields: ["memory"] });
+  assert.equal(pending.segment.memoryView, "旧: a");
+  // 换段：交接请求的模型结果被接受，开新段。
+  send(db, "a", marked);
+  drain(db, memory);
+  putMail(db, "a", model(waitingFor(db), say("交接说明")));
+  drain(db, memory);
+  const after = loadProcess(db, "a")!;
+  assert.equal(after.segment.seq, 2);
+  assert.deepEqual(after.preset, M2);
+  assert.equal("next" in after, false);
+  assert.equal(after.segment.memoryView, "新: b");
+  assertStoreInvariants(db);
+});
+
+test("reconfigure 卸下记忆：采用以后没有记忆键，视图是空串；挂回去也一样", (t) => {
+  const db = tempDb(t);
+  const memory = fakeMemory();
+  twoLibs(memory);
+  idleWithoutReply(db, memory, M1);
+  const off: PresetSnapshot = { ...P, tools: ["read"] };
+  send(db, "a", rc(off));
+  handleNext(db, memory, 5);
+  const p = loadProcess(db, "a")!;
+  assert.deepEqual(p.preset, off);
+  assert.equal("memory" in p.preset, false);
+  assert.equal(p.segment.memoryView, "");
+  send(db, "a", rc(M2));
+  drain(db, memory);
+  assert.equal(loadProcess(db, "a")?.segment.memoryView, "新: b");
+  assertStoreInvariants(db);
+});
+
+// D112：旧快照（tools 含 memory、没有 memory 键）和写了 memory 键的快照结构等价。
+
+test("旧快照原样发回 tools：结构一样，取消待换配置；改提示词时 pending 里没有 memory", (t) => {
+  const db = tempDb(t);
+  const memory = fakeMemory();
+  idleWithReply(db, memory, { ...P, tools: ["read", "memory"] });
+  const legacy = loadProcess(db, "a")!.preset;
+  assert.deepEqual([legacy.id, legacy.tools, "memory" in legacy], ["helper", ["read", "memory"], false]);
+  // 服务读出来的快照会补上显式的 memory 键，结构上还是同一个：没有待换配置。
+  send(db, "a", rc({ ...legacy, tools: ["read", "memory"] }));
+  drain(db, memory);
+  const same = loadProcess(db, "a")!;
+  assert.equal("next" in same, false, "结构一样：取消待换配置");
+  assert.deepEqual(same.preset, legacy, "没有要换的，快照原样");
+  // 改提示词：只有 prompt 变了。
+  send(db, "a", rc({ ...legacy, prompt: "新提示词。" }));
+  drain(db, memory);
+  const changed = loadProcess(db, "a")!;
+  assert.deepEqual(observe(changed, loadSegment(db, changed), [], 5).self.pending, { fields: ["prompt"] });
+  // 换库：只有 memory 变了。
+  send(db, "a", rc({ ...legacy, memory: "proj.other" }));
+  drain(db, memory);
+  const moved = loadProcess(db, "a")!;
+  assert.deepEqual(observe(moved, loadSegment(db, moved), [], 5).self.pending, { fields: ["memory"] });
+  assertStoreInvariants(db);
 });

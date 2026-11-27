@@ -65,7 +65,7 @@ const AGENTS = [
   tool("post", `往另一个进程的信箱寄一封信。reply 为真时，对方处理这封信的那一轮结束时，会把最终回复作为回信寄给你。${REPLY_NOTES}`,
     { to: str("收件进程的 ID"), text: str("信的正文"), reply: { type: "boolean", description: "要对方回信" } }, ["to", "text"]),
   tool("spawn", `用一个预设建新进程，你是它的父进程。text 是它收到的第一封信，它这一轮结束时会给你回信。${REPLY_NOTES}`,
-    { preset: str("预设 ID"), text: str("第一封信的正文"), workdir: str("工作目录，绝对路径，必须是已有的目录。不写就用预设里的") }, ["preset", "text"]),
+    { preset: str("预设 ID"), text: str("第一封信的正文"), workdir: str("工作目录，绝对路径，必须是已有的目录。不写就用预设里的，预设也没写就用你的工作目录"), memory: str("记忆库命名空间（可选）：写了就挂该库并开启记忆工具，空串表示不挂记忆，不写按预设默认") }, ["preset", "text"]),
   tool("stop_process",
     "停止另一个进程此刻正在跑的这一轮。它不认是哪一轮：发出之前对方已经开了新一轮，停掉的就是新的那一轮。对方空闲时什么都不发生。" +
       "被停止的一轮照样给等回信的进程寄回信。",
@@ -78,13 +78,20 @@ const HANDOFF = tool("handoff",
   "主动换到一个新的工作段，例如一个阶段做完、上下文里堆了太多不再需要的内容时。它在这批工具结果之后生效：" +
     "之后会让你不调用工具，写一份交接说明，写完才换段，旧段的内容你之后看不到。所以换段前要先把该存的存好。同一批里的其他工具照常执行。");
 
-type Tools = Pick<PresetSnapshot, "tools" | "toolDefs">;
+type Tools = Pick<PresetSnapshot, "tools" | "toolDefs"> & { memory?: string };
+
+/** 记忆库的命名空间（D112）：预设写了 `memory` 就用它；没写这个键的旧快照，开了 `memory` 工具就当预设 ID 是命名空间。空串和都没有时返回 undefined。 */
+export function memoryNs(preset: Pick<PresetSnapshot, "id" | "tools" | "memory">): string | undefined {
+  if (preset.memory !== undefined) return preset.memory === "" ? undefined : preset.memory;
+  return preset.tools.includes("memory") ? preset.id : undefined;
+}
 
 /** 预设能用的工具，按固定顺序：read、write、edit、bash，memory 组，agents 组；`self` 和 `handoff` 总在；最后是工具定义，按预设里的顺序，都是库外工具。 */
 export function toolsFor(preset: Tools): ToolSpec[] {
   const out: ToolSpec[] = [];
   for (const t of [READ, WRITE, EDIT, BASH]) if (preset.tools.includes(t.name as PresetTool)) out.push(t);
-  if (preset.tools.includes("memory")) out.push(...MEMORY);
+  // 和 `memoryNs` 同一判据：有空串的 memory 键等于没有记忆库。
+  if ((preset.memory !== undefined && preset.memory !== "") || preset.tools.includes("memory")) out.push(...MEMORY);
   if (preset.tools.includes("agents")) out.push(...AGENTS);
   out.push(SELF, HANDOFF);
   for (const { name, description, parameters } of preset.toolDefs) out.push({ name, description, parameters, inStore: false });
