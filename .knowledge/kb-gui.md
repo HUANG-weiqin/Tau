@@ -198,7 +198,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 - `/api/tools` 的 `installed` 多一个可选字段 `mcp: { server, tool }`：命令指向 `extras/mcp/call.ts` 时才有（`bridge/tools.ts` 用 `gen.ts` 的 `parseCommand` 认）。库里的和手写的没有这个字段。预设表、工具定义弹窗和工具标签靠它把同一个服务器的定义合成一个。
 - 测试：`test/extras/gui/mcp.test.ts`。
 
-界面（`ui/mcp.js`，是工具定义弹窗的第三节“03 MCP”）。一个服务器是一个整体：要么装，要么不装，不挑单个工具：
+界面（`ui/mcp.js`，是[工具定义页](#页面)的第三节“03 MCP”；传 `hideRelay` 时不重复画中转状态卡，由工具页左栏常驻卡片显示）。一个服务器是一个整体：要么装，要么不装，不挑单个工具：
 
 - 项目：一个 `<select>`，选项是 `app.projects`，默认聚焦的那个。换项目就重读 `/api/mcp/servers`。
 - 服务器：每个一张 `.td-row` 卡，写名字、命令、说明、超时；写错的项是 `bad` 卡，写错误原文，不给“列出工具”。已装过的卡多一个“已装 n 个”标签，n 是 `props.installed` 里 `mcp.server` 等于这个名字的定义个数，不用起服务器。
@@ -210,9 +210,9 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 - 卸载：卡上有已装的定义时给“卸载”，行里先确认，再逐个删这个服务器的定义。其中任何一个 `usedBy` 非空就不给卸载，写是哪些预设。
 - 服务器的说明（`instructions`）：折在工具清单上面，点开看全文（`.mcp-instr-t`），带“复制”（`navigator.clipboard`，不是安全上下文时没有）。写一句：工具描述里不带它，要模型知道就贴进预设的提示词。
 - 中转：`/api/mcp/status` 的一行。没在跑写“第一次调用时自动起来”；在跑写几个实例，每个的进程、服务器、`idleText(idleMs)`、在跑的调用数。打开弹窗读一次，每次列工具、装、卸载以后读一次，**不轮询**；旁边一个“刷新”。
-- 01 已装的定义（`ui/tools.js`）：MCP 生成的定义按服务器一行（`groupByServer`），写名字、`MCP` 标签、几个工具、几个预设在用（`usedBy` 取并集），点“工具名”展开看全部定义名，默认折着。删除是整个服务器一起删，行里先确认；任何一个定义 `usedBy` 非空就不给删。不是 MCP 的一行一个，照旧。
+- 01 已装的定义（`ui/tools-page.js`）：MCP 生成的定义按服务器一行（`groupByServer`），写名字、`MCP` 标签、几个工具、几个预设在用（`usedBy` 取并集），点“工具名”展开看全部定义名，默认折着。删除是整个服务器一起删，行里先确认；任何一个定义 `usedBy` 非空就不给删。不是 MCP 的一行一个，照旧。
 - 预设表（`ui/presetform.js`）：MCP 生成的定义不逐个开关，也没有小组头。一个服务器一个开关按钮（`withGroup`）：文字 `服务器名 · n 个工具`，只写了一部分时写 `服务器名 · k/n`；`aria-pressed` 为真当且仅当 n 个全在；点一下没全开就补满，全开就全去掉。不是 MCP 的和 `tools/` 下已经没有的原样留在后面一组，那组还是小组头加“全选”“全不选”。
-- 工具标签（`ui/inspector.js` 的 `ToolTags`）：项目概况的预设行和聚焦进程的概况用 `foldTools(tools, app.defs)` 折，同一个服务器一个标签 `服务器名 · n`（只勾一部分写 `k/n`），`title` 是全部工具名。`app.defs` 是 `/api/tools` 的 `installed`，整页读一次（`app.reloadDefs`，挂载时读；工具定义弹窗装完、删完再读）；读不到就不折，原样一个一个写。
+- 工具标签（`ui/inspector.js` 的 `ToolTags`）：项目概况的预设行和聚焦进程的概况用 `foldTools(tools, app.defs)` 折，同一个服务器一个标签 `服务器名 · n`（只勾一部分写 `k/n`），`title` 是全部工具名。`app.defs` 是 `/api/tools` 的 `installed`，整页读一次（`app.reloadDefs`，挂载时和进入工具页、装完/删完再读）；读不到就不折，原样一个一个写。
 - 纯逻辑在 `extras/gui/web/lib/mcp.js`（`installable`、`sizeOf`、`foldTools`、`groupByServer`、`withGroup`、`idleText`、`LIMIT`），测试 `test/extras/gui/mcp-lib.test.ts`。
 
 ### 上下文文件
@@ -282,14 +282,14 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 预览接推送：`onPushed` 用 `pushPreview` 收正好接在预览末尾的消息。缓存里这一段的条数追上预览的末尾，预览就删掉。进程被删、被挤出被跟着的列表时也删。
   - 用预览时消息流（`ui/process.js` 的 `Stream`）条目的 seq 是段内绝对序号（`toItems(msgs, base)`、`itemsOf(msgs, base)`）。它只画一行“前面还有 N 条消息，正在读取…”（N 是第一个显示的条目的序号，没有按钮）和预览条目的最后 14 个；这 14 个和整段折叠时的末尾是同一批，key 相同，整段到了行不重建。
   - 用预览时不画“换段”带，出错时也不画“这一轮”和结束带，它们要整段（`turnStart`、第 0 条的时间）。整段读到再画。`LiveRow`、`HeldRow` 照旧，按已知条数（`start` 加预览条数）算。`canHandoff`、项目概况、总管弹窗不看预览，照旧读完整缓存或末尾几条。
-  - 流式片段每个 token 一条。只有聚焦的进程、或总管弹窗开着时总管的进程，收到 `text` 才重画（`lib/store.js` 的 `textShown`）。其余的只并进 store。
+  - 流式片段每个 token 一条。只有聚焦的进程（且未打开资产页 `S.view === null`）、或总管弹窗开着时总管的进程，收到 `text` 才重画（`lib/store.js` 的 `textShown`）。其余的只并进 store。
   - 消息变条目经 `lib/messages.js` 的 `itemsOf`，按消息数组缓存（`WeakMap`）。所以缓存里的消息数组不能原地改，新消息一律生成新数组；返回的条目只读。
-  - `text` 引起的重画走 `schedule(true)`，复用上一份 `app` 和外围三栏（`Rail`、`ProcList`、`Inspector`）的 vnode（`app.js` 的 `SIDE`）。Preact 见同一个 vnode 就跳过整棵子树。
+  - `text` 引起的重画走 `schedule(true)`，复用上一份 `app` 和外围三栏（`Rail`、`ProcList`、`Inspector`）的 vnode（`app.js` 的 `SIDE`）。资产页打开时不生成 `ProcList` 与 `Inspector`。Preact 见同一个 vnode 就跳过整棵子树。
   - 所以外围三栏和 `compute()` 不许读 `store.text`。流式文字只能经 `app.streamText`、`app.streamLive`、`app.streamOutput` 的闭包现读。
   - `S` 的其它改动必须调不带参数的 `schedule()`，它把 `app` 标脏，下一帧重算。
   - 助手消息行（`ui/messages.js` 的 `AssistantRow`）用 `shouldComponentUpdate` 挡住没变的重画。比较 `item`、`slot`、`app.skew`；有 pending 调用时再比 `running`、`out`、`app.now`。
   - 这依赖 `itemsOf` 内容不变时条目引用不变。子树以后多读 `app` 的别的东西，比较函数要同步改。
-  - `tauAll`、读历史（`createHistoryReader`）、读尾部（`createPeeker`）收到结束行就断开，不等管道关闭。`tauAll` 认的结束行：`ps`、`inspected`、`swept`、`blob`、`memory`、`memory_written`、`memory_rejected`、`error`。
+  - `tauAll`、读历史（`createHistoryReader`）、读尾部（`createPeeker`）收到结束行就断开，不等管道关闭。`tauAll` 认的结束行：`ps`、`inspected`、`swept`、`blob`、`namespaces`、`memory`、`memory_written`、`memory_rejected`、`error`。
 - 命令边跑边写的输出（D88）也在 `Live` 里（`output`，只留最后 20000 字），等工具时接在正在跑的那条调用下面，跑完以工具结果为准；等工具时不清 `Live`，回到空闲才清。
 - 运行中的命令预览（`.cout.live`）：收起时只留最后 24 行，有更多行时给一个「展开（还有 N 行）」；展开后显示界面留住的全部输出（`stream.js` 的 `OUTPUT_KEEP`，20 万字），`.cout pre` 的 `max-height` 让它自己滚。跑完以工具结果为准。
 - 流式文本按进程存成 `Live`：`n`、正文、思考、工具调用参数（`lib/stream.js` 的 `appendDelta` 按 `kind` 分开；不认识的 `kind` 丢掉，不当正文）。`n` 变了三样一起清掉重来，进程离开 `awaitingModel` 也清。参数只存最后 2000 字，总字数另记。
@@ -344,14 +344,19 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 已知漏洞：别的客户端只改了调用参数（思考强度、`options`、换段阈值），又不引起上面任何一种变化时，没有推送告诉页面。段尺的刻线（`limits.threshold`）等概况页下一次轮询才更新，最多晚 10 秒；概况页没开着，就等下一次回到前台。
 - 段号从 1 开始。临时进程的标题取第 1 段第一条用户消息里第一封信正文的第一个非空行，信头不在正文里。
 - 模块：`app.js` 是根组件，组装一个只读的 `app` 对象给各块用（数据、读法和动作，JSDoc 写在文件开头）；`conn.js` 管连接和增量读；`api.js` 发请求；`ui/` 每块一个文件；`css/` 每块一个文件，`styles.css` 只 `@import` 它们。
-- 地址栏的 hash 记聚焦的对象和开着的弹窗：`#p=<进程 ID>`、`#proj=<项目键>`、`#dlg=chief|newproc|newpreset|openproj|projects|clean|settings`，记忆页是 `#dlg=memory&ns=<预设 ID>`（没有 `ns` 就不开）。改预设、改这个会话和换模型的弹窗要靠打开时传的预设和进程，不进 hash；删除的确认框也不进 hash，可以用 `&` 连起来。项目键是 `lib/state.js` 的 `pathKey`。
+- 地址栏的 hash 由 `lib/route.js` 的 `parseHash`、`formatHash` 编解码：
+  - 项目调度台：`#p=<进程 ID>`、`#proj=<项目键>`，弹窗 `#dlg=chief|newproc|openproj|projects|clean|settings`，记忆速览弹窗是 `#dlg=memory&ns=<库名>`（没有 `ns` 就不开）。项目键是 `lib/state.js` 的 `pathKey`。
+  - 全局资产页：`#view=presets`（可选 `&id=<预设 ID>` 或 `&new=1`）、`#view=memories`（可选 `&ns=<库名>`）、`#view=tools`（可选 `&sec=installed|library|mcp`）。资产页打开时 hash 不带 `p`/`proj`，但 `S.route` 在内存里原样保留，关掉资产页或点项目键立即回到现场。老链接 `#dlg=tools`、`#dlg=newpreset` 自动映射为 `#view=tools`、`#view=presets&new=1`。
+  - 改这个会话、换模型、diff 弹窗和删除确认框不进 hash。
 - 改界面数据时先重读文件，在新读到的内容上改，再写回去，几个页面同时开着也不互相覆盖。页面回到前台时和每 30 秒也重读一次。
 - 进程在 `ps` 里没了，就从 `titles`、`mine`、`forkedFrom`、`current` 里删掉它的键，文件不会一直长。例外：还在的分叉指着的那个标题留着（`lib/state.js` 的 `prunePatch`）。
-- 删进程：`ui/remove.js` 的确认框贴着点的按钮或行，状态不在 `app` 里，也不进 hash。入口是详情栏铭牌、进程行右键菜单、总管对话头（[设计稿 7.1](../docs/design/gui.md#71-总管)）。确认框列出整棵子树，从叶子删起（`lib/remove.js` 的 `removePlan`、`skippedFor`）；子树里有在跑的就不让删；被服务拒绝的，只跳过它的祖先；框中途关掉就停在删完手上这个。删之前，子树里的临时进程和被分叉指着的进程，标题先缓存（`ui/titlecache.js`，清理旧进程共用）。`app.remove` 和 `app.deletePreset` 不弹提示，被拒绝时原因写在确认框里。收到 `removed` 时，删的是聚焦的进程就聚焦它的项目。
-- 模型选择：`lib/models.js` 放纯逻辑（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、表单变成请求）；`ui/modelpicker.js` 是选择器和思考强度的按钮，共用；目录和 key 状态存在页面内存里（`app.models`），打开新预设、改预设、改这个会话、换模型、设置时重读。
-- 建预设：`ui/presetform.js` 是“新预设”、“改预设”和“改这个会话”共用的表。新建时给 `PresetFields` 传 `compact`：预设 ID、显示名（`idExtra`）、模型、提示词之外的字段折进“更多设置”，收起时的一行摘要是 `lib/models.js` 的 `moreSummary`，里面哪个字段填错（`create()` 不 ok）就自动展开。项目里还没有预设时，预设 ID 没填就取文件夹名（`suggestId`）。显示名写进 `names`，不写预设文件。新模型预填：先取调用方给的（新预设取项目里已有预设的），再取设置里的默认，再取最近用过的，最后是第一家配了 key 的第一个模型；不写死哪个模型。建完读一遍，起不来就弹出原因。从“新进程”弹窗进“新预设”时，建好以后回到“新进程”，选中新建的预设。
-- 打开项目和新进程只做一件事（[设计稿 7.2、7.3](../docs/design/gui.md#72-新进程)）：`ui/openproj.js` 只记文件夹（`addFolder`、`pinFolder`），不建预设，不碰预设表；项目里没有预设也没有进程时，主区的成员表换成空状态（`ui/project.js`，一句话加“新建预设”）。`ui/newproc.js` 是一行预设按钮加一个信框，默认选中的预设是 `lib/derive.js` 的 `defaultPreset`（指定的 > 项目里最近有动静的进程的预设 > 第一个，每次渲染重算，用户点过才存）；项目里没有预设时只有一句话和“新建预设”，建好以后回到它。预设列表是弹窗打开以后才读到的，所以信框出现时由 `useEffect` 补焦点。
-- 改预设：`ui/editpreset.js`，只发和现在不同的字段（`buildUpdate`）。服务回 422 或 503 时，错误原文写在检查条里，弹窗不关。`app.updatePreset` 不弹提示，由弹窗写。改的是预设文件，管以后新出生的会话；已有会话不变。入口是团队行、没有进程的预设行的右键菜单，和项目概况里每个预设的“改预设”，聚焦进程的概况页不放它。
+- 删进程与删预设：`ui/remove.js` 的确认框贴着点的按钮或行，状态不在 `app` 里，也不进 hash。删进程入口是详情栏铭牌、进程行右键菜单、总管对话头（[设计稿 7.1](../docs/design/gui.md#71-总管)）；确认框列出整棵子树，从叶子删起（`lib/remove.js` 的 `removePlan`、`skippedFor`）；子树里有在跑的就不让删；被服务拒绝的，只跳过它的祖先；框中途关掉就停在删完手上这个。删之前，子树里的临时进程和被分叉指着的进程，标题先缓存（`ui/titlecache.js`，清理旧进程共用）。删预设入口统一在预设管理页铭牌，正常与异常预设均可删（有进程时拦住），不删记忆库。`app.remove` 和 `app.deletePreset` 不弹提示，被拒绝时原因写在确认框里。收到 `removed` 时，删的是聚焦的进程就聚焦它的项目。
+- 模型选择：`lib/models.js` 放纯逻辑（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、表单变成请求）；`ui/modelpicker.js` 是选择器和思考强度的按钮，共用；目录和 key 状态存在页面内存里（`app.models`），进入预设页或打开改这个会话、换模型、设置时重读。
+- 全局资产三页（`css/assets.css`，共用 `ui/common.js` 的 `Plate` 和移动端两态钩子 `useShellDetail`）：入口在 `ui/rail.js` 的 `.rail-assets` 三键（预设 / 记忆 / 工具，`Alt+P/M/T`，再点/再按回项目现场；坏预设在预设键内侧亮橙标；≤759px 缩为三把紧凑图标键）。资产页打开时屏蔽 `Alt+↑↓`、`Ctrl+1..3`、`Ctrl+.`，避免误触被遮住的项目/进程。
+  - **预设管理页（`ui/presets-page.js`、`lib/presets-view.js`）**：取代原 `newpreset.js`/`editpreset.js` 弹窗。左栏四类筛选（全部 / 通用 / 绑项目 / 异常）+ 搜索 + 稳定排序；右栏暗面工台支持就地编辑（含显示名）、新建、复制（`duplicatePresetDraft` 去重 ID 并清掉 `memory` 工具与库名）、设为/取消总管、删除、异常预设详情与「谁在用它」直跳。共用 `ui/presetform.js`（`usePresetForm` 支持 `initial` 预填，`PresetFields` 支持 `wide` 宽屏提示词框）。注册 `app.setLeaveGuard`，编辑态/新建态有未保存改动时拦截一切离页与切换出口。保存只发变了的字段（`buildUpdate`），服务回 422/503 时错误原文写在吸底检查条。
+  - **记忆库管理页（`ui/memories-page.js`）+ 轻量速览弹窗（`ui/memory.js`）**：数据走 `/api/tau` 转发 `memory`（不带 `namespace` 经 `api.memoryNamespaces` 列全部非空库，带 `namespace` 经 `api.memoryRead` 读键值）和 `memory_write`（`api.memoryWrite`），桥不用改。纯逻辑在 `lib/memory.js`：排序、折叠、编辑状态（值和摘要）、写回复判读、冲突（`afterConflict`）、`MEMORY_VIEW_MAX_BYTES`（32768）与 `viewBytes`（对齐内核 `kv.ts` `render`）、`buildVaults`/`vaultCounts`/`filterVaults`、`filterEntries`、`batchDeleteOps`、`migrateOps`、`migrateAgents`（搬家按 `(目录, 库名)` 去重）。管理页支持全部库（含未挂载孤儿库）、`+ 新建库`、就地改名、领地路径复制、32 KiB 索引容量条、挂载关系直跳、行内原子批量清理 `tmp.*` / 清空库（两步确认且切库或收起自动复位）/ 复制与搬家（搬家不删旧 `names[ns]` 免丢预设显示名），以及键值搜索筛选工作台。项目/进程概况的「记忆」仍开 `ui/memory.js` 速览弹窗，底部带「在记忆页打开」直跳。
+  - **工具定义页（`ui/tools-page.js`）**：取代原 `ui/tools.js` 弹窗与设置里的 05 小节。左栏三节切换（01 已装的定义 / 02 工具库 / 03 MCP）+ 常驻 MCP 中转状态卡（`api.mcpStatus`，手动刷新，带 `alive` 卸载守卫）；右栏铭牌与宽卡列表，MCP 节复用 `ui/mcp.js`（传 `hideRelay`）。预设表（`ui/presetform.js`）打开时读 `/api/tools`，把已装的定义列成第二组工具开关。
+- 打开项目和新进程只做一件事（[设计稿 7.2、7.3](../docs/design/gui.md#72-新进程)）：`ui/openproj.js` 只记文件夹（`addFolder`、`pinFolder`），不建预设，不碰预设表；项目里没有专属预设、也没有进程和槽位时，主区换成空状态（`ui/project.js`，有通用预设给“新进程”，否则给“新建预设”跳预设页）。`ui/newproc.js` 自由组合预设、工作目录和记忆库，支持 `{ mode: "team" }`（进程栏常驻团队组头“+ 成员”进入时默认长期 Agent）；默认选中的预设是 `lib/derive.js` 的 `defaultPreset`；没有可用预设时关闭弹窗跳预设页新建。`app.start`/`app.fork` 建好后自动清 `S.view` 回到项目调度台。
 - 改这个会话（[设计稿 7.15](../docs/design/gui.md#715-改这个会话)）：用 `ui/presetform.js` 的表，初值取自 `inspect` 的会话快照（有 `next` 时取 `next`，服务以它为底改），不读预设文件。弹窗顶上写“只改这个会话，不改预设文件”。保存发 `reconfigure`，只发和初值不同的字段，去掉的发 `null`。
   - 发请求用 `api.js` 的 `tauCommand`。它要认回执 `{ type: "reconfigured", process, pending }`，和 `receipt`、`swept` 一样当作成功。服务回 `error` 时，原文写在检查条里，弹窗不关；出错什么都没改，页面不回滚。
   - 字段旁标生效时间：思考强度、`options`、换段阈值“下一次调用生效”；提示词、工具、模型、工作目录、上下文文件“换段时生效”。
@@ -362,12 +367,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 保存或重读失败的原文写在检查条里，连着出错时表的样子（`shownErr`）：表一动就清掉，不再占着检查条，盖住新的填写错误。
 - 待换段条：概况页顶上（`ui/inspector.js` 的 `PendingBar`）。数据只有 `update.self.pending`（`watch` 的 `update` 只带 `self`，有它才出现，字段取 `pending.fields`），写“待换段：模型、提示词……”，不读 `inspect` 的 `process.next`；待换的内容在“改这个会话”里看，那个弹窗的初值取 `next`。两个键：“现在换段”走 `app.handoff`，可用条件同铭牌上的“换段”；“取消”发 `reconfigure` 带 `revert: true`。
 - 换模型：`ui/switchmodel.js`。第一种换法先 `app.updatePreset`，再 `app.fork(id, undefined, preset)`；第二种直接带另一个预设分叉。`fork` 带 `preset` 时，新进程属于那个预设，带记忆的成为它的当前进程。进程 ID 会变；不想换 ID 用“改这个会话”，旧模型出故障时它换不了模型，用这里。
-- 工具定义页：`ui/tools.js`，入口在设置里，hash 是 `#dlg=tools`。已装的在上，工具库在下；删和覆盖在行里确认。预设表（`ui/presetform.js`）打开时读 `/api/tools`，把已装的定义列成第二组工具开关。
-- 记忆页：`ui/memory.js`，数据走 `/api/tau` 转发 `memory`、`memory_write`（`api.js` 的 `memoryRead`、`memoryWrite`），桥不用改。纯逻辑在 `lib/memory.js`：排序、折叠、编辑状态（值和摘要）、读写回复（`interpretWrite`）、冲突（`afterConflict`，带别处的摘要）。值只能是字符串；键、值、摘要的字节上限由服务查，页面不抄。保存的 `set` 总是带 `brief`，不用服务的缺省（D81）。摘要超 300 字节时服务截断写入、不报错（D96），页面照旧显示成功，列表里是截断后的摘要；`overText` 不认识的 `over` 走兜底文案，不冒充成视图超限。
-  - 写冲突时服务回的 `current`（别处现在的值和版本号，或键已被删的 `null`）就是新的 `base`：用户写的字留着，别处的值列在文本框下，再按保存才覆盖。删除冲突不重试，只重读。
-  - 一次只开一个编辑；编辑开着时其它行的“改”“删”不可用。
-  - 页面不显示给模型看的视图，只显示库里的键值。
-- 设置：`ui/settings.js`。外观（主题、动效）、默认模型、默认思考强度、完成通知改一项记一项。清理的天数不在这里，只在清理弹窗里改（`cleanDays` 还是同一个键）。供应商一行（`ProviderRow`）右边是填、换、清的动作，哪些可用由 `lib/models.js` 的 `keyActions` 定（`auth.json` 读不出时都没有；OAuth 登录的只有“登出”，没有填 key）；填 key 的密码框（`KeyEdit`）输入只留在组件里，收起就丢，保存成功后 `app.reloadModels()`；清掉（OAuth 登录的叫登出）点两次，失焦还原。设置页的说明里写着终端登录的命令。接口 `api.js` 的 `setKey`、`clearKey`。
+- 设置：`ui/settings.js`。外观（主题、动效）、默认模型、默认思考强度、供应商和 key、完成通知，改一项记一项（工具定义已上左 Rail）。清理的天数不在这里，只在清理弹窗里改（`cleanDays` 还是同一个键）。供应商一行（`ProviderRow`）右边是填、换、清的动作，哪些可用由 `lib/models.js` 的 `keyActions` 定（`auth.json` 读不出时都没有；OAuth 登录的只有“登出”，没有填 key）；填 key 的密码框（`KeyEdit`）输入只留在组件里，收起就丢，保存成功后 `app.reloadModels()`；清掉（OAuth 登录的叫登出）点两次，失焦还原。设置页的说明里写着终端登录的命令。接口 `api.js` 的 `setKey`、`clearKey`。
 - 界面数据写失败以后 30 秒内不再自动写（清理旧键），不会反复重试。
 - 信的来历读段里消息的 `tau`（`lib/messages.js` 的 `parseUser`），不解析文字：
   - 一封信的发送者、跳数、`replyTo`（写信时它在等回信）、回信的结束原因来自 `tau.letters`；正文是消息文本里 `at` 指的那段。
@@ -394,7 +394,8 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 | `test/extras/tools/tools.test.ts` | 工具库：`peek`、`wait` 的脚本在真的服务和 Git Bash 里跑（peek 的输出；wait 等到结束、超时、停止）；桥的列、装、改过后拒绝覆盖、更新、预设用到时拒删；库里全部的定义装好以后内核 `check` 读得出。历史检索的两个脚本和 `web_search` 不在这里，见 [kb-extras 的工具库](kb-extras.md#工具库) |
 | `test/extras/gui/service.test.ts` | 旧代码的判断（修改时间对比、服务不在、缓存和作废）；重启接口（有进程在跑回 409 且不动、`force`、只重启桥、参数不对）用假的 runner 和假的 `ps`，另有生成的重启命令行和真跑一次 powershell 的“父进程退出后孙进程还在”（中间的 node 等 powershell 退出才走，兜底 30 秒；不按固定时间退，机器忙时 powershell 没做完 `Start-Process` 就会被一起带走）；`/web/` 的缓存头；只读凭据库；界面数据的字段和进程被清掉后的清理；助手文字第一行去标记 |
 | `test/extras/gui/agentsmd.test.ts` | 上下文文件和旧的拼接块：认出和去掉旧块（CRLF、BOM、手写的末尾空行字节不变）、给了 prompt 块留着、没有结束标记当没有块；接口：`/api/agents-md`、新建勾选写 `context: AGENTS.md` 而不拼块、CLAUDE.md 不认、列表里 `agentsMd` 只有 `none` 和 `legacy`、`agentsMd: false` 去块、`true` 回 400、转成上下文文件（去块加 `context`，已有不重复）、`context` 加上以后装不下窗口改回旧文件 |
-| `test/extras/gui/memory.test.ts` | 记忆页的纯逻辑（字节序排序、折叠、编辑状态、写回复的判读、冲突后字和版本的处理、摘要）；经桥对着真的服务：新键带摘要、改值不丢摘要、兄弟先写造成的冲突不覆盖、删、已删键的冲突、超限（含摘要超限） |
+| `test/extras/gui/memory.test.ts` | 记忆页与记忆库管理页的纯逻辑（字节序排序、折叠、编辑状态、写回复判读、冲突处理、摘要、`MEMORY_VIEW_MAX_BYTES` 与 `viewBytes` 对齐真实 `sqliteMemory.view()`、`buildVaults`/`vaultCounts`/`filterVaults`、`filterEntries`、`batchDeleteOps`、`migrateOps`、`migrateAgents` 去重）；经桥对着真的服务：`namespaces` 列出全部非空库、新键带摘要、改值不丢摘要、兄弟先写冲突不覆盖、删、已删键冲突、超限、原子清 `tmp.*`、原子清空库、原子复制/搬家与冲突整批回滚 |
+| `test/extras/gui/assets-lib.test.ts` | 资产页路由（`lib/route.js` 的 `parseHash`/`formatHash` 及老书签 `#dlg=tools`/`#dlg=newpreset` 映射）、预设页纯逻辑（`lib/presets-view.js` 的分类、列表排序、计数、筛选搜索、`duplicatePresetDraft` 不分大小写去重并清空记忆）、`api.memoryNamespaces` |
 | `test/extras/gui/image.test.ts` | 图片常量和 `src/` 的真常量一致；缩放尺寸、原样发的条件、压缩尝试的顺序、张数；快照多带的输入类型和阈值、不收图片的判断；段尺比例和九成警告；排队的信、谁在等谁、后台任务的通知标成后台任务 |
 | `test/extras/gui/panzoom.test.ts` | 平移缩放的数学（适应、以点为中心缩放和上下限、移到中间、视野矩形和小地图、双指、搜索匹配）、存图的比例和文件名、SVG 的 viewBox 和宽高改写；mermaid 代码块的占位 |
 | `test/extras/gui/lib.test.ts` | 纯逻辑：信的来历读 `tau`（发送者、跳数、回信、`after`、换段、`filled`，旧消息、被截过的消息）、后台任务的通知认前缀（名字的字符、空格、不是进程的信不认）、`canHandoff`、进程按会话快照归类、增量读跨换段、重连后不丢不重、标题、当前进程、筛选计数、全部停止和清理的顺序、删进程的拒绝条件、`prunePatch`；模型选择（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、key 提示）、预设表变成请求（只发变了的字段）、会话表变成 `reconfigure` 的 `fields`（只发变了的，去掉的发 `null`）、重读工具定义发已存的工具列表、保存失败的原文表一动就不显示、转成上下文文件要项目里有 `AGENTS.md`（`convertGate`、`convertPatch`）、待换段条的字段名、换模型的补丁、界面数据的新键、快照多带的几项；流式文本按 `kind` 分开、`text` 回复要不要重画（`textShown`）、消息变条目按数组缓存（`itemsOf`，同一数组 `base` 不同就重算）、`toItems` 带 `base` 等于整段里 seq 不小于 `base` 的条目、`applyMessages` 和逐条 `applyMessage` 对拍、预览（`alignPreview` 去开头的工具结果、`pushPreview` 只收接得上的且不原地改）、`tailLines`、`charCount`、`firstTextLine` 和原实现逐一对拍、`tauAll` 收到结束行就返回、watch 推来的消息并进缓存（重复、跳号、换段）、末尾几条的推送并进；吐字的节奏（平稳的小块、成批到、收尾追平、一次来一大块）和 `latestSeq`；Markdown（GFM、原始 HTML 转义、链接和图片的过滤、代码块）；通知（谁刚进入待你看、该不该弹、正文、标题）；`notify` 键 |
