@@ -95,7 +95,7 @@ export async function tauStream(request, onReply, signal) {
   }
 }
 
-const TERMINAL = new Set(["ps", "inspected", "swept", "blob", "memory", "memory_written", "memory_rejected", "error"]);
+const TERMINAL = new Set(["ps", "inspected", "swept", "blob", "memory", "namespaces", "memory_written", "memory_rejected", "error"]);
 
 /**
  * 发一条请求，收齐回复，收到结束行就断开。
@@ -225,6 +225,17 @@ export async function memoryRead(ns) {
   const r = rs.find((x) => x.type === "memory");
   if (!r) throw new ApiError("服务没有回记忆");
   return r.entries;
+}
+
+/**
+ * 记忆库名：有键的库，按键的字节序。空库不在里面。
+ * @returns {Promise<string[]>}
+ */
+export async function memoryNamespaces() {
+  const rs = await tauAll({ op: "memory" });
+  const r = rs.find((x) => x.type === "namespaces");
+  if (!r) throw new ApiError("服务没有回记忆库列表");
+  return r.ns;
 }
 
 /**

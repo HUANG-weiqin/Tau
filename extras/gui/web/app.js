@@ -12,6 +12,7 @@ import { needsInspect } from "./lib/session.js";
 import { stopOrder } from "./lib/order.js";
 import { formatDuration } from "./lib/format.js";
 import * as gs from "./lib/state.js";
+import { formatHash, parseHash } from "./lib/route.js";
 import { Rail } from "./ui/rail.js";
 import { ProcList, railIds } from "./ui/list.js";
 import { ProcessView } from "./ui/process.js";
@@ -22,14 +23,14 @@ import { ProjectsDialog } from "./ui/projects.js";
 import { CleanDialog } from "./ui/clean.js";
 import { NewProcDialog } from "./ui/newproc.js";
 import { OpenProjDialog } from "./ui/openproj.js";
-import { NewPresetDialog } from "./ui/newpreset.js";
-import { EditPresetDialog } from "./ui/editpreset.js";
 import { SessionDialog } from "./ui/session.js";
 import { SwitchModelDialog } from "./ui/switchmodel.js";
 import { MemoryDialog } from "./ui/memory.js";
 import { DiffDialog } from "./ui/diff.js";
 import { SettingsDialog } from "./ui/settings.js";
-import { ToolsDialog } from "./ui/tools.js";
+import { PresetsPage } from "./ui/presets-page.js";
+import { MemoriesPage } from "./ui/memories-page.js";
+import { ToolsPage } from "./ui/tools-page.js";
 import { Notifier } from "./ui/notify.js";
 import { pushRecent } from "./lib/models.js";
 import { ConfirmLayer, confirmOpen } from "./ui/remove.js";
@@ -44,6 +45,7 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @typedef {import("./lib/types.js").PresetInfo} PresetInfo
  * @typedef {import("./lib/derive.js").Entry} Entry
  * @typedef {import("./lib/derive.js").Project} Project
+ * @typedef {{ kind: "presets" | "memories" | "tools", id?: string | null, isNew?: boolean, ns?: string | null, sec?: "installed" | "library" | "mcp" | null }} AssetView
  * @typedef {import("./lib/history.js").History} History
  *
  * 数据（只读）
@@ -73,10 +75,12 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {string | null} focusedId 聚焦的进程 ID。进程可能还没出现在 `byId`（刚建好）。
  * @property {Project | null} project 进程栏现在显示的项目（聚焦进程时是它所在的项目）。
  * @property {import("./lib/derive.js").ProjectView | null} view 进程栏的内容（筛选和搜索后）。
+ * @property {"presets" | "memories" | "tools" | null} viewKind 打开着的全局资产页（预设、记忆库、工具），没开是 null。
+ * @property {AssetView | null} assetView 资产页选中了什么：`id` 是预设 ID，`ns` 是记忆库名，`sec` 是工具页的分节，`isNew` 是新建态。
  * @property {"all" | "running" | "error"} filter 进程栏的筛选。
  * @property {string} query 进程栏的搜索词。
  * @property {number} tab 详情栏现在的选项卡，0 到 2。聚焦进程时 0 概况、1 改动、2 后台；聚焦项目时 0 概况、1 分支、2 后台。
- * @property {{ name: string, rect: { left: number, top: number, right: number, bottom: number } | null, props: any } | null} dialog 打开着的弹窗：`chief | newproc | newpreset | openproj | projects | clean | settings | editpreset | session | switchmodel | memory | tools`。`props` 是打开时传的。
+ * @property {{ name: string, rect: { left: number, top: number, right: number, bottom: number } | null, props: any } | null} dialog 打开着的弹窗：`chief | newproc | openproj | projects | clean | settings | session | switchmodel | memory | diff`。`props` 是打开时传的。
  *
  * 读取（函数）
  * @typedef {object} AppReaders
@@ -118,6 +122,11 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {(id: string) => Promise<void>} deletePreset 删预设文件，成功后重读预设。失败抛错，不弹提示，由调用方写在确认框里。
  * @property {() => Promise<string | null>} pickFolder 系统选文件夹的对话框。
  * @property {(hash: string) => Promise<string | null>} blob 一张图片的 data URL。
+ * @property {(opts?: { id?: string | null, isNew?: boolean }) => void} openPresets 打开预设管理页，写进地址栏。可以顺手选中一个预设或直接进新建态。
+ * @property {(ns?: string | null) => void} openMemories 打开记忆库管理页，写进地址栏。可以顺手选中一个库。
+ * @property {(sec?: "installed" | "library" | "mcp" | null) => void} openTools 打开工具定义页，写进地址栏。可以顺手切到某一节。
+ * @property {() => void} closeAssetView 关掉资产页，回到保留着的项目现场。
+ * @property {(fn: ((proceed: () => void) => boolean) | null) => void} setLeaveGuard 注册离页拦截：资产页有没保存的改动时，自己弹确认条并返回 true，导航先暂停；传 null 摘掉。
  * @property {(name: string, anchor?: Element | null, props?: any) => void} openDialog 打开弹窗，贴着 `anchor`（不给就用约定的按钮）。
  * @property {() => void} closeDialog
  * @property {(n: number) => void} setTab
@@ -167,6 +176,8 @@ const S = {
   now: Date.now(),
   /** @type {{ proc: string | null, proj: string | null }} */
   route: { proc: null, proj: null },
+  /** 打开着的全局资产页。null 就是项目调度台。 @type {import("./app.js").App["assetView"]} */
+  view: null,
   /** @type {string[]} */
   followed: [],
   /** 这个页面见过的进程 ID。 @type {Set<string>} */
@@ -383,7 +394,8 @@ function onReply(r) {
   S.store = reduce(S.store, r, now);
   // 流式片段一个 token 一条：只有读它的界面（聚焦的进程、开着的总管弹窗）才重画。
   if (r.type === "text") {
-    if (textShown(S.store, r.process, { focused: S.route.proc, chiefPreset: S.dialog?.name === "chief" ? chiefKeyNow() : null })) schedule(true);
+    // 资产页盖着项目调度台时，聚焦进程的流式文字看不见：不重画。
+    if (textShown(S.store, r.process, { focused: S.view !== null ? null : S.route.proc, chiefPreset: S.dialog?.name === "chief" ? chiefKeyNow() : null })) schedule(true);
     return;
   }
   if (r.type === "ps") {
@@ -481,23 +493,16 @@ function onSelf(self, grace) {
 
 /* ------------------------------------------------------------------ 路由：聚焦的进程或项目，写进地址栏的 # */
 
-function parseHash() {
-  const q = new URLSearchParams(location.hash.replace(/^#/, ""));
-  const raw = location.hash.replace(/^#/, "");
-  return { proc: q.get("p"), proj: q.get("proj"), dlg: q.get("dlg") ?? (raw === "chief" ? "chief" : null), ns: q.get("ns") };
+/** 地址栏里的 `#` 换成 `S` 的两块路由。 @param {string} hash */
+function routeOf(hash) {
+  const h = parseHash(hash);
+  return { route: { proc: h.proc, proj: h.proj }, view: h.view === null ? null : { kind: h.view, id: h.id, isNew: h.isNew, ns: h.ns, sec: h.sec }, hash: h };
 }
 
 function writeHash() {
-  const q = new URLSearchParams();
-  if (S.route.proc) q.set("p", S.route.proc);
-  else if (S.route.proj) q.set("proj", S.route.proj);
-  if (S.dialog && HASH_DIALOGS.includes(S.dialog.name)) q.set("dlg", S.dialog.name);
-  // 记忆页要知道开的是哪个预设的库，写在 ns 里。
-  if (S.dialog && S.dialog.name === "memory" && S.dialog.props?.ns) q.set("ns", S.dialog.props.ns);
-  const s = q.toString();
-  const next = s ? `#${s}` : location.pathname + location.search;
+  const next = formatHash({ route: S.route, view: S.view, dialog: S.dialog, hashDialogs: HASH_DIALOGS });
   try {
-    history.replaceState(null, "", next);
+    history.replaceState(null, "", next === "" ? location.pathname + location.search : next);
   } catch {
     // 地址栏改不了就算了。
   }
@@ -506,6 +511,26 @@ function writeHash() {
 /** @param {Partial<typeof S.route>} patch */
 function setRoute(patch) {
   S.route = { ...S.route, ...patch };
+  writeHash();
+  schedule();
+}
+
+/**
+ * 离页拦截：注册了的资产页（预设页）有没保存的改动时，自己弹行内确认条并返回 true，
+ * 导航就先不动；用户点“放弃并切换”时才由它执行 `proceed`。
+ * @type {((proceed: () => void) => boolean) | null}
+ */
+let leaveGuard = null;
+
+/** 走一趟离页拦截再导航。 @param {() => void} run */
+function guardedNav(run) {
+  if (leaveGuard !== null && leaveGuard(run)) return;
+  run();
+}
+
+/** 换资产页（null 是回到项目调度台）：写进地址栏，重画。 @param {AssetView | null} view */
+function setView(view) {
+  S.view = view;
   writeHash();
   schedule();
 }
@@ -590,6 +615,8 @@ function compute() {
     focusedId,
     project,
     view,
+    viewKind: S.view?.kind ?? null,
+    assetView: S.view,
     filter: S.filter,
     query: S.query,
     tab: S.tab,
@@ -627,16 +654,21 @@ function compute() {
     entryOf: (id) => byId[id] ?? null,
     projectOf: (path) => projects.find((p) => p.key === gs.pathKey(path)) ?? null,
 
-    focusProcess: (id) => {
-      follow(id);
-      const keep = byId[id]?.kind === "chief" ? (project?.key ?? null) : null;
-      S.tab = Math.min(S.tab, 2);
-      setRoute({ proc: id, proj: keep });
-    },
-    focusProject: (key) => {
-      if (key !== (project?.key ?? null)) S.query = "";
-      setRoute({ proc: null, proj: key });
-    },
+    focusProcess: (id) =>
+      guardedNav(() => {
+        follow(id);
+        const keep = byId[id]?.kind === "chief" ? (project?.key ?? null) : null;
+        S.tab = Math.min(S.tab, 2);
+        // 从资产页点过来的：立刻切回项目调度台，现场（进程、项目）原样留着。
+        S.view = null;
+        setRoute({ proc: id, proj: keep });
+      }),
+    focusProject: (key) =>
+      guardedNav(() => {
+        if (key !== (project?.key ?? null)) S.query = "";
+        S.view = null;
+        setRoute({ proc: null, proj: key });
+      }),
     follow,
     send: (id, text, images) =>
       loud(
@@ -685,6 +717,8 @@ function compute() {
             ...(ns !== "" && name !== "" ? { names: { ...g.names, [ns]: name } } : {}),
           }));
           follow(pid);
+          // 从预设页点“开新进程”来的：建好了就切回项目调度台，别停在资产页。
+          S.view = null;
           setRoute({ proc: pid, proj: null });
           return pid;
         })(),
@@ -709,6 +743,7 @@ function compute() {
           const ns = o.memory !== undefined ? (o.memory ?? "").trim() : preset !== undefined ? memoryNsOfPreset(preset) : (src?.memoryNs ?? "");
           await setGui((g) => ({ ...gs.addFork(g, pid, id), ...(ns === "" ? {} : gs.setCurrent(g, ns, pid)) }));
           follow(pid);
+          S.view = null;
           setRoute({ proc: pid, proj: null });
           return pid;
         })(),
@@ -761,6 +796,23 @@ function compute() {
     },
     pickFolder: () => loud(api.pickFolder()),
     blob: api.blobUrl,
+    openPresets: (opts) =>
+      guardedNav(() => {
+        setView({ kind: "presets", id: opts?.id ?? null, isNew: opts?.isNew === true });
+        // 进来先重读：预设文件可能刚在编辑器里改过。
+        reloadPresets();
+        reloadModels();
+      }),
+    openMemories: (ns) => guardedNav(() => setView({ kind: "memories", ns: ns ?? null })),
+    openTools: (sec) =>
+      guardedNav(() => {
+        setView({ kind: "tools", sec: sec ?? "installed" });
+        reloadDefs();
+      }),
+    closeAssetView: () => guardedNav(() => setView(null)),
+    setLeaveGuard: (fn) => {
+      leaveGuard = fn;
+    },
     openDialog,
     closeDialog: () => {
       S.dialog = null;
@@ -802,15 +854,15 @@ function compute() {
 /* 弹窗的锚点：约定的按钮。 */
 const ANCHORS = { chief: "btn-chief", newproc: "btn-newproc", openproj: "btn-open", projects: "btn-all", clean: "btn-clean", settings: "btn-settings" };
 /** 写进地址栏 hash 的弹窗。别的弹窗要靠打开时传的东西，刷新以后还原不了。 */
-const HASH_DIALOGS = ["chief", "newproc", "newpreset", "openproj", "projects", "clean", "settings", "memory", "tools"];
+const HASH_DIALOGS = ["chief", "newproc", "openproj", "projects", "clean", "settings", "memory"];
 
 /** @param {string} name @param {Element | null} [anchor] @param {any} [props] */
 function openDialog(name, anchor, props) {
   const el = anchor ?? document.getElementById(/** @type {any} */ (ANCHORS)[name] ?? "") ?? null;
   const r = el ? el.getBoundingClientRect() : null;
-  if (name === "newproc" || name === "openproj" || name === "newpreset" || name === "editpreset") reloadPresets();
+  if (name === "newproc" || name === "openproj") reloadPresets();
   // 这几个弹窗显示 key 状态：打开时重读，pi 里改了就是新的。
-  if (["newpreset", "editpreset", "session", "switchmodel", "settings"].includes(name)) reloadModels();
+  if (["session", "switchmodel", "settings"].includes(name)) reloadModels();
   S.dialog = { name, rect: r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null, props: props ?? null };
   writeHash();
   schedule();
@@ -870,6 +922,19 @@ function onKey(e, app) {
     if (typing) /** @type {HTMLElement} */ (t).blur();
     return;
   }
+  // Alt+P / Alt+M / Alt+T：开全局资产页（预设、记忆库、工具）。停在同一页时再按一次回项目现场。输入时不抢。
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !typing) {
+    const k = e.key.toLowerCase();
+    const kind = k === "p" ? "presets" : k === "m" ? "memories" : k === "t" ? "tools" : null;
+    if (kind !== null) {
+      e.preventDefault();
+      if (app.viewKind === kind) app.closeAssetView();
+      else if (k === "p") app.openPresets();
+      else if (k === "m") app.openMemories();
+      else app.openTools();
+      return;
+    }
+  }
   if (e.altKey && !e.ctrlKey && !e.metaKey && /^[0-9]$/.test(e.key)) {
     e.preventDefault();
     if (e.key === "0") return app.openDialog("projects");
@@ -882,7 +947,7 @@ function onKey(e, app) {
     app.movePinned(app.project.path, e.key === "ArrowUp" ? -1 : 1);
     return;
   }
-  if (e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && app.view) {
+  if (e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && app.view && app.assetView === null) {
     e.preventDefault();
     const ids = railIds(app.view, app.gui, app.query);
     const i = app.focusedId ? ids.indexOf(app.focusedId) : -1;
@@ -890,7 +955,8 @@ function onKey(e, app) {
     if (n) app.focusProcess(n);
     return;
   }
-  if (e.ctrlKey && !e.altKey && /^[1-3]$/.test(e.key)) {
+  // 资产页盖着项目调度台：看不见的详情栏选项卡和聚焦进程都不盲动。
+  if (e.ctrlKey && !e.altKey && /^[1-3]$/.test(e.key) && app.assetView === null) {
     e.preventDefault();
     app.setTab(Number(e.key) - 1);
     return;
@@ -910,7 +976,7 @@ function onKey(e, app) {
     app.openDialog("chief");
     return;
   }
-  if (e.ctrlKey && e.key === "." && app.focused) {
+  if (e.ctrlKey && e.key === "." && app.focused && app.assetView === null) {
     e.preventDefault();
     const now = Date.now();
     if (now - lastStopKey < 700) {
@@ -942,8 +1008,10 @@ function Root() {
       S.now = Date.now();
       schedule();
     }, 1000);
-    const h = parseHash();
-    S.route = { proc: h.proc, proj: h.proj };
+    const r0 = routeOf(location.hash);
+    const h = r0.hash;
+    S.route = r0.route;
+    S.view = r0.view;
     if (h.proc) follow(h.proc);
     api.getState().then(
       (s) => {
@@ -968,9 +1036,10 @@ function Root() {
       },
     });
     const onHash = () => {
-      const x = parseHash();
-      S.route = { proc: x.proc, proj: x.proj };
-      if (x.proc) follow(x.proc);
+      const x = routeOf(location.hash);
+      S.route = x.route;
+      S.view = x.view;
+      if (x.route.proc) follow(x.route.proc);
       schedule();
     };
     const onFocus = () => {
@@ -1000,7 +1069,15 @@ function Root() {
 
   if (dirty || !SIDE) {
     const c = compute();
-    SIDE = { app: c.app, entries: c.entries, rail: html`<${Rail} app=${c.app} />`, list: html`<${ProcList} app=${c.app} />`, insp: html`<${Inspector} app=${c.app} />` };
+    const asset = c.app.assetView;
+    SIDE = {
+      app: c.app,
+      entries: c.entries,
+      rail: html`<${Rail} app=${c.app} />`,
+      // 开着资产页时进程栏和详情栏都不画：那两份 vnode 没必要生成。
+      list: asset === null ? html`<${ProcList} app=${c.app} />` : null,
+      insp: asset === null ? html`<${Inspector} app=${c.app} />` : null,
+    };
     dirty = false;
   }
   const { app, entries } = SIDE;
@@ -1045,25 +1122,32 @@ function Root() {
 
   const d = app.dialog;
   const close = app.closeDialog;
+  const asset = app.assetView;
   const main =
-    app.focusKind === "process" ? html`<${ProcessView} key=${app.focusedId} app=${app} />` : app.focusKind === "project" ? html`<${ProjectView} app=${app} />` : html`<${Empty} app=${app} />`;
+    asset !== null
+      ? null
+      : app.focusKind === "process"
+        ? html`<${ProcessView} key=${app.focusedId} app=${app} />`
+        : app.focusKind === "project"
+          ? html`<${ProjectView} app=${app} />`
+          : html`<${Empty} app=${app} />`;
+  const assetPage = asset === null ? null : asset.kind === "presets" ? html`<${PresetsPage} app=${app} />` : asset.kind === "memories" ? html`<${MemoriesPage} app=${app} />` : html`<${ToolsPage} app=${app} />`;
 
   return html`<div class="shell">
     ${SIDE.rail}
-    <div class="shell-body">
-      ${SIDE.list}
-      <main class="main" aria-label="主区">${main}</main>
-      ${SIDE.insp}
-    </div>
+    ${asset !== null
+      ? html`<div class="shell-body asset-shell">${assetPage}</div>`
+      : html`<div class="shell-body">
+          ${SIDE.list}
+          <main class="main" aria-label="主区">${main}</main>
+          ${SIDE.insp}
+        </div>`}
     ${d && d.name === "chief" && html`<${ChiefDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "newproc" && html`<${NewProcDialog} app=${app} onClose=${close} />`}
-    ${d && d.name === "newpreset" && html`<${NewPresetDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "openproj" && html`<${OpenProjDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "projects" && html`<${ProjectsDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "clean" && html`<${CleanDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "settings" && html`<${SettingsDialog} app=${app} onClose=${close} />`}
-    ${d && d.name === "tools" && html`<${ToolsDialog} app=${app} onClose=${close} />`}
-    ${d && d.name === "editpreset" && html`<${EditPresetDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "session" && html`<${SessionDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "switchmodel" && html`<${SwitchModelDialog} app=${app} onClose=${close} />`}
     ${d && d.name === "memory" && html`<${MemoryDialog} app=${app} onClose=${close} />`}

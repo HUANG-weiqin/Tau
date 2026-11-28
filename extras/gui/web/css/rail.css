@@ -101,8 +101,47 @@
 .rail-op.plus:hover { color: var(--acc-t); }
 .rail-op:active { transform: translateY(1px); }
 
+/* 全局资产三键：预设、记忆库、工具。和“全部/打开”同一族切角竖排键，贴在底座上面。 */
+.rail-assets {
+  position: relative;
+  z-index: 1;
+  width: 54px;
+  flex: none;
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 1px 1px 2.5px 1px;
+  background: linear-gradient(180deg, var(--key-top) 0%, var(--ink0) 55%);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%);
+}
+.rail-asset {
+  position: relative;
+  height: 40px;
+  border: 0;
+  padding: 0;
+  background: var(--key);
+  color: var(--key-fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+  transition: background-color var(--t-fast) var(--ease-in), color var(--t-fast) var(--ease-in), transform 70ms var(--ease-in);
+}
+.rail-asset-l { font-size: 10.5px; font-weight: 700; line-height: 1; }
+.rail-asset:not([aria-current]):hover { background: var(--key-hov); color: var(--fg); }
+.rail-asset:not([aria-current]):hover .rail-asset-l { color: var(--fg); }
+.rail-asset:active { transform: translateY(1px); }
+.rail-asset[aria-current="page"] { background: var(--sel); color: var(--on-fill); font-weight: 900; box-shadow: inset 0 1px 0 var(--sel-hl); }
+.rail-asset[aria-current="page"] .rail-asset-l { color: var(--on-fill); font-weight: 900; }
+.rail-asset[aria-current="page"] .tile-bar { left: 0; top: 0; bottom: 0; width: 3.5px; }
+/* 有坏预设时亮橙色角标：收进切角的键面里，不被 .rail-assets 的 clip-path 裁掉。 */
+.rail-asset .badge { right: 3px; top: 3px; width: 9px; height: 9px; border-width: 1.5px; }
+
 /* 底座：设置、总管、全局在跑 */
-.rail-base { position: relative; z-index: 1; margin-top: auto; flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 14px; }
+.rail-base { position: relative; z-index: 1; flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 10px; }
 .tile.set-btn { height: 42px; }
 .tile.set-btn .tile-face { gap: 3px; color: var(--fg2); }
 .rail-btn-l { font-size: 10.5px; font-weight: 700; line-height: 1; }
@@ -128,14 +167,19 @@
 
 @media (max-width: 759px) {
   .shell { flex-direction: column; height: auto; overflow: visible; min-height: 100vh; }
-  .rail { flex: none; width: 100%; height: 56px; flex-direction: row; padding: 0 12px 0 0; }
-  .rail-logo { width: 56px; height: 56px; }
+  .rail { flex: none; width: 100%; height: 56px; flex-direction: row; padding: 0 8px 0 0; }
+  .rail-logo { width: 44px; height: 56px; }
   .rail-scroll { width: auto; flex: 1 1 auto; min-width: 0; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 12px; gap: 8px; align-items: center; }
   .rail-div { width: 5px; height: 36px; margin: 0 2px; }
   .rail-sep { width: 1px; height: 28px; margin: 0 2px; }
   .rail-ops { flex-direction: row; width: auto; }
   .rail-op.all { width: 50px; height: 38px; gap: 3px; }
   .rail-op.plus { width: 34px; height: 38px; }
+  .rail-assets { margin: 0; flex-direction: row; width: auto; }
+  /* 三把资产键紧凑成一排（共 98px）：常驻不滚出视野，给项目键留出更多空间。名字靠 aria-label 和 title。 */
+  .rail-asset { width: 32px; height: 38px; gap: 0; }
+  .rail-asset-l { display: none; }
+  .rail-asset[aria-current="page"] .tile-bar { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: 3px; }
   .rail-base { margin: 0; padding: 0; flex-direction: row; gap: 8px; align-items: center; }
   .rail-run { display: none; }
   .tile { width: 46px; height: 42px; }

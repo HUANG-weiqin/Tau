@@ -23,8 +23,9 @@ const msg = (e) => (e instanceof Error ? e.message : String(e));
  * @param {{ name: string, usedBy: string[], mcp?: { server: string, tool: string } }[]} p.installed
  *   「已装的定义」：服务器卡上写已装几个，装完以后删服务器上已经没有的，卸载时拦被预设用到的。
  * @param {() => Promise<void>} p.onChanged 装完、删完以后让上面那一节和工具标签重读
+ * @param {boolean} [p.hideRelay] 不画底下的中转状态：全页工台把状态卡常驻在左栏，这里不重复
  */
-export function McpSection({ app, installed, onChanged }) {
+export function McpSection({ app, installed, onChanged, hideRelay = false }) {
   const projects = app.projects;
   /** 选中的项目（路径）。默认是现在聚焦的那个。 */
   const [project, setProject] = useState(/** @type {string} */ (projects.find((p) => p.key === app.project?.key)?.path ?? projects[0]?.path ?? ""));
@@ -295,7 +296,7 @@ export function McpSection({ app, installed, onChanged }) {
 
     ${note !== "" && html`<p class="dnote" style="margin-top:8px;color:var(--acc-t)">${note}</p>`}
     ${err !== "" && html`<${CheckStrip} ok=${false} text=${err} label="mcp" />`}
-    <div class="mcp-relay">
+    ${!hideRelay && html`<div class="mcp-relay">
       <span class="kicker">中转</span>
       ${relayErr !== ""
         ? html`<span class="mono">${relayErr}</span>`
@@ -309,7 +310,7 @@ export function McpSection({ app, installed, onChanged }) {
                     html`<span class="dnote mono" key=${n}>${i.process} · ${i.server} · 空闲 ${idleText(i.idleMs)}${i.busy > 0 ? ` · ${i.busy} 个在跑` : ""}${i.dead === true ? " · 已退出" : ""}</span>`,
                 )}`}
       <button type="button" class="link" disabled=${busy !== ""} onClick=${() => void readStatus()}>刷新</button>
-    </div>
+    </div>`}
   </${Fragment}>`;
 }
 

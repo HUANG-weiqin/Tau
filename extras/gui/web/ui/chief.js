@@ -1,5 +1,5 @@
 // 总管弹窗：待你看、和总管的对话、写信框。总管是全局助手的进程，哪个预设由界面数据的 `chief` 记。
-import { html, Popover, Pill, Icon, Lamp, Fragment, useState, useRef, useEffect, useLayoutEffect } from "./common.js";
+import { html, Popover, Pill, Icon, Lamp, Fragment, useState, useRef, useEffect, useLayoutEffect, letterKey } from "./common.js";
 import * as api from "../api.js";
 import * as gs from "../lib/state.js";
 import { itemsOf, clipText, canHandoff } from "../lib/messages.js";
@@ -201,8 +201,8 @@ function Log({ app, e }) {
   </div></div>`;
 }
 
-/** 没选总管预设时，从预设里选一个。 @param {{ app: import("../app.js").App, onDone?: () => void }} p */
-function Picker({ app, onDone }) {
+/** 没选总管预设时，从预设里选一个。`close` 关掉总管弹窗（去预设页新建时用）。 @param {{ app: import("../app.js").App, onDone?: () => void, close: () => void }} p */
+function Picker({ app, onDone, close }) {
   const list = app.presetList.filter((p) => p.ok);
   const [pick, setPick] = useState(/** @type {string | null} */ (app.gui.chief ?? null));
   const [busy, setBusy] = useState(false);
@@ -233,7 +233,7 @@ function Picker({ app, onDone }) {
     </div>
     <div class="ch-acts">
       <${Pill} kind="accent" label="设为总管" disabled=${!pick || busy} onClick=${save} />
-      ${list.length === 0 && html`<${Pill} label="新建预设" onClick=${(/** @type {Event} */ ev) => app.openDialog("openproj", /** @type {Element} */ (ev.currentTarget))} />`}
+      ${list.length === 0 && html`<${Pill} label="新建预设" onClick=${() => { close(); app.openPresets({ isNew: true }); }} />`}
       ${onDone && html`<${Pill} label="取消" onClick=${onDone} />`}
     </div>
   </div>`;
@@ -368,7 +368,7 @@ function Body({ app, close }) {
     ${!app.ready
       ? html`<div class="ch-pick"><p class="dnote" aria-busy="true">正在读取…</p></div>`
       : !chiefId || choosing || bad
-        ? html`<${Picker} app=${app} onDone=${chiefId && !bad ? () => setChoosing(false) : undefined} />${bad && html`<div class="ch-pick"><div class="callout">预设 ${chiefId} 读不到或读不懂，换一个。</div></div>`}`
+        ? html`<${Picker} app=${app} close=${close} onDone=${chiefId && !bad ? () => setChoosing(false) : undefined} />${bad && html`<div class="ch-pick"><div class="callout">预设 ${chiefId} 读不到或读不懂，换一个。</div></div>`}`
         : html`<div class="ch-logwrap">
               <h3 class="ch-sec"><span>对话</span><span class="label dim">LOG</span><span class="sep" aria-hidden="true"></span>
                 ${e && d && html`<span class="ch-state"><${Lamp} phase=${e.self.phase.tag} /><span>${d.label}</span></span>`}

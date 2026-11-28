@@ -189,7 +189,7 @@ function DeletePresetBox({ app, id, rect, onClose }) {
     </${Fragment}>`}>
     <p style="margin:0;font-size:15px;font-weight:900;overflow-wrap:anywhere">${name ?? id}</p>
     <p class="mono dim" style="margin:0">~/.tau/presets/${id}.md</p>
-    <p class="dnote" style="color:var(--fg)">只删这个预设文件。删了找不回。记忆库不动：以后用同一个 ID 建预设，记忆还在。</p>
+    <p class="dnote" style="color:var(--fg)">只删这个预设文件。删了找不回。记忆库不动：在左侧“记忆”页仍可查看，也可挂给别的预设。</p>
     ${used > 0 && html`<div class="callout" role="status" style="box-shadow:inset 3px 0 0 var(--warn)">它还有 ${used} 个进程。先删掉它们。</div>`}
     ${used === 0 && !known && html`<div class="callout" role="status" style="box-shadow:inset 3px 0 0 var(--warn)">还没连上 tau 服务，不知道它还有没有进程。连上以后再删。</div>`}
     ${err !== "" && html`<div class="callout" role="alert" style="box-shadow:inset 3px 0 0 var(--warn)">删不掉：${err}</div>`}

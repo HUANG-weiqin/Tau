@@ -45,24 +45,27 @@ export function useAgentsInfo(workdir) {
 /**
  * 表的状态。`orig` 是改预设时现在的预设（读出来的样子），或者改这个会话时的会话快照（`session` 为真）。
  * `suggest` 是预设 ID 没填时的默认值，`model` 是想预填的模型。
+ * `initial` 是新建时的预填内容（复制预设用：`lib/presets-view.js` 的 `duplicatePresetDraft`）：字段和表单的草稿一样，
+ * 另有 `suggest`（建议的 ID）。`orig` 有值时 `initial` 不看。
  * 模型没传时：设置里的默认，没有就是最近用过的，再没有就是第一家配了 key 的第一个模型。
  * `workdir` 是预设的工作目录的初值（改预设时取现在的，新建时可以给项目的路径），用来查项目里有没有 AGENTS.md；没有就不查。
  * 工作目录在表里能改（D112）：留空就是通用预设。
- * @param {{ app: import("../app.js").App, orig?: Extract<import("../lib/types.js").PresetInfo, { ok: true }>, model?: string, suggest?: string, workdir?: string, session?: boolean }} o
+ * @param {{ app: import("../app.js").App, orig?: Extract<import("../lib/types.js").PresetInfo, { ok: true }>, model?: string, suggest?: string, workdir?: string, session?: boolean, initial?: Partial<import("../lib/models.js").Draft> & { suggest?: string } }} o
  */
 export function usePresetForm(o) {
   const { app, orig } = o;
+  const initial = orig ? undefined : o.initial;
   const session = o.session === true;
   const providers = app.models?.providers ?? null;
   const [id, setId] = useState("");
-  const [picked, setPicked] = useState(/** @type {string | null} */ (null));
-  const [thinkingSet, setThinkingSet] = useState(/** @type {{ v: string | undefined } | null} */ (null));
+  const [picked, setPicked] = useState(/** @type {string | null} */ (initial?.model ?? null));
+  const [thinkingSet, setThinkingSet] = useState(/** @type {{ v: string | undefined } | null} */ (initial && "thinking" in initial ? { v: initial.thinking } : null));
   const [note, setNote] = useState("");
-  const [tools, setTools] = useState(orig ? orig.tools : NEW_TOOLS);
-  const [handoff, setHandoff] = useState(orig?.handoff !== undefined ? String(orig.handoff) : "");
-  const [options, setOptions] = useState(orig?.options !== undefined ? JSON.stringify(orig.options) : "");
-  const [prompt, setPrompt] = useState(orig?.prompt ?? "");
-  const [advanced, setAdvanced] = useState(orig?.options !== undefined);
+  const [tools, setTools] = useState(orig ? orig.tools : (initial?.tools ?? NEW_TOOLS));
+  const [handoff, setHandoff] = useState(orig?.handoff !== undefined ? String(orig.handoff) : (initial?.handoff ?? ""));
+  const [options, setOptions] = useState(orig?.options !== undefined ? JSON.stringify(orig.options) : (initial?.options ?? ""));
+  const [prompt, setPrompt] = useState(orig?.prompt ?? initial?.prompt ?? "");
+  const [advanced, setAdvanced] = useState(orig?.options !== undefined || (initial?.options ?? "") !== "");
   /** 已装的工具定义（`/api/tools` 的 installed，MCP 生成的带 `mcp`）；还没读到或读不到是 null。 */
   const [defs, setDefs] = useState(/** @type {import("../lib/mcp.js").InstalledDef[] | null} */ (null));
   useEffect(() => {
@@ -77,13 +80,13 @@ export function usePresetForm(o) {
   }, []);
 
   // 工作目录三种模式都能改（D112）：留空就是通用预设。
-  const [workdirText, setWorkdirText] = useState(orig?.workdir ?? o.workdir ?? "");
+  const [workdirText, setWorkdirText] = useState(orig?.workdir ?? initial?.workdir ?? o.workdir ?? "");
   const workdir = workdirText.trim();
   const agentsInfo = useAgentsInfo(workdir);
   /** 记忆库名（D112）。新建/改预设里留空就是“按预设 ID”；改会话里留空就是卸下记忆。 */
-  const [memText, setMemText] = useState(orig?.memoryNs ?? "");
+  const [memText, setMemText] = useState(orig?.memoryNs ?? initial?.memory ?? "");
   /** 用户动过上下文文件的框以后是他的文字；没动过，新建时项目里有 AGENTS.md 就默认写上它，改预设和改会话取现在的。 */
-  const [ctxPick, setCtxPick] = useState(/** @type {string | null} */ (null));
+  const [ctxPick, setCtxPick] = useState(/** @type {string | null} */ (initial?.context ?? null));
   const ctx = ctxPick ?? (orig ? contextText(orig.context) : agentsInfo?.exists ? AGENTS_FILE : "");
   /** 用户点了“转成上下文文件”。真正生效还要项目里有 AGENTS.md：改了工作目录、新目录里没有时，点过也不算。 */
   const [convertPicked, setConvertState] = useState(false);
@@ -92,11 +95,11 @@ export function usePresetForm(o) {
   const model = picked ?? orig?.model ?? o.model ?? defaultModelRef(app.gui, providers);
   const info = findModel(providers, model)?.model ?? null;
   const thinking = thinkingSet ? thinkingSet.v : orig ? orig.thinking : nearestLevel(info?.thinking ?? [], app.gui.defaultThinking);
-  const idFinal = id.trim() || o.suggest || "";
+  const idFinal = id.trim() || o.suggest || initial?.suggest || "";
 
   const draft = () => ({ model, thinking, tools, handoff, options, prompt, context: ctx, convert, workdir: workdirText, memory: tools.includes("memory") ? memText.trim() : "" });
   return {
-    orig, session, id, setId, idFinal, suggest: o.suggest ?? "",
+    orig, session, id, setId, idFinal, suggest: o.suggest ?? initial?.suggest ?? "",
     model, thinking, note, tools, agentsInfo, ctx, convert, convertGate: convertGateNow, workdir, memText, setMemText,
     /** @param {string} v */
     setCtx: (v) => setCtxPick(v),
@@ -171,11 +174,12 @@ export function Eff({ field }) {
 }
 
 /**
- * @param {{ form: ReturnType<typeof usePresetForm>, app: import("../app.js").App, placeholder?: string, promptHint?: string, toolsExtra?: any, compact?: boolean, idExtra?: any }} p
+ * @param {{ form: ReturnType<typeof usePresetForm>, app: import("../app.js").App, placeholder?: string, promptHint?: string, toolsExtra?: any, compact?: boolean, idExtra?: any, wide?: boolean }} p
  * `toolsExtra` 是工具区底下多放的一块（改这个会话时的“重读工具定义”）。
  * `compact` 只在新建时用：ID、模型、提示词之外的字段折进“更多设置”。字段里有填错的，自动展开。`idExtra` 放在预设 ID 的下面。
+ * `wide` 是宽屏工台用：提示词框更高更宽（样式在 css/assets.css 的 `.field.prompt.wide`），不折起。
  */
-export function PresetFields({ form, app, placeholder = "my-project", promptHint = "这个项目 Agent 是做什么的", toolsExtra = null, compact = false, idExtra = null }) {
+export function PresetFields({ form, app, placeholder = "my-project", promptHint = "这个项目 Agent 是做什么的", toolsExtra = null, compact = false, idExtra = null, wide = false }) {
   const { memory, toggle, tools, orig, session } = form;
   const edit = !!orig;
   const [more, setMore] = useState(false);
@@ -237,7 +241,7 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
         ? html`<span class="input mono ro" role="textbox" aria-readonly="true" aria-label="预设 ID，不能改">${orig.id}</span>`
         : html`<input class="input mono" type="text" value=${form.id} placeholder=${form.suggest || placeholder} onInput=${(/** @type {any} */ e) => form.setId(e.currentTarget.value)} />`}
     </label>`;
-  const promptField = html`<label class="field"><span class="fl">提示词${edit ? "" : "（可以以后在编辑器里补）"}${eff("prompt")}</span><textarea class="input" rows=${edit ? 7 : 3} value=${form.prompt} onInput=${(/** @type {any} */ e) => form.setPrompt(e.currentTarget.value)} placeholder=${promptHint}></textarea></label>`;
+  const promptField = html`<label class=${`field prompt ${wide ? "wide" : ""}`}><span class="fl">提示词${edit ? "" : "（可以以后在编辑器里补）"}${eff("prompt")}</span><textarea class="input" rows=${wide ? 16 : edit ? 7 : 3} value=${form.prompt} onInput=${(/** @type {any} */ e) => form.setPrompt(e.currentTarget.value)} placeholder=${promptHint}></textarea></label>`;
   const restFields = html`<${Fragment}>
     <div class="twocol">
       <div class="field">记忆${eff("memory")}

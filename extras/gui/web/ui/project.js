@@ -229,7 +229,7 @@ export function ProjectView({ app }) {
                 <p class="hintp">${anyPreset ? "这个项目还没有进程。用“新进程”选一个预设：通用预设哪个项目都能用，也可以新建只给这个项目用的。" : "还没有能用的预设。先用一个通用预设，或者新建一个。"}</p>
                 ${anyPreset
                   ? html`<${Pill} kind="accent" icon="plus" label="新进程" onClick=${(/** @type {Event} */ e) => app.openDialog("newproc", /** @type {Element} */ (e.currentTarget))} />`
-                  : html`<${Pill} kind="accent" icon="plus" label="新建预设" onClick=${(/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget))} />`}
+                  : html`<${Pill} kind="accent" icon="plus" label="新建预设" onClick=${() => app.openPresets({ isNew: true })} />`}
               </section>`
             : html`<${Fragment}>
               <section aria-label="成员" class="pv-sec">

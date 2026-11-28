@@ -1,0 +1,154 @@
+/* 全局资产的三张全页工台（预设、记忆库、工具）：左栏列表 + 右栏暗面工台。
+   颜色只用语义变量，三套配色（亮 / 夜 / VS Code）都不在浅色台面上放暗面控件：工台整块是 --ink 系，字是 --fg 系。 */
+
+.shell-body.asset-shell { display: flex; align-items: stretch; min-height: 0; overflow: hidden; }
+
+/* ---------- 左栏：标题、计数、筛选、搜索、列表 ---------- */
+.alist { position: relative; flex: 0 0 288px; width: 288px; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: var(--ink2); color: var(--fg); border-right: 1px solid var(--ink0); }
+.alist.tools { flex-basis: 240px; width: 240px; }
+.alist-top { position: relative; z-index: 1; flex: none; display: flex; flex-direction: column; }
+.alist-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 12px; padding: 16px 16px 12px; border-bottom: 1px solid var(--ink4); }
+.alist-t { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.alist-h { font-size: var(--fs-h2); font-weight: 900; line-height: 1.05; }
+.alist-n { font-size: 40px; line-height: .82; color: var(--acc-t); }
+.alist-act { display: flex; gap: 6px; padding: 12px 16px 0; }
+.alist-act .pill { flex: 1 1 0; }
+.alist-foot { margin-top: auto; flex: none; border-top: 1px solid var(--ink4); padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.alist-note { font-size: 11.5px; }
+.alist-empty { padding: 16px; }
+
+.asearch { padding: 10px 16px 12px; display: flex; align-items: center; gap: 8px; }
+
+/* 新建库的紧凑输入条 */
+.anew { margin: 10px 16px 0; padding: 10px 10px 10px; background: var(--ink3); box-shadow: inset 3px 0 0 var(--acc); display: flex; flex-direction: column; gap: 6px; }
+.anew .input { min-height: 32px; font-size: var(--fs-sm); }
+.anew-err { color: var(--warn-t); font-size: 11.5px; }
+.anew-act { display: flex; gap: 6px; justify-content: flex-end; }
+
+/* 三节切换键（工具页） */
+.asecs { display: flex; flex-direction: column; gap: 1px; margin: 12px 16px 4px; padding: 1px 1px 2.5px 1px; background: linear-gradient(180deg, var(--key-top) 0%, var(--ink0) 55%); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%); }
+.asec { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 8px 10px; border: 0; background: var(--key); color: var(--key-fg); text-align: left; transition: background-color var(--t-fast) var(--ease-in), color var(--t-fast) var(--ease-in); }
+.asec-n { font-size: 15px; color: var(--fg3); }
+.asec-t { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.asec-t b { font-size: var(--fs-sm); font-weight: 700; color: var(--fg); }
+.asec-c { font-size: var(--fs-xs); color: var(--fg3); }
+.asec:not([aria-current]):hover { background: var(--key-hov); }
+.asec:not([aria-current]):hover .asec-t b { color: var(--fg); }
+.asec[aria-current="page"] { background: var(--sel); color: var(--on-fill); }
+.asec[aria-current="page"] .asec-n, .asec[aria-current="page"] .asec-t b, .asec[aria-current="page"] .asec-c { color: var(--on-fill); }
+
+/* 列表行 */
+.alist-body { position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; list-style: none; margin: 0; padding: 4px 0 12px; border-top: 1px solid var(--ink4); }
+.alist-body::-webkit-scrollbar { display: none; }
+.arow { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: start; column-gap: 10px; width: 100%; padding: 9px 14px 10px 10px; border: 0; background: transparent; color: var(--fg); text-align: left; border-bottom: 1px solid var(--ink3); transition: background-color var(--t-fast) var(--ease-in); }
+.arow:hover { background: var(--ink3); }
+.arow.sel { background: var(--ink4); box-shadow: inset 3px 0 0 var(--acc); }
+.arow.sel .arow-id, .arow.sel .arow-sub { color: var(--fg2); }
+.arow.bad { box-shadow: inset 3px 0 0 var(--warn); }
+.arow.bad.sel { box-shadow: inset 3px 0 0 var(--warn); }
+.arow.loose .arow-name { color: var(--fg2); }
+.arow-n { font-size: 18px; line-height: 1.2; color: var(--fg3); text-align: right; }
+.arow.sel .arow-n { color: var(--acc-t); }
+.arow-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.arow-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.arow-name { font-size: 14px; font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.arow-id { font-size: 11px; color: var(--fg3); overflow-wrap: anywhere; }
+.arow-sub { font-size: 11.5px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arow-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 1px; }
+.arow-tags .tag.line.loose { border-style: dashed; color: var(--fg2); }
+.arow-refs { font-size: 11px; color: var(--fg3); white-space: nowrap; align-self: center; }
+.arow-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+
+/* ---------- 右栏：暗面工台 ---------- */
+.apane { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: linear-gradient(180deg, var(--ink1) 0%, var(--ink0) 100%); color: var(--fg); }
+.apane > .plate-wrap { flex: none; }
+.apane-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--fg3) transparent; }
+.apane-body { display: flex; flex-direction: column; gap: 16px; padding: 20px 26px 26px; max-width: 1000px; }
+.apane .field.aname { max-width: 360px; }
+.apane-rename { min-height: 34px; font-size: 18px; font-weight: 900; max-width: 360px; }
+.plate-ren { margin-left: 10px; font-size: var(--fs-sm); font-weight: 700; color: inherit; opacity: .78; }
+.plate-ren:hover { opacity: 1; }
+.plate-name { min-width: 0; }
+
+/* 移动端才有的“← 列表” */
+.apane-back { display: none; }
+
+/* 宽屏工台里的表单：提示词框更高更宽 */
+.apane .field.prompt.wide { max-width: none; }
+.apane .field.prompt.wide textarea.input { min-height: 240px; }
+.apane textarea.input { resize: vertical; }
+
+/* 底部吸底保存栏 */
+.asave-bar { position: sticky; bottom: 0; z-index: 2; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 20px; background: var(--ink1); border-top: 1px solid var(--ink4); box-shadow: 0 -1px 0 rgba(255, 255, 255, .04); }
+.asave-bar .chk { flex: 1 1 260px; min-width: 0; }
+.asave-act { display: flex; gap: 6px; flex: none; }
+
+/* 谁在用它 */
+.aref-box { padding: 12px 14px 14px; background: var(--ink2); box-shadow: inset 3px 0 0 var(--ink5); display: flex; flex-direction: column; gap: 8px; }
+.aref-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.aref-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.aref-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 0; border-bottom: 1px dashed var(--ink4); }
+.aref-list li:last-child { border-bottom: 0; }
+.aref-name { color: var(--fg); min-height: 24px; }
+.aref-name:hover { color: var(--acc-t); }
+.aref-meta { overflow-wrap: anywhere; }
+
+/* 行内批量面板 */
+.abatch { padding: 12px 14px 14px; background: var(--ink3); box-shadow: inset 3px 0 0 var(--warn); display: flex; flex-direction: column; gap: 8px; }
+.abatch.warn { box-shadow: inset 3px 0 0 var(--warn); }
+.abatch-t { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-base); }
+.abatch-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.abatch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.abatch-row .input { flex: 1 1 240px; min-width: 0; min-height: 34px; }
+.abatch-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg2); }
+.abatch-err { color: var(--warn-t); }
+
+/* 异常预设的铭牌整块橙色（`.plate.err::before` 是一层覆盖）：工台里的铭牌没有外层定位容器，
+   内容各自定位，才不会压在橙色下面。 */
+.apane .plate-top, .apane .plate-name, .apane .plate-tags { position: relative; }
+
+/* 工台里的警示条：和弹窗里一样一道橙色边条（三套配色都用 --warn）。 */
+.apane .callout.warn { box-shadow: inset 3px 0 0 var(--warn); }
+
+/* 异常预设的错误原文 */
+.abroken { margin: 0; padding: 12px 14px; background: var(--ink2); box-shadow: inset 3px 0 0 var(--warn); color: var(--warn-t); font-size: var(--fs-sm); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+
+/* 键值工作台 */
+.akeys { display: flex; flex-direction: column; gap: 10px; }
+.akeys-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.akeys-h .chips { margin: 0; }
+.akeys-search { flex: 1 1 220px; min-width: 160px; }
+.apane .mem-list { display: flex; flex-direction: column; gap: 8px; }
+.apane .mem-ta { min-height: 120px; }
+.apane .mem-pre { max-height: 320px; }
+
+/* 工具页左栏的中转卡 */
+.arel { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; background: var(--ink2); box-shadow: inset 3px 0 0 var(--ink5); }
+.arel-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.arel-t { font-size: 11.5px; overflow-wrap: anywhere; }
+.arel-i { font-size: 11px; color: var(--fg2); overflow-wrap: anywhere; }
+.dot { width: 8px; height: 8px; flex: none; background: var(--ink4); box-shadow: inset 0 0 0 1px var(--fg3); }
+.dot.on { background: var(--acc); box-shadow: none; }
+
+/* 工具页的宽卡列表：工台里不限高，整页滚 */
+.td-list.wide { max-height: none; }
+
+/* ---------- 移动端：一次只显示一栏 ---------- */
+@media (max-width: 759px) {
+  .shell-body.asset-shell { flex-direction: column; min-height: 0; }
+  .asset-shell[data-detail="1"] .alist { display: none; }
+  .asset-shell:not([data-detail="1"]) .apane { display: none; }
+  .alist { flex: 1 1 auto; width: auto; border-right: 0; border-bottom: 1px solid var(--ink0); }
+  .alist-body { min-height: 240px; }
+  .apane { flex: 1 1 auto; }
+  .apane-back { display: inline-flex; align-items: center; gap: 5px; position: absolute; right: 12px; top: 12px; z-index: 3; min-height: 26px; padding: 0 8px; border: 0; background: var(--ink); color: var(--fg); font-size: var(--fs-sm); font-weight: 700; }
+  .apane-body { padding: 16px 16px 22px; gap: 14px; }
+  .apane .plate { padding-right: 90px; }
+  .apane .plate-act { align-items: flex-start; }
+  .apane .plate-act-row { justify-content: flex-start; }
+  .asave-bar { padding: 10px 14px; }
+  .apane .mem-ta { min-height: 96px; }
+  /* 工具页没有“列表 / 详情”两态：分节键和内容是同一屏，窄屏就上下排着都显示。 */
+  .asset-shell[data-detail="1"] .alist.tools { display: flex; flex: none; }
+  .asset-shell:not([data-detail="1"]) .apane.tools { display: flex; }
+}

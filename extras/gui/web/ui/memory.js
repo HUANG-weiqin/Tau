@@ -203,6 +203,7 @@ export function MemoryDialog({ app, onClose }) {
         </ul>
       </div>
       <div class="dlg-foot">
+        <${Pill} label="在记忆页打开" icon="arrow" title="在记忆库里看和改这个库的全部键" onClick=${() => { close(); app.openMemories(ns); }} />
         <span class="cmdline"></span>
         <${Pill} label="关闭" onClick=${close} />
       </div>

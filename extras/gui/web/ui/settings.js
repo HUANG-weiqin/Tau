@@ -195,12 +195,6 @@ export function SettingsDialog({ app, onClose }) {
           <span>人建的进程跑完一轮、或者任何进程出错，而页面不在前台时，弹一条系统通知。</span>
           ${notifyWhy !== "" && html`<span class="dnote" style="color:var(--warn-t)">${notifyWhy}</span>`}
         </div>
-
-        <${SecHead} n="05" title="工具定义" en="TOOLS" />
-        <div class="cl-days soft">
-          <${Pill} label="打开工具定义" onClick=${(/** @type {Event} */ e) => app.openDialog("tools", /** @type {Element} */ (e.currentTarget))} />
-          <span>~/.tau/tools 里已装的定义，和能一键装的工具库。</span>
-        </div>
       </div>
       <div class="dlg-foot">
         <span class="cmdline">记在 ~/.tau/extras/gui/state.json</span>

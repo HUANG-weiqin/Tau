@@ -96,7 +96,8 @@ export function SwitchModelDialog({ app, onClose }) {
               </${Fragment}>`
             : html`<${Fragment}>
                 <${SecHead} n="01" title="另一个预设" en="PRESET" right=${html`<span class="dnote" style="font-size:11px">能换的 ${others.length} 个</span>`} />
-                ${others.length === 0 && html`<div class="callout">没有别的预设能换。先在“+ 预设”里建一个。</div>`}
+                ${others.length === 0 && html`<div class="callout">没有别的预设能换。先在左侧“预设”页里建一个。</div>
+                <${Pill} size="sm" kind="accent" icon="plus" label="去预设页新建" onClick=${() => { close(); app.openPresets({ isNew: true }); }} />`}
                 <div class="pgrid">
                   ${others.map((p) => {
                     if (!p.ok) return null;

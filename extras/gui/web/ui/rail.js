@@ -6,7 +6,8 @@ import { html, Icon, Tex, pad2, tipProps, showMenu, useRef, Fragment } from "./c
  * @param {{ app: import("../app.js").App, p: import("../lib/derive.js").Project, n: number }} a
  */
 function Tile({ app, p, n }) {
-  const current = app.project?.key === p.key;
+  // 开着资产页时项目键不亮：亮的应该是那把资产键。
+  const current = app.viewKind === null && app.project?.key === p.key;
   const pinned = p.pinnedIndex >= 0;
   const badge = p.errors > 0 ? "warn" : p.running > 0 ? "" : null;
   const counts = `${p.entries.length} 个进程${p.running ? `，${p.running} 个在跑` : ""}${p.errors ? `，${p.errors} 个出错` : ""}`;
@@ -44,11 +45,28 @@ function Tile({ app, p, n }) {
   </button>`;
 }
 
+/**
+ * 一把全局资产键：预设、记忆库、工具。停在那一页时亮着（`aria-current="page"`），再点一下回项目现场。
+ * @param {{ app: import("../app.js").App, kind: "presets" | "memories" | "tools", id: string, icon: any, label: string, hint: string, hot?: boolean }} p
+ */
+function AssetKey({ app, kind, id, icon, label, hint, hot = false }) {
+  const on = app.viewKind === kind;
+  const go = () => (on ? app.closeAssetView() : kind === "presets" ? app.openPresets() : kind === "memories" ? app.openMemories() : app.openTools());
+  return html`<button type="button" id=${id} class="rail-asset" aria-current=${on ? "page" : undefined} aria-label=${`${label}，Alt+${hint}`} title=${`${label} Alt+${hint}`} onClick=${go}>
+    ${on && html`<span class="tile-bar" aria-hidden="true"></span>`}
+    <${Icon} name=${icon} size=${15} sw=${2.3} />
+    <span class="rail-asset-l">${label}</span>
+    ${hot && html`<span class="badge warn" aria-hidden="true"></span>`}
+  </button>`;
+}
+
 /** @param {{ app: import("../app.js").App }} p */
 export function Rail({ app }) {
   const { pinned, active, runningTotal } = app.rail;
   const all = app.projects.length;
   const chiefCount = app.attention.length;
+  // 有读不出来的预设文件：预设键上亮橙色角标。
+  const badPresets = app.presetList.some((p) => !p.ok);
   return html`<nav class="rail" aria-label="项目">
     <${Tex} kind="tx-hatch-d" mask="linear-gradient(transparent 55%, rgba(0,0,0,.65) 100%)" />
     <span class="rail-logo" aria-hidden="true">
@@ -69,6 +87,11 @@ export function Rail({ app }) {
           <${Icon} name="plus" size=${15} sw=${2.6} />
         </button>
       </div>
+    </div>
+    <div class="rail-assets" role="group" aria-label="全局资产">
+      <${AssetKey} app=${app} kind="presets" id="btn-view-presets" icon="layers" label="预设" hint="P" hot=${badPresets} />
+      <${AssetKey} app=${app} kind="memories" id="btn-view-memories" icon="db" label="记忆" hint="M" />
+      <${AssetKey} app=${app} kind="tools" id="btn-view-tools" icon="term" label="工具" hint="T" />
     </div>
     <div class="rail-base">
       <button type="button" id="btn-settings" class="tile set-btn" aria-haspopup="dialog" aria-label="设置，Ctrl+," title="设置 Ctrl+," onClick=${(/** @type {Event} */ e) => app.openDialog("settings", /** @type {Element} */ (e.currentTarget))}>

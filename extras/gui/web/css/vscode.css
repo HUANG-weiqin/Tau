@@ -71,3 +71,15 @@
 :root[data-theme="vscode"] .plate h1 { font-size: 26px; font-weight: 600; letter-spacing: 0; line-height: 1.2; }
 :root[data-theme="vscode"] .plate h1.small { font-size: 20px; }
 :root[data-theme="vscode"] .ctx-big { font-size: 40px; font-weight: 800; }
+
+/* 全局资产：窄条上的三把键是活动栏按钮（不带切角台阶），工台就铺在编辑器底色上。 */
+:root[data-theme="vscode"] .rail-assets { background: transparent; clip-path: none; padding: 0; gap: 2px; }
+:root[data-theme="vscode"] .rail-asset { background: transparent; box-shadow: none; }
+:root[data-theme="vscode"] .rail-asset:not([aria-current]):hover { background: var(--key-hov); }
+:root[data-theme="vscode"] .rail-asset[aria-current="page"] { background: var(--sel); box-shadow: none; }
+:root[data-theme="vscode"] .rail-asset[aria-current="page"] .tile-bar { display: none; }
+:root[data-theme="vscode"] .apane { background: var(--ink1); }
+:root[data-theme="vscode"] .asave-bar { background: var(--ink2); }
+:root[data-theme="vscode"] .asecs { background: transparent; clip-path: none; padding: 0; }
+:root[data-theme="vscode"] .asec { background: transparent; }
+:root[data-theme="vscode"] .asec[aria-current="page"] { background: var(--sel); }

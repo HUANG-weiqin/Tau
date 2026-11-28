@@ -18,8 +18,8 @@ export function NewProcDialog({ app, onClose }) {
 
   /** 用户点过的预设；没点过，每次渲染都重算默认值：预设列表是打开以后才读到的。 */
   const [clicked, setClicked] = useState(/** @type {string | null} */ (null));
-  /** 用户点过“临时 / 长期”：null 表示跟着预设走（带记忆的预设就是长期）。 */
-  const [pick, setPick] = useState(/** @type {"team" | "temp" | null} */ (props?.memory !== undefined ? "team" : null));
+  /** 用户点过“临时 / 长期”：null 表示跟着预设走（带记忆的预设就是长期）。从“+ 成员”进来时默认长期。 */
+  const [pick, setPick] = useState(/** @type {"team" | "temp" | null} */ (props?.memory !== undefined || props?.mode === "team" ? "team" : null));
   /** 记忆库名：留空就跟着预设的库走，预设也没有就用预设 ID。 */
   const [memText, setMemText] = useState(/** @type {string} */ (typeof props?.memory === "string" ? props.memory : ""));
   const [shown, setShown] = useState("");
@@ -64,7 +64,11 @@ export function NewProcDialog({ app, onClose }) {
       setBusy(false);
     }
   };
-  const newPreset = (/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget), { back: true });
+  /** 空状态：先去预设页建一个（弹窗同时关掉，回来再开新进程）。 */
+  const newPreset = (/** @type {() => void} */ close) => {
+    close();
+    app.openPresets({ isNew: true });
+  };
 
   /** 切到长期，并且用这个库。点快捷项时也换预设。 @param {import("../lib/types.js").AgentSlot} slot */
   const useSlot = (slot) => {
@@ -81,7 +85,7 @@ export function NewProcDialog({ app, onClose }) {
           <div class="dlg-foot">
             <span class="cmdline"></span>
             <${Pill} label="取消" onClick=${close} />
-            <${Pill} kind="accent" icon="plus" label="新建预设" onClick=${newPreset} />
+            <${Pill} kind="accent" icon="plus" label="新建预设" onClick=${() => newPreset(close)} />
           </div>`
         : html`<div class="dlg-body">
             <div class="usewho">

@@ -261,7 +261,7 @@ function ProcOverview({ app }) {
       <section class="isection">
         <${Sec} zh="会话快照" en="SESSION" />
         <dl class="ikv">
-          <dt>预设</dt><dd><span class="mono">${self.preset}</span></dd>
+          <dt>预设</dt><dd><button type="button" class="link mono" title="在预设页打开" onClick=${() => app.openPresets({ id: self.preset })}>${self.preset}</button></dd>
           <dt>模型</dt><dd><span class="mono">${self.model}</span></dd>
           <dt>思考</dt><dd>${frozen === null ? html`<span class="dim">不知道</span>` : frozen.thinking ? html`<span class="mono">${frozen.thinking}</span>` : html`<span class="dim">不思考</span>`}</dd>
           ${frozen?.handoff !== undefined && html`<${Fragment}><dt>换段阈值</dt><dd><span class="mono">${frozen.handoff}</span> token</dd></${Fragment}>`}
@@ -315,14 +315,12 @@ function ProjOverview({ app, status, branches }) {
   // 团队按记忆库分行（D112）：这个项目里的长期 Agent，加上界面数据记着的槽位。
   // 这里总是不过滤地算一遍：进程栏在搜索、筛选时，项目概况里的团队不该跟着藏起来。
   const teams = projectView(p, { state: app.gui, lastAt: app.lastAt, clientNow: app.now, filter: "all", query: "", titleOf: (id) => app.titleOf(id).title }).teams;
-  // 能用的通用预设：没写工作目录，哪个项目都能用。
-  const general = app.presetList.filter((x) => x.ok && x.id !== app.gui.chief && x.workdir === "");
   return html`<div class="ipage">
     <${Stats}
       items=${[
         { en: "LIVE", label: "在跑", value: p.running, unit: `/${p.entries.length}` },
         { en: "ERROR", label: "出错", value: p.errors, warn: p.errors > 0 },
-        { en: "PRESET", label: "预设", value: p.presets.length + general.length },
+        { en: "TEAM", label: "团队", value: teams.length },
       ]}
     />
     <div class="ibody">
@@ -341,18 +339,18 @@ function ProjOverview({ app, status, branches }) {
         <ul class="ipresets">
           ${teams.map(
             (t) => html`<li key=${t.memoryNs}>
-              <div class="ipreset-h"><span class="mono ipreset-id">${t.memoryNs}</span><span class="tag acc">记忆库</span>${t.memoryNs === t.presetId ? "" : html`<span class="mono dim" style="font-size:11px">预设 ${t.presetId}</span>`}<span class="dim" style="font-size:11px">${t.total} 个进程</span><button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("memory", /** @type {Element} */ (ev.currentTarget), { ns: t.memoryNs })}>记忆</button><button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("editpreset", /** @type {Element} */ (ev.currentTarget), { preset: t.presetId })}>改预设</button></div>
+              <div class="ipreset-h"><span class="mono ipreset-id">${t.memoryNs}</span><span class="tag acc">记忆库</span>${t.memoryNs === t.presetId ? "" : html`<span class="mono dim" style="font-size:11px">预设 ${t.presetId}</span>`}<span class="dim" style="font-size:11px">${t.total} 个进程</span><button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("memory", /** @type {Element} */ (ev.currentTarget), { ns: t.memoryNs })}>记忆</button><button type="button" class="link ilink" onClick=${() => app.openPresets({ id: t.presetId })}>预设</button></div>
             </li>`,
           )}
         </ul>
       </section>
       <section class="isection">
-        <${Sec} zh="预设" en="PRESETS" right=${p.presets.length + general.length} />
-        ${p.presets.length + general.length === 0 && html`<${Note}>这个项目还没有能用的预设。<//>`}
+        <${Sec} zh="预设" en="PRESETS" right=${html`<button type="button" class="link ilink" title="在预设页看全部预设" onClick=${() => app.openPresets()}>全部预设 →</button>`} />
+        ${p.presets.length === 0 && html`<${Note}>没有绑定到这个项目的专属预设，可直接用通用预设。<//>`}
         <ul class="ipresets">
-          ${[...p.presets, ...general].map(
+          ${p.presets.map(
             (pr) => html`<li key=${pr.id}>
-              <div class="ipreset-h"><span class="mono ipreset-id">${pr.id}</span><span class=${`tag ${pr.workdir === "" ? "line" : "acc"}`}>${pr.workdir === "" ? "通用预设" : "这个项目"}</span><span class=${`tag ${pr.memory ? "acc" : "line"}`}>${pr.memory ? "带记忆" : "不带记忆"}</span>${pr.memory && html`<button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("memory", /** @type {Element} */ (ev.currentTarget), { ns: pr.memoryNs ?? pr.id })}>记忆</button>`}<button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("editpreset", /** @type {Element} */ (ev.currentTarget), { preset: pr.id })}>改预设</button><${LegacyMark} app=${app} pr=${pr} /></div>
+              <div class="ipreset-h"><span class="mono ipreset-id">${pr.id}</span><span class=${`tag ${pr.workdir === "" ? "line" : "acc"}`}>${pr.workdir === "" ? "通用预设" : "这个项目"}</span><span class=${`tag ${pr.memory ? "acc" : "line"}`}>${pr.memory ? "带记忆" : "不带记忆"}</span>${pr.memory && html`<button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("memory", /** @type {Element} */ (ev.currentTarget), { ns: pr.memoryNs ?? pr.id })}>记忆</button>`}<button type="button" class="link ilink" onClick=${() => app.openPresets({ id: pr.id })}>在预设页打开</button><${LegacyMark} app=${app} pr=${pr} /></div>
               <dl class="ikv small"><dt>模型</dt><dd><span class="mono">${pr.model}</span>${pr.thinking ? html` <span class="tag line">${pr.thinking}</span>` : ""}</dd>${pr.memoryNs !== undefined ? html`<dt>记忆库</dt><dd><span class="mono">${pr.memoryNs}</span></dd>` : ""}<dt>工具</dt><dd><${ToolTags} tools=${pr.tools} defs=${app.defs} /></dd></dl>
             </li>`,
           )}

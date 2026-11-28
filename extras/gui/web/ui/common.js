@@ -89,6 +89,11 @@ const ICONS = {
   sliders: ["M4 7h8", "M18 7h2", "circle:15:7:2.5", "M4 17h2", "M12 17h8", "circle:9:17:2.5"],
   info: ["M12 11v6", "M12 7v1", "M3 3h18v18H3z"],
   warn: ["M12 4l9 16H3z", "M12 10v5", "M12 17.5v.5"],
+  // 全局资产：预设（三层叠放）、记忆库（分格的库）、复制（两张纸）、返回（左箭头）。
+  layers: ["M9 3h12v4H9z", "M5 10h12v4H5z", "M3 17h12v4H3z"],
+  db: ["M4 5h16v14H4z", "M4 10h16", "M4 15h16"],
+  copy: ["M8 8h12v12H8z", "M4 16V4h12"],
+  back: ["M20 12H5", "M11 6l-6 6 6 6"],
 };
 
 /**
@@ -388,4 +393,39 @@ export function SecHead({ n, title, en, right }) {
   return html`<h3 class="sec-head">
     ${n && html`<span class="num acc-fg">${n}</span>`}<span>${title}</span><span class="label dim">${en}</span><span class="sep"></span>${right}
   </h3>`;
+}
+
+/**
+ * 移动端整页工台的详情态：标记挂在 `.asset-shell`（`.shell-body`）上，三个管理页共用一套显隐规则。
+ * 宽屏不看这个标记。卸载时摘掉，回到项目页不留痕。
+ * @param {boolean} detail
+ */
+export function useShellDetail(detail) {
+  useEffect(() => {
+    const el = document.querySelector(".asset-shell");
+    if (!el) return;
+    if (detail) el.setAttribute("data-detail", "1");
+    else el.removeAttribute("data-detail");
+    return () => void el.removeAttribute("data-detail");
+  }, [detail]);
+}
+
+/**
+ * 整页工台顶上的铭牌：左边一块（标签、标题、路径和标签组），右边是动作和仪表。
+ * 和进程、项目那两块同一套样式（main.css 的 `.plate-wrap`），移动端左上多一个“← 列表”。
+ * @param {{ tag: string, warn?: boolean, title: any, sub?: any, tags?: [string, string][], right?: any, actions?: any, back?: () => void }} p
+ */
+export function Plate({ tag, warn = false, title, sub, tags = [], right = null, actions = null, back }) {
+  return html`<section class=${`plate-wrap ${warn ? "err" : ""}`}>
+    <div class=${`plate ${warn ? "err" : ""}`}>
+      ${back && html`<button type="button" class="apane-back" aria-label="回到列表" onClick=${back}><${Icon} name="back" size=${13} sw=${2.8} />列表</button>`}
+      <div class="plate-top"><span class=${`tag ${warn ? "warn" : ""}`}>${tag}</span></div>
+      <div class="plate-name"><h1 class="small">${title}</h1>${sub !== undefined && sub !== null && sub !== "" && html`<span class="plate-id">${sub}</span>`}</div>
+      ${tags.length > 0 && html`<dl class="plate-tags">${tags.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd class="mono">${v}</dd></div>`)}</dl>`}
+    </div>
+    <div class="plate-r">
+      ${right}
+      ${actions !== null && html`<div class="plate-act">${actions}</div>`}
+    </div>
+  </section>`;
 }

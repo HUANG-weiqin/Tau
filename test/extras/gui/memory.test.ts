@@ -8,7 +8,12 @@ import { createModels } from "@earendil-works/pi-ai";
 import { sqliteMemory } from "../../../src/memory/kv.ts";
 import { serve } from "../../../src/server/serve.ts";
 import { createBridge } from "../../../extras/gui/bridge/server.ts";
-import { afterConflict, byKeyBytes, dayOf, deleteOp, editDirty, editError, editOf, interpretWrite, isLong, newEdit, overText, preview, setOp, sortEntries, utf8Bytes } from "../../../extras/gui/web/lib/memory.js";
+import { afterConflict, batchDeleteOps, buildVaults, byKeyBytes, dayOf, deleteOp, editDirty, editError, editOf, filterEntries, filterVaults, interpretWrite, isLong, isTmpKey, MEMORY_VIEW_MAX_BYTES, migrateAgents, migrateOps, newEdit, overText, preview, setOp, sortEntries, utcDayOf, utf8Bytes, vaultCounts, viewBytes } from "../../../extras/gui/web/lib/memory.js";
+import { MEMORY_VIEW_MAX_BYTES as KERNEL_VIEW_MAX_BYTES } from "../../../src/kernel/tools.ts";
+import { utcDate } from "../../../src/memory/kv.ts";
+import { tempDb } from "../../store/fixtures.ts";
+import { normalizeState } from "../../../extras/gui/web/lib/state.js";
+import { buildEntries } from "../../../extras/gui/web/lib/derive.js";
 
 const E = (key: string, value = "v", version = 1, brief = `${key} 的摘要`, updated = new Date(2026, 10, 19, 12).getTime()) => ({ key, value, version, brief, updated });
 
@@ -185,4 +190,307 @@ test("memory: 经桥读写真的服务：新键、改、冲突不覆盖、删；
   const big = interpretWrite(await write(setOp("proj", { ...newEdit(), key: "big", draft: "字".repeat(2000), brief: "x" })));
   assert.equal(big.kind, "over");
   if (big.kind === "over") assert.equal(big.over, "value");
+});
+
+// ---------- 视图大小：对着真的内核算 ----------
+
+type MemEntry = { key: string; value: string; brief: string; updated: number; version: number };
+
+test("memory: 视图上限和内核一致（页面提前算的数和内核拒绝的数一样）", () => {
+  assert.equal(MEMORY_VIEW_MAX_BYTES, KERNEL_VIEW_MAX_BYTES);
+  assert.equal(MEMORY_VIEW_MAX_BYTES, 32768);
+});
+
+test("memory: utcDayOf 和内核的视图日期一样，都按 UTC", () => {
+  const now = Date.UTC(2026, 10, 19, 23, 30);
+  assert.equal(utcDayOf(now), "2026-11-19");
+  assert.equal(utcDayOf(now), utcDate(now));
+  // 本地日期在 UTC 前后一天的时段，仍写 UTC 的那一天。
+  assert.equal(utcDayOf(Date.UTC(2026, 0, 1, 0, 0, 0)), "2026-01-01");
+  assert.equal(utcDayOf(0), "1970-01-01");
+});
+
+test("memory: viewBytes 和真库的 view(ns) 字节数一致：空库、中文、换行、引号、顺序打乱", (t) => {
+  const memory = sqliteMemory(tempDb(t));
+  const ns = "proj";
+  const bytes = (entries: MemEntry[]) => Buffer.byteLength(memory.view(ns), "utf8") === viewBytes(entries);
+  // 空库两边都是 0。
+  assert.equal(memory.view(ns), "");
+  assert.equal(viewBytes([]), 0);
+  assert.equal(viewBytes(memory.entries(ns)), 0);
+
+  const now = Date.UTC(2026, 10, 19, 23, 30);
+  const rows: [string, string, string][] = [
+    ["a", "短", "短摘要"],
+    ["中文键", "带换行的\n值", "摘要\n也有换行"],
+    ['带"引号"的键', '竖线|和"引号"', '摘要"一"'],
+    ["tmp.x", "", "空的临时"],
+    ["～全角", "字".repeat(100), "很长的值"],
+    ["\u{10000}", "x", "四个字节的字符"],
+  ];
+  for (const [key, value, brief] of rows) {
+    assert.equal(memory.set(ns, key, { value, brief, now }, null).ok, true);
+    // 每加一个键都跟着变。
+    assert.equal(viewBytes(memory.entries(ns)), Buffer.byteLength(memory.view(ns), "utf8"));
+  }
+  const entries = memory.entries(ns);
+  assert.ok(bytes(entries));
+  // 顺序打乱也一样：视图按键的字节序，不按传进来的顺序。
+  assert.equal(viewBytes([...entries].reverse()), Buffer.byteLength(memory.view(ns), "utf8"));
+  assert.equal(viewBytes(sortEntries([...entries])), Buffer.byteLength(memory.view(ns), "utf8"));
+  // 视图里只写值的字节数，不写值本身：换成长短一样、位数不变的值，视图一个字节都不变。
+  const one = entries.find((e) => e.key === "a")!;
+  const before = viewBytes(entries);
+  const swap = (value: string) => viewBytes([...entries.filter((e) => e.key !== "a"), { ...one, value }]);
+  assert.equal(swap("更长"), before);
+  // 字节数从 1 位变 2 位，视图多一个字符。
+  assert.equal(swap("x".repeat(10)), before + 1);
+});
+
+// ---------- 筛选和批量操作 ----------
+
+test("memory: tmp. 开头的键是临时记忆", () => {
+  assert.equal(isTmpKey("tmp.123"), true);
+  assert.equal(isTmpKey("tmp."), true);
+  assert.equal(isTmpKey("tmp"), false);
+  assert.equal(isTmpKey("TMP.1"), false, "大小写算不同的键");
+  assert.equal(isTmpKey("x.tmp.1"), false);
+  assert.equal(isTmpKey(""), false);
+});
+
+test("memory: 按长期/临时筛选，搜索键、摘要和值", () => {
+  const entries = [E("城市", "上海", 1, "住在哪"), E("tmp.1", "临时", 2, "笔记"), E("Tmp.大写", "x", 3, "别的"), E("键", "带 北京 的值", 4, "摘要")];
+  const keys = (q: string, kind: Parameters<typeof filterEntries>[2]) => filterEntries(entries, q, kind).map((e) => e.key);
+  assert.deepEqual(keys("", "all"), ["城市", "tmp.1", "Tmp.大写", "键"]);
+  assert.deepEqual(keys("", "long"), ["城市", "Tmp.大写", "键"]);
+  assert.deepEqual(keys("", "tmp"), ["tmp.1"]);
+  // 搜索不分大小写，前后空白不算。
+  assert.deepEqual(keys("  城市 ", "all"), ["城市"]);
+  assert.deepEqual(keys("上海", "all"), ["城市"], "值也搜");
+  assert.deepEqual(keys("住在", "all"), ["城市"], "摘要也搜");
+  assert.deepEqual(keys("TMP", "all"), ["tmp.1", "Tmp.大写"], "键不分大小写");
+  assert.deepEqual(keys("北京", "long"), ["键"]);
+  assert.deepEqual(keys("北京", "tmp"), []);
+  // 不改原数组。
+  const input = [E("tmp.1"), E("a")];
+  filterEntries(input, "", "long");
+  assert.deepEqual(input.map((e) => e.key), ["tmp.1", "a"]);
+});
+
+test("memory: 批量删和搬家/复制都是整批一个事务的 ops", () => {
+  const entries = [E("a", "va", 3), E("b", "vb", 4, "乙")];
+  assert.deepEqual(batchDeleteOps("proj", entries), [
+    { kind: "delete", ns: "proj", key: "a", expected: 3 },
+    { kind: "delete", ns: "proj", key: "b", expected: 4 },
+  ]);
+  assert.deepEqual(batchDeleteOps("proj", []), []);
+  // 复制：目标库写成新键（expected: null，撞上同名键就冲突），源库不动。
+  assert.deepEqual(migrateOps("a", "b", entries, false), [
+    { kind: "set", ns: "b", key: "a", value: "va", brief: "a 的摘要", expected: null },
+    { kind: "set", ns: "b", key: "b", value: "vb", brief: "乙", expected: null },
+  ]);
+  // 搬家：复制完再删源库的。
+  const move = migrateOps("a", "b", entries, true);
+  assert.equal(move.length, 4);
+  assert.deepEqual(move.slice(2), [
+    { kind: "delete", ns: "a", key: "a", expected: 3 },
+    { kind: "delete", ns: "a", key: "b", expected: 4 },
+  ]);
+});
+
+test("memory: 搬家时槽位跟着换库；同一项目已有新库槽位时保留原有的、不重复", () => {
+  const slot = (workdir: string, memory: string, preset = "p") => ({ workdir, memory, preset });
+  // 换库名：一条一条改过去。
+  assert.deepEqual(migrateAgents([slot("E:/a", "old"), slot("E:/b", "old")], "old", "new"), [slot("E:/a", "new"), slot("E:/b", "new")]);
+  // 这个项目本来就有新库的槽位：保留原来那条（预设也按它的），旧的那条丢掉。
+  assert.deepEqual(migrateAgents([slot("E:/a", "old", "p1"), slot("E:/a", "new", "p2")], "old", "new"), [slot("E:/a", "new", "p2")]);
+  // 同一个项目的两条旧槽位只会留一条：不能变成两条一模一样的 (目录, 库)。
+  assert.deepEqual(migrateAgents([slot("E:/a", "old", "p1"), slot("E:/a", "old", "p2")], "old", "new"), [slot("E:/a", "new", "p1")]);
+  // 路径不分大小写和斜杠方向：`E:\\A` 和 `e:/a` 是同一个项目。
+  assert.deepEqual(migrateAgents([slot("E:\\A", "old", "p1"), slot("e:/a", "new", "p2")], "old", "new"), [slot("e:/a", "new", "p2")]);
+  // 别的库、别的项目的槽位原样留着，顺序不变。
+  const keep = [slot("E:/a", "other"), slot("E:/b", "old")];
+  assert.deepEqual(migrateAgents(keep, "old", "new"), [slot("E:/a", "other"), slot("E:/b", "new")]);
+  // 不改原数组。
+  assert.equal(keep[1]!.memory, "old");
+  assert.deepEqual(migrateAgents([], "old", "new"), []);
+});
+
+// ---------- 库的列表 ----------
+
+test("memory: 库列表合并五个来源，按名字排，不随挂载态跳动", () => {
+  const self = (id: string, memory: string) => ({ id, preset: "p", memory, model: "m/x", phase: { tag: "idle" as const }, age: 0 });
+  const entries = buildEntries(
+    {
+      p1: { self: self("p1", "研究") as any, createdAt: 0, segmentStartedAt: null, seenAt: 0 },
+      p2: { self: self("p2", "研究") as any, createdAt: 0, segmentStartedAt: null, seenAt: 0 },
+    },
+    // 快照来自 inspect：记忆库挂在会话里。
+    normalizeState({ names: { 研究: "研究助手", 孤儿: "没人用的" } }),
+    { p1: { workdir: "E:/w1", tools: [], memory: true, memoryNs: "研究" }, p2: { workdir: "E:/w1/sub", tools: [], memory: true, memoryNs: "研究" } },
+  ).entries;
+  const state = normalizeState({
+    names: { 研究: "研究助手", 孤儿: "没人用的" },
+    agents: [{ workdir: "E:/w2", memory: "槽库", preset: "p" }],
+  });
+  const presets = [
+    { id: "a", ok: true as const, workdir: "", model: "m/x", tools: ["memory"], memory: true, memoryNs: "笔记" },
+    { id: "b", ok: true as const, workdir: "E:/w1", model: "m/x", tools: ["memory"], memory: true, memoryNs: "研究" },
+    { id: "c", ok: false as const, error: "读不出来" },
+  ];
+  const vaults = buildVaults({ namespaces: ["研究", "孤儿"], entries, presets, state, extraNs: ["刚建的"] });
+  const ids = vaults.map((v) => v.ns);
+  // 按显示名升序：槽库、笔记、刚建的、研究助手、没人用的（没有名字的用库名）。
+  assert.deepEqual(ids, ["槽库", "笔记", "刚建的", "研究", "孤儿"].sort((a, b) => {
+    const n = (ns: string) => vaults.find((v) => v.ns === ns)!.name;
+    return n(a) < n(b) ? -1 : n(a) > n(b) ? 1 : a < b ? -1 : 1;
+  }));
+  const by = new Map(vaults.map((v) => [v.ns, v]));
+  // 有键的库才有 hasData；刚建的空库、只有预设引用的库都没有。
+  assert.equal(by.get("研究")!.hasData, true);
+  assert.equal(by.get("孤儿")!.hasData, true);
+  assert.equal(by.get("刚建的")!.hasData, false);
+  assert.equal(by.get("笔记")!.hasData, false);
+  // 显示名：记过的名字、槽位名、库名。
+  assert.equal(by.get("研究")!.name, "研究助手");
+  assert.equal(by.get("槽库")!.name, "槽库");
+  assert.equal(by.get("刚建的")!.name, "刚建的");
+  // 挂载：进程、槽位、预设任一。
+  assert.equal(by.get("研究")!.mounted, true);
+  assert.equal(by.get("槽库")!.mounted, true);
+  assert.equal(by.get("笔记")!.mounted, true);
+  assert.equal(by.get("刚建的")!.mounted, false);
+  assert.equal(by.get("孤儿")!.mounted, false);
+  // 进程、预设、工作目录（按路径去重）。
+  assert.deepEqual(by.get("研究")!.procs.map((e) => e.id), ["p1", "p2"]);
+  assert.deepEqual(by.get("研究")!.presetIds, ["b"]);
+  assert.deepEqual(by.get("研究")!.workdirs, ["E:/w1", "E:/w1/sub"]);
+  assert.deepEqual(by.get("槽库")!.slots.map((a) => a.workdir), ["E:/w2"]);
+  assert.deepEqual(by.get("槽库")!.workdirs, ["E:/w2"]);
+  assert.deepEqual(by.get("笔记")!.presetIds, ["a"]);
+  assert.deepEqual(by.get("笔记")!.procs, []);
+  assert.deepEqual(by.get("孤儿")!.presetIds, []);
+  // 进程按出错、在跑优先再按 ID；已经空的来源不生成行；预设也能按表传。
+  const withStatus = buildVaults({ namespaces: [], entries: [...entries, ...buildEntries({ p3: { self: { ...self("p3", "研究"), phase: { tag: "idle", ended: { error: "炸了" } } } as any, createdAt: 0, segmentStartedAt: null, seenAt: 0 } }, state, { p3: { workdir: "E:/w3", tools: [], memory: true, memoryNs: "研究" } }).entries], presets: {}, state, extraNs: [] });
+  assert.deepEqual(withStatus.map((v) => v.ns), ["槽库", "研究"]);
+  assert.deepEqual(withStatus[1]!.procs.map((e) => [e.id, e.status]), [["p3", "error"], ["p1", "fresh"], ["p2", "fresh"]]);
+  assert.deepEqual(buildVaults({ namespaces: [], entries: [], presets: [], state: normalizeState({}) }), []);
+});
+
+test("memory: 库的计数和筛选", () => {
+  const vaults = buildVaults({
+    namespaces: ["有键"],
+    entries: [],
+    presets: [],
+    state: normalizeState({ names: { 有键: "有键的库" }, agents: [{ workdir: "E:/work-one", memory: "挂在槽位", preset: "p" }] }),
+    extraNs: ["没人用"],
+  });
+  assert.deepEqual(vaultCounts(vaults), { all: 3, mounted: 1, orphan: 2 });
+  assert.deepEqual(vaultCounts([]), { all: 0, mounted: 0, orphan: 0 });
+  const ids = (f: Parameters<typeof filterVaults>[1], q = "") => filterVaults(vaults, f, q).map((v) => v.ns);
+  assert.deepEqual(ids("all"), ["有键", "挂在槽位", "没人用"].sort((a, b) => {
+    const n = (ns: string) => vaults.find((v) => v.ns === ns)!.name;
+    return n(a) < n(b) ? -1 : n(a) > n(b) ? 1 : a < b ? -1 : 1;
+  }));
+  assert.deepEqual(ids("mounted"), ["挂在槽位"]);
+  assert.deepEqual(ids("orphan"), ["有键", "没人用"].sort((a, b) => (a < b ? -1 : 1)));
+  // 搜索库名、显示名、工作目录；不分大小写，空白不算。
+  assert.deepEqual(ids("all", "没人"), ["没人用"]);
+  assert.deepEqual(ids("all", " 有键的库 "), ["有键"]);
+  assert.deepEqual(ids("all", "e:/WORK-one"), ["挂在槽位"]);
+  assert.deepEqual(ids("all", "p"), []);
+  assert.deepEqual(ids("orphan", "有键"), ["有键"]);
+  assert.deepEqual(ids("mounted", "有键"), []);
+});
+
+// ---------- 经桥对着真的服务：列库、整批删、复制、搬家、回滚 ----------
+
+test("memory: 经桥列库、整批删 tmp.*、清空一个库、复制、搬家、重名整批回滚", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tau-gui-mem-batch-"));
+  mkdirSync(join(dir, "presets"));
+  const pipe = `\\\\.\\pipe\\tau-test-gui-mem-batch-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  const svc = await serve({ pipe, dbPath: join(dir, "tau.db"), presetsDir: join(dir, "presets"), toolsDir: join(dir, "tools"), models: createModels(), memory: sqliteMemory });
+  const bridge = await createBridge({ port: 0, home: join(dir, "home"), pipe });
+  t.after(async () => {
+    await bridge.close();
+    await svc.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const tau = async (body: unknown): Promise<any[]> => {
+    const res = await fetch(`http://127.0.0.1:${bridge.port}/api/tau`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return (await res.text()).split("\n").filter((l) => l !== "").map((l) => JSON.parse(l));
+  };
+  const namespaces = async (): Promise<string[]> => {
+    const [line] = await tau({ op: "memory" });
+    assert.equal(line.type, "namespaces");
+    return line.ns as string[];
+  };
+  const read = async (ns: string): Promise<MemEntry[]> => {
+    const [line] = await tau({ op: "memory", ns });
+    assert.equal(line.type, "memory");
+    return line.entries as MemEntry[];
+  };
+  const write = async (ops: unknown[]) => (await tau({ op: "memory_write", ops }))[0];
+  const put = async (ns: string, key: string, value: string, brief: string) => {
+    const r = await write([setOp(ns, { ...newEdit(), key, draft: value, brief })]);
+    assert.equal(r.type, "memory_written", `写 ${ns}/${key} 没成功：${JSON.stringify(r)}`);
+  };
+  const update = async (ns: string, key: string, value: string, brief: string) => {
+    const cur = (await read(ns)).find((e) => e.key === key);
+    assert.ok(cur, `没有 ${ns}/${key}`);
+    const r = await write([setOp(ns, { ...editOf(cur), draft: value, brief })]);
+    assert.equal(r.type, "memory_written", `改 ${ns}/${key} 没成功：${JSON.stringify(r)}`);
+  };
+  const values = (entries: MemEntry[]) => Object.fromEntries(entries.map((e) => [e.key, e.value]));
+
+  // 一个键都没有时列表是空的。
+  assert.deepEqual(await namespaces(), []);
+
+  await put("a", "k1", "一", "第一条");
+  await put("a", "k2", "二", "第二条");
+  await put("a", "tmp.1", "临时", "临时笔记");
+  await put("a", "tmp.2", "也临时", "临时笔记二");
+  assert.deepEqual(await namespaces(), ["a"]);
+  // 空库不在列表里。
+  assert.deepEqual(await read("b"), []);
+  assert.deepEqual(await namespaces(), ["a"]);
+
+  // 整批删 tmp.*：一个事务，版本号都对得上。
+  const before = await read("a");
+  const tmps = filterEntries(before, "", "tmp");
+  assert.deepEqual(tmps.map((e) => e.key), ["tmp.1", "tmp.2"]);
+  assert.equal((await write(batchDeleteOps("a", tmps))).type, "memory_written");
+  assert.deepEqual(Object.keys(values(await read("a"))), ["k1", "k2"]);
+  // 版本号旧了就整批回滚：一个都不删。
+  const stale = await write(batchDeleteOps("a", tmps));
+  assert.equal(stale.type, "memory_rejected");
+  assert.deepEqual(Object.keys(values(await read("a"))), ["k1", "k2"]);
+
+  // 复制到 b：b 拿到同样的键值，a 不动。
+  assert.equal((await write(migrateOps("a", "b", await read("a"), false))).type, "memory_written");
+  assert.deepEqual(values(await read("b")), { k1: "一", k2: "二" });
+  assert.deepEqual(values(await read("a")), { k1: "一", k2: "二" });
+  assert.deepEqual(await namespaces(), ["a", "b"]);
+
+  // 搬家 b → c：b 空了，从列表里消失。
+  assert.equal((await write(migrateOps("b", "c", await read("b"), true))).type, "memory_written");
+  assert.deepEqual(values(await read("c")), { k1: "一", k2: "二" });
+  assert.deepEqual(await read("b"), []);
+  assert.deepEqual(await namespaces(), ["a", "c"]);
+
+  // 目标库有重名键：整批回滚，源库和目标库都不动。
+  await update("a", "k1", "新的", "改过了");
+  assert.deepEqual(values(await read("a")), { k1: "新的", k2: "二" });
+  const clash = await write(migrateOps("a", "c", await read("a"), true));
+  assert.equal(clash.type, "memory_rejected");
+  assert.equal(clash.index, 0, "撞在第 0 条");
+  assert.deepEqual(values(await read("c")), { k1: "一", k2: "二" }, "目标库原样");
+  assert.deepEqual(values(await read("a")), { k1: "新的", k2: "二" }, "源库完好，没被删");
+
+  // 清空一个库：整批删完，库从列表里消失。
+  assert.equal((await write(batchDeleteOps("a", await read("a")))).type, "memory_written");
+  assert.deepEqual(await read("a"), []);
+  assert.deepEqual(await namespaces(), ["c"]);
+  assert.equal((await write(batchDeleteOps("c", await read("c")))).type, "memory_written");
+  assert.deepEqual(await namespaces(), []);
 });

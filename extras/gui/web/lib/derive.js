@@ -341,6 +341,19 @@ export function railSections(projects, entries, state) {
 
 /** @typedef {"all" | "running" | "error"} Filter */
 
+/** @param {Entry} e */
+function statusRank(e) {
+  return e.status === "error" ? 0 : e.status === "running" ? 1 : 2;
+}
+
+/**
+ * 一个列表里进程的排法：出错的、在跑的排前面，其余最后；同一档按 ID。只看状态不看动静，列表不跳动。
+ * @param {Entry} a @param {Entry} b
+ */
+export function byAttention(a, b) {
+  return statusRank(a) - statusRank(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** @param {Entry[]} entries @returns {{ all: number, running: number, error: number }} */
 export function filterCounts(entries) {
   return { all: entries.length, running: entries.filter((e) => e.status === "running").length, error: entries.filter((e) => e.status === "error").length };

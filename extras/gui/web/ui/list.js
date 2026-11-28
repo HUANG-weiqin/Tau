@@ -3,7 +3,7 @@
 import { html, projTitle, Icon, Tex, Lamp, pad2, Pill, showMenu, useRef, useState, useEffect, useLayoutEffect } from "./common.js";
 import { formatAgo, formatDuration, contextPercent } from "../lib/format.js";
 import { removeAgent } from "../lib/state.js";
-import { askRemove, askDeletePreset } from "./remove.js";
+import { askRemove } from "./remove.js";
 
 const FILTERS = /** @type {const} */ ([
   ["all", "全部"],
@@ -71,11 +71,11 @@ function Ruler({ scrollRef, sig }) {
   </div>`;
 }
 
-/** 右键菜单。`edit` 有就多一项“改预设”（常驻团队的行）。 @param {string} id @param {((row: Element) => void) | null} [edit] */
-const processMenu = (id, edit = null) => (/** @type {MouseEvent} */ ev) => {
+/** 右键菜单。`preset` 有就多一项“在预设页打开”（常驻团队的行）。 @param {string} id @param {(() => void) | null} [preset] */
+const processMenu = (id, preset = null) => (/** @type {MouseEvent} */ ev) => {
   ev.preventDefault();
   const row = /** @type {Element} */ (ev.currentTarget);
-  showMenu(ev.clientX, ev.clientY, [...(edit ? [{ label: "改预设", run: () => edit(row) }] : []), { label: "删除这个进程", run: () => askRemove(id, row) }]);
+  showMenu(ev.clientX, ev.clientY, [...(preset ? [{ label: "在预设页打开", run: preset }] : []), { label: "删除这个进程", run: () => askRemove(id, row) }]);
 };
 
 /** 组头：粘在顶上。 */
@@ -99,7 +99,7 @@ function TeamRow({ app, e, n, t, nested = false, tag }) {
   const sub = nested ? e.id : e.memoryNs !== null && e.memoryNs !== e.preset ? `${e.memoryNs} · ${e.preset}` : e.preset;
   const pct = contextPercent(e.self.context);
   const wait = e.status === "error" || e.status === "running";
-  return html`<button type="button" class=${`row team ${nested ? "nested" : ""}`} data-st=${e.status} aria-current=${cur ? "true" : undefined} onClick=${() => app.focusProcess(e.id)} onContextMenu=${processMenu(e.id, (row) => app.openDialog("editpreset", row, { preset: e.preset }))}>
+  return html`<button type="button" class=${`row team ${nested ? "nested" : ""}`} data-st=${e.status} aria-current=${cur ? "true" : undefined} onClick=${() => app.focusProcess(e.id)} onContextMenu=${processMenu(e.id, () => app.openPresets({ id: e.preset }))}>
     ${nested && html`<span class="tl" aria-hidden="true"></span>`}
     ${cur && html`<span class="rbar" aria-hidden="true"></span>`}
     <span class="num rn">${n}</span>
@@ -129,13 +129,10 @@ function TeamGroup({ app, t, i, searching }) {
   if (!cur) {
     const del = (/** @type {MouseEvent} */ ev) => {
       ev.preventDefault();
-      if (t.presetId === app.gui.chief) return;
-      const row = /** @type {Element} */ (ev.currentTarget);
       const workdir = app.project?.path ?? "";
       showMenu(ev.clientX, ev.clientY, [
         ...(t.fromSlot && workdir !== "" ? [{ label: "从本项目移除", run: () => app.setGui((g) => removeAgent(g, workdir, t.memoryNs)) }] : []),
-        { label: "改预设", run: () => app.openDialog("editpreset", row, { preset: t.presetId }) },
-        { label: "删除这个预设", run: () => askDeletePreset(t.presetId, row) },
+        { label: "在预设页打开", run: () => app.openPresets({ id: t.presetId }) },
       ]);
     };
     return html`<button type="button" class="row team empty" onContextMenu=${del} onClick=${(/** @type {Event} */ ev) => app.openDialog("newproc", /** @type {Element} */ (ev.currentTarget), { preset: t.presetId, memory: t.memoryNs })}>
@@ -234,7 +231,7 @@ export function ProcList({ app }) {
     <div class="plist-body">
       <div class="plist-scroll" ref=${scroll}>
         ${(hasTeam || app.filter === "all") && html`<${GroupHead} title="常驻团队" en="TEAM" count=${pad2(view.teams.length)}>
-          <button type="button" id="btn-newpreset" class="gbtn" aria-haspopup="dialog" onClick=${(/** @type {Event} */ e) => app.openDialog("newpreset", /** @type {Element} */ (e.currentTarget))}><${Icon} name="plus" size=${14} sw=${2.4} />预设</button>
+          <button type="button" id="btn-newmember" class="gbtn" aria-haspopup="dialog" onClick=${(/** @type {Event} */ e) => app.openDialog("newproc", /** @type {Element} */ (e.currentTarget), { mode: "team" })}><${Icon} name="plus" size=${14} sw=${2.4} />成员</button>
         </${GroupHead}>`}
         ${view.teams.map((t, i) => html`<${TeamGroup} key=${t.memoryNs} app=${app} t=${t} i=${i} searching=${searching} />`)}
         ${view.teams.length === 0 && app.filter === "all" && !searching && html`<div class="hint">这个项目里还没有长期 Agent。点“新进程”，选一个预设和记忆库。</div>`}
