@@ -28,7 +28,7 @@ if ($Service) {
 }
 # 桥放在最后：界面是经桥发来这条重启的，桥一停，这个脚本就是最后一个还在跑的。
 if ($Bridge) {
-  $extra = if ($BridgeArgs -ne '') { $BridgeArgs } else { "--port $Port" }
+  $extra = if ($BridgeArgs -ne '') { $BridgeArgs } else { Get-BridgeArgs }
   if ($BridgePid -gt 0) { Stop-Process -Id $BridgePid -Force -ErrorAction SilentlyContinue }
   else { Stop-Node (Find-Node 'gui[\\/]bridge[\\/]main\.ts') }
   Wait-For { Test-Port } $false '旧桥的端口还占着'

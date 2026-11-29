@@ -38,6 +38,20 @@ function Start-Clean($name, $script, $extra) {
   [System.Diagnostics.Process]::Start($psi) | Out-Null
 }
 
+# 桥的默认参数。装了 Tailscale，就把本机的 Tailscale 名字加进 --host：手机经 tailscale serve 打开页面时，Host 是这个名字。
+function Get-BridgeArgs {
+  $a = "--port $($script:Port)"
+  $ts = Get-Command tailscale -ErrorAction SilentlyContinue
+  $exe = if ($ts) { $ts.Source } else { Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe' }
+  if (Test-Path $exe) {
+    try {
+      $name = ((& $exe status --json | Out-String | ConvertFrom-Json).Self.DNSName).TrimEnd('.')
+      if ($name -match '^[A-Za-z0-9.-]+$') { $a += " --host $name" }
+    } catch {}
+  }
+  $a
+}
+
 function Test-Pipe { Test-Path '\\.\pipe\tau' }
 function Test-Port {
   $c = New-Object System.Net.Sockets.TcpClient

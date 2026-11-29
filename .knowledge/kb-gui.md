@@ -49,7 +49,7 @@
 - 桥：`node extras/gui/bridge/main.ts`。选项：
   - `--port`：默认 4317。只在 `127.0.0.1` 上监听。
   - `--home`：默认 `~/.tau`。测试用临时目录。
-  - `--host`：额外认的 `Host` 名字，可以写多次，给 Tailscale 用。
+  - `--host`：额外认的 `Host` 名字，可以写多次，给 Tailscale 用。`start.ps1` 和 `restart.ps1` 起桥时，默认参数由 `cleanenv.ps1` 的 `Get-BridgeArgs` 算：装了 Tailscale，就从 `tailscale status --json` 取本机名字，加一个 `--host`。
   - 凭据文件默认 `<home>/auth.json`（`~/.tau/auth.json`），路径是 `createBridge` 的选项 `authFile`，没有命令行参数；测试用临时文件。桥用 `extras/auth/store.ts` 读写它，取标题的模型集合也用同一份，所以标题模型是 OAuth 供应商也能刷新令牌。
   - 模型补充文件的目录是 `createBridge` 的选项 `modelsDir`，默认 `<home>/models`，没有命令行参数。Copilot 的后台刷新是选项 `copilotRefresh`，默认用 `authFile` 里的账号去拉 `/models`、写 `modelsDir`；测试注入假的，不联网。
 - 管道：`TAU_PIPE` 有值就用它，否则用 `\\.\pipe\tau`，和 CLI 一样。
@@ -61,6 +61,7 @@
 - 服务和桥都用干净的环境起（`cleanenv.ps1` 的 `Start-Clean`）：环境按注册表的机器和用户变量、`Volatile Environment` 和系统固定的几个重建，清空进程自己的环境再填。服务把自己的环境交给 Agent 的 bash，所以从哪里运行脚本（包括另一个 Agent 的会话）都不会把调用方的变量和令牌带进去。
 - `restart.ps1`：`-Service` 只重启服务，`-Bridge` 只重启桥，都不写就两个都重启。按命令行找到正在运行的 node 进程，停掉，用干净的环境再起，等管道或端口起来。服务先于桥重启，桥最后。界面的按钮也是跑它，多带 `-BridgePid`（桥自己的 PID）和 `-BridgeArgs`（桥原来的命令行参数，新桥原样带上）。
 - 桥不直接跑 `restart.ps1`：它起一个不 detached 的 `powershell.exe`，这条命令只做 `Start-Process -FilePath 'powershell.exe' -ArgumentList '…' -WindowStyle Hidden`，由孙进程跑脚本（`launchArgv`）。为什么不能自己跑，见[坑点](#坑点)。
+- 手机：`tailscale serve --bg http://127.0.0.1:4317`，把 tailnet 里的 `https://<本机>.<tailnet>.ts.net/` 转给桥。只用 serve，不用 funnel（[HTTP 桥要做的检查](kb-extras.md#http-桥要做的检查)）。serve 的配置存在 tailscaled 里，重启电脑还在；桥没在运行时手机打不开。
 - 脚本文件带 UTF-8 BOM：桥用 Windows PowerShell 5.1 跑 `restart.ps1`，没有 BOM 会把中文读成乱码。
 
 ### 路径
