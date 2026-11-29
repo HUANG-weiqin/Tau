@@ -83,7 +83,10 @@ export function endedLabel(e: unknown): string {
 export function finalOf(messages: any[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m?.role === "user") return "";
+    if (m?.role === "user") {
+      if (m.tau?.near === true) continue; // 内核的提醒不是信，当它不存在（同内核 finalReply）
+      return "";
+    }
     if (m?.role === "assistant") return (Array.isArray(m.content) ? m.content : []).filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("");
   }
   return "";

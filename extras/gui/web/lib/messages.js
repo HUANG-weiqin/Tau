@@ -23,7 +23,7 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
 /** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null }} CallResult */
 /** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null }} Call */
 /**
- * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, letters: Letter[], images: ImageRef[] }
+ * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, letters: Letter[], images: ImageRef[] }
  *   | { kind: "handoff", seq: number, ts: number, note: string, carried: string | null, brief: string | null, images: ImageRef[] }
  *   | { kind: "assistant", seq: number, ts: number, text: string, thinking: string, calls: Call[], stopReason: string | null, errorMessage: string | null }
  *   | { kind: "orphanResult", seq: number, ts: number, name: string, result: CallResult }
@@ -96,6 +96,9 @@ export function bgName(text) {
   return /^\[后台任务 ([A-Za-z0-9_-]{1,40})\] /.exec(text)?.[1] ?? null;
 }
 
+/** 程序提醒的界面标签。 */
+export const NEAR_NOTE = "上下文快满，已提醒模型先存状态";
+
 /**
  * 一封信的视图。
  * @param {import("./types.js").LetterMeta} meta
@@ -116,20 +119,23 @@ function letterOf(meta, text) {
  * 一条用户消息：上一轮的说明、交接说明、信。全部读 `tau`，不解析文字。没有 `tau` 的旧消息是普通用户消息：整段文字一封用户的信。
  * 文字被截过的消息，`tau.letters` 没有 `at`：整段文字当成一封信，发送者取第一封。
  * @param {import("./types.js").UserMessage} m
- * @returns {{ note: string | null, handoff: { note: string, carried: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
+ * `nearText` 不是 null：快到换段阈值的程序提醒（`tau.near`），`note` 是 null（那是“自动加在信前”的上一轮说明），界面标签用 `NEAR_NOTE`，`nearText` 是全文，没有信。
+ * @returns {{ note: string | null, nearText: string | null, handoff: { note: string, carried: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
  */
 export function parseUser(m) {
   const text = tauText(m);
   const images = imagesOf(m.content);
   const tau = m.tau;
-  if (!tau) return { note: null, handoff: null, letters: [{ from: "user", text }], images };
+  if (!tau) return { note: null, nearText: null, handoff: null, letters: [{ from: "user", text }], images };
+  // 内核在快到换段阈值时写进段的提醒：不是信，只认 `tau.near`，不看文字。
+  if (tau.near === true) return { note: null, nearText: text, handoff: null, letters: [], images };
   const note = tau.after === undefined ? null : `上一轮${endedLabel(tau.after)}`;
   const ats = tau.letters.flatMap((l) => (l.at ? [l.at] : []));
   // 没有文字的信（只有图片）没有 `at`；有文字却一封都没有 `at`，是文字被截过。
   const clipped = ats.length === 0 && text !== "";
   /** @type {Letter[]} */
   const letters = clipped ? (tau.letters[0] ? [letterOf(tau.letters[0], text)] : []) : tau.letters.map((l) => letterOf(l, l.at ? text.slice(l.at[0], l.at[1]) : ""));
-  if (tau.handoff !== true) return { note, handoff: null, letters, images };
+  if (tau.handoff !== true) return { note, nearText: null, handoff: null, letters, images };
   // 换段后的第一条：说明在前，带过来的消息（有正文的信）在后。
   const from = text.startsWith(HANDOFF_HEADER) ? HANDOFF_HEADER.length : 0;
   // 简略视图：只用 `tau.brief` 找到这一块，原样取出，不解析里面的行。说明到它前面的空行为止。
@@ -138,12 +144,12 @@ export function parseUser(m) {
   const noteEnd = b ? (b[0] - 2 >= from && text.slice(b[0] - 2, b[0]) === "\n\n" ? b[0] - 2 : b[0]) : -1;
   if (ats.length === 0) {
     const at = b ? noteEnd : text.indexOf("\n\n" + CARRY_HEADER, from);
-    return { note: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
+    return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
   }
   const first = Math.min(...ats.map((a) => a[0]));
   const last = Math.max(...ats.map((a) => a[1]));
   const at = b ? noteEnd : text.lastIndexOf("\n\n" + CARRY_HEADER, first);
-  return { note: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
+  return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
 }
 
 /**
@@ -211,7 +217,7 @@ export function toItems(messages, base = 0) {
   messages.forEach((m, seq) => {
     if (m.role === "user") {
       const p = parseUser(m);
-      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, note: p.handoff.note, carried: p.handoff.carried, brief: p.handoff.brief, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, letters: p.letters, images: p.images });
+      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, note: p.handoff.note, carried: p.handoff.carried, brief: p.handoff.brief, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, letters: p.letters, images: p.images });
     } else if (m.role === "assistant") {
       /** @type {Call[]} */
       const calls = [];
@@ -332,7 +338,12 @@ export function lastMessageAt(messages) {
  * @returns {number[]}
  */
 export function forkPoints(messages) {
-  return messages.flatMap((m, i) => (m.role === "user" ? [i] : []));
+  return messages.flatMap((m, i) => (m.role === "user" && m.tau?.near !== true ? [i] : []));
+}
+
+/** 是不是内核加的“快到换段阈值”提醒（只认 `tau.near`）。 @param {Message | undefined} m */
+function isNear(m) {
+  return m?.role === "user" && m.tau?.near === true;
 }
 
 /**
@@ -343,8 +354,10 @@ export function forkPoints(messages) {
  */
 function opensTurn(messages, i) {
   const m = messages[i];
-  if (m?.role !== "user") return false;
-  if (messages[i - 1]?.role !== "toolResult") return true;
+  if (m?.role !== "user" || m.tau?.near === true) return false;
+  let p = i - 1;
+  while (p >= 0 && isNear(messages[p])) p--; // 程序提醒不算信，跳过它看前一条
+  if (messages[p]?.role !== "toolResult") return true;
   return m.tau?.after !== undefined;
 }
 
@@ -358,7 +371,12 @@ export function turnStart(messages) {
   let i = messages.length - 1;
   while (i >= 0 && !opensTurn(messages, i)) i--;
   if (i < 0) return null;
-  while (i > 0 && messages[i - 1]?.role === "user") i--;
+  // 往前连着的用户消息取第一条；提醒不是信，跳过它继续往前（它本身不会成为返回值）。
+  for (let p = i - 1; p >= 0; p--) {
+    if (isNear(messages[p])) continue;
+    if (messages[p]?.role !== "user") break;
+    i = p;
+  }
   const first = messages[i];
   if (i === 0 && first?.role === "user" && first.tau?.handoff === true) return null;
   return i;

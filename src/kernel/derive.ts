@@ -43,6 +43,14 @@ export function handoffThreshold(p: PresetSnapshot): number {
   return p.handoff === undefined ? computed : Math.min(computed, p.handoff);
 }
 
+/** 快到换段阈值的提醒线占阈值的比例（D113）。内部常量。 */
+export const NEAR_RATIO = 0.95;
+
+/** 提醒线：用量到这里，下一次调用前写一条提醒（D113）。 */
+export function nearLine(p: PresetSnapshot): number {
+  return Math.floor(handoffThreshold(p) * NEAR_RATIO);
+}
+
 /** 固定部分的 token：预设提示词、工作目录那一行、工具描述。口径和 `contextUsed` 一样。 */
 export function fixedTokens(p: PresetSnapshot): number {
   return tokens(utf8Bytes(fixedPrompt(p)) + utf8Bytes(JSON.stringify(toolDescriptions(p))));
@@ -181,11 +189,14 @@ export function handoffRequested(segment: readonly Message[], preset: PresetSnap
   return t !== undefined && t.calls.some((c, k) => findTool(preset, c.name)?.name === "handoff" && t.results[k]?.role === "toolResult" && !t.results[k].isError);
 }
 
-/** 最终回复：从段尾往前，遇到用户消息之前的最后一条助手消息的正文。 */
+/** 最终回复：从段尾往前，遇到用户消息之前的最后一条助手消息的正文。换段提醒（D113）当它不存在。 */
 export function finalReply(segment: readonly Message[]): string {
   for (let i = segment.length - 1; i >= 0; i--) {
     const m = segment[i]!;
-    if (m.role === "user") return "";
+    if (m.role === "user") {
+      if (m.tau?.near === true) continue;
+      return "";
+    }
     if (m.role === "assistant") return m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
   }
   return "";

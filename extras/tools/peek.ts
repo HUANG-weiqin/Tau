@@ -24,6 +24,7 @@ function textOf(content: unknown): string {
 /** 一条消息写成一行标题加正文。 */
 export function describe({ seq, message: m }: Row): string {
   if (m?.role === "user") {
+    if (m.tau?.near === true) return `#${seq} 程序提醒（内核在快到换段阈值时加的，不是用户的信）：\n${cut(textOf(m.content), MESSAGE_CHARS)}`;
     const from = m.tau?.letters?.[0]?.from;
     const who = from?.kind === "process" ? `进程 ${from.id}（${from.preset}）` : "用户";
     return `#${seq} ${who}：\n${cut(textOf(m.content), MESSAGE_CHARS)}`;

@@ -30,6 +30,10 @@ export function assertInvariants(p: Process, segment: readonly Message[], relaxe
   if (first !== undefined && first.role !== "user") throw bad(`工作段的第一条是 ${first.role}，应为用户消息`);
 
   checkShapes(segment, p.segment.seq, bad);
+  // D113：换段提醒每段最多一条，也不会是第一条。
+  const nearAt = segment.flatMap((m, i) => (m.role === "user" && m.tau?.near === true ? [i] : []));
+  if (nearAt.length > 1) throw bad(`带 near 的用户消息有 ${nearAt.length} 条，每段最多一条`);
+  if (nearAt[0] === 0) throw bad("带 near 的用户消息不能是段的第一条");
   const missing = pairing(segment, bad);
   const effect = effectOf(p, segment);
   const threshold = handoffThreshold(p.preset);

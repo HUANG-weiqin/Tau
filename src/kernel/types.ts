@@ -22,6 +22,8 @@ export interface UserTau {
   handoff?: true;
   /** 新段第一条里简略视图那一块的起止位置，UTF-16，和 `at` 一样（D103）。 */
   brief?: [number, number];
+  /** 快到换段阈值的提醒（D113）：每段最多一条，不是第一条。 */
+  near?: true;
 }
 
 /** `decide` 补的工具结果：被中断，或者未执行。 */

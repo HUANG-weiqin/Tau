@@ -1,7 +1,7 @@
 // start、decide、effectOf：纯函数（见 .knowledge/kb-kernel.md）。
 import { briefBlock, briefLines, BRIEF_FIXED_BYTES, BRIEF_MAX_BYTES } from "./brief.ts";
-import { CARRY_HEADER, HANDOFF_HEADER, IMAGE_UNSUPPORTED, tailStart } from "./context.ts";
-import { BYTES_PER_TOKEN, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, MARGIN_TOKENS, MESSAGE_MAX_BYTES, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
+import { CARRY_HEADER, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
+import { BYTES_PER_TOKEN, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
 import { sameStructure, withCallParams } from "./snapshot.ts";
 import { findTool } from "./tools.ts";
 import { textContent, unreachable } from "./types.ts";
@@ -261,7 +261,7 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     }
     // 交接请求没带段末的用户消息（见 buildContext），把它们原样附在交接说明后面：文本接在说明后，图片块原样带过去。采用的待换配置的模型不收图片时，图换成说明，和 fork 带 preset 同一段代码。
     const tail0 = tailStart(d.seg);
-    const carriedMessages = d.seg.slice(tail0).map((u) => (next === undefined || next.input.includes("image") ? u : withoutImages(u)));
+    const carriedMessages = d.seg.slice(tail0).filter((u) => !(u.role === "user" && u.tau?.near === true)).map((u) => (next === undefined || next.input.includes("image") ? u : withoutImages(u)));
     const users = carriedMessages.flatMap((u) => (u.role === "user" ? [u] : []));
     const tail = users.map((u) => (typeof u.content === "string" ? textContent(u.content) : u.content));
     const carriedText = tail.map(textOf).filter((t) => t !== "").join("\n\n");
@@ -338,7 +338,23 @@ function unmarked(l: Letter): Letter {
 function continueTurn(d: Draft, turn: Turn, handoff = false): void {
   if (turn.steps >= STEPS_PER_TURN) return endTurn(d, turn, "stepLimit");
   const next = { ...turn, steps: turn.steps + 1 };
-  return enter(d, { tag: "awaitingModel", turn: next, purpose: handoff || overThreshold(d) || handoffRequested(d.seg, d.p.preset) ? "handoff" : "turn" });
+  const purpose: Purpose = handoff || overThreshold(d) || handoffRequested(d.seg, d.p.preset) ? "handoff" : "turn";
+  if (purpose === "turn") warnNear(d);
+  return enter(d, { tag: "awaitingModel", turn: next, purpose });
+}
+
+/**
+ * 快到换段阈值（D113）：用量到提醒线，并且这一段还没有提醒，就写一条。每段最多一条，从段算。
+ * 写进去以后用量到阈值就不写：那样这一次调用就该是交接调用，提醒没用。不计步。
+ */
+function warnNear(d: Draft): void {
+  if (d.seg.some((m) => m.role === "user" && m.tau?.near === true)) return;
+  const used = contextUsed(d.p, d.seg);
+  if (used < nearLine(d.p.preset)) return;
+  const threshold = handoffThreshold(d.p.preset);
+  const m = userMessage(nearNote(used, threshold), [], false, d.env.now, { letters: [], near: true });
+  if (contextUsed(d.p, [...d.seg, m]) >= threshold) return;
+  push(d, m);
 }
 
 function endTurn(d: Draft, turn: Turn, ended: Ended): void {

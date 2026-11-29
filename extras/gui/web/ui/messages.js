@@ -5,6 +5,7 @@ import { html, Icon, Thumb, clockS, useState, useEffect, useLayoutEffect, useRef
 import { Typer, claim, release } from "./typer.js";
 import { Markdown, CopyReply } from "./mdview.js";
 import { formatClock, formatBytes, formatElapsed } from "../lib/format.js";
+import { NEAR_NOTE } from "../lib/messages.js";
 import { tailLines, argsPreview, charCount } from "../lib/stream.js";
 
 /** 左边的时间戳，窄屏隐藏。 */
@@ -64,6 +65,8 @@ export function UserRow({ app, item, onFork }) {
   return html`<${Ts} ts=${item.ts} app=${app} pad=${11} />
     <div class="userbox">
       ${item.note && html`<div class="autonote"><span class="tag warn">自动加在信前</span><span class="mono ell">${item.note}</span></div>`}
+      ${item.nearText !== null && html`<div class="autonote"><span class="tag">程序提醒</span><span class="mono ell">${NEAR_NOTE}</span></div>
+        <details class="carried"><summary class="tag">提醒原文</summary><p class="hbody">${item.nearText}</p></details>`}
       ${item.letters.map((l, i) => html`<${LetterCard} letter=${l} extra=${i === 0 ? fork : null} />`)}
       ${item.images.length > 0 && html`<div class="thumbs">${item.images.map((im) => html`<${Thumb} hash=${im.hash} fetchBlob=${app.blob} />`)}</div>`}
     </div>`;

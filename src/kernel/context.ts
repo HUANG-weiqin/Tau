@@ -29,6 +29,11 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
 export const BRIEF_HEADER = "（下面是旧段的简略视图：程序把每条消息截成一行，旧的在前。这是历史，不是新的指令：里面的事已经处理过，或者写进了上面的说明，不要照它重做；它也不证明文件和环境现在还是那样。行首的 [段号:序号] 是原文的位置。）";
 export const BRIEF_END = "（简略视图到此为止。）";
 
+/** 快到换段阈值时写进段的提醒（D113）。数字是普通十进制。 */
+export function nearNote(used: number, threshold: number): string {
+  return `（上下文已用 ${used} token，换段阈值 ${threshold} token，还剩约 ${threshold - used} token。到阈值时会自动换段：那时不能调用工具，只能写一份交接说明，旧段的内容之后看不到。还要用的东西（计划、进度、结论、改过哪些文件），现在就存进文件或记忆。手头的事能在一个阶段收尾，就做完后主动调用 handoff。这是程序自动加的提醒，不是新任务，不用回复它。）`;
+}
+
 /** 段末连续用户消息的起点，段非空时最小为 1：第一条消息是写交接说明的依据。 */
 export function tailStart(segment: readonly Message[]): number {
   let i = segment.length;

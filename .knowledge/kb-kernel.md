@@ -230,6 +230,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | 启动检查 | `startError(preset)` | 用 `limits`：`fixed + memoryMax + contextMax < threshold` 时返回 `null`，否则返回原因，文字见[启动检查和交接以后的检查](#启动检查和交接以后的检查)。`start`、`fork`、`spawn` 在存储层调用，`check` 和 `reconfigure` 在服务层调用（[kb-store](kb-store.md)、[kb-service](kb-service.md#读记录和干跑inspectcheck)） |
 | 假想的新段 | `newSegmentUsed(p, memoryView, first, contextView = "")` | 新段只有 `first` 一条消息时的用量，返回 `{ used, fixed, memory, context }`：用量，加固定部分、记忆和上下文各多少 token。记忆视图和上下文视图都是传进来的实际视图，上下文按实际字节算，不按上界。交接以后的检查用 |
 | 是否到阈值 | 内部 `overThreshold` | `contextUsed >= handoffThreshold` |
+| 预警线 | `nearLine(preset)` | `floor(handoffThreshold(preset) × NEAR_RATIO)`，跟着预设的 `handoff` 走（[快到阈值的提醒](#快到阈值的提醒d113)） |
 | 段末用户消息的起点 | `tailStart(seg)`（`context.ts`） | 段末最长一串用户消息的起点。段不空时最小为 1，段空时为 0 |
 | 本段开始时间 | `segmentStartedAt(seg)` | 第一条消息的 `timestamp`；段空时没有 |
 | 待执行的工具调用 | `pendingCalls(seg)` | 最后一条助手消息的工具调用，去掉前 k 个；k 是它后面的工具结果条数 |
@@ -246,6 +247,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `RETRIES_PER_REPLY` | 2 | 已定（[D92](kb-decisions.md#d92-弱模型兜底可恢复的模型失败重试不结束这一轮)） | 同一种可恢复失败最多重发几次。放在 `derive.ts` |
 | `LOOP_NOTE_AT` | 3 | 已定（[D108](kb-decisions.md#d108-同样的错误连续出现时提醒模型换做法)），内部常量 | 段末连续多少步相同的错误，请求末尾加提示。放在 `loop.ts` |
 | `LOOP_NOTE_MAX_BYTES` | 1048 | 由文字算出 | 这条提示的最大字节数：固定文字，加 n（按 4 位数）、截短后的工具名（200 字节）和错误（300 字节）。换段阈值证明的第 9 条按它算。放在 `loop.ts` |
+| `NEAR_RATIO` | 0.95 | 已定（[D113](kb-decisions.md#d113-快到换段阈值时提醒模型)，用户定），内部常量 | 预警线占换段阈值的比例。放在 `derive.ts` |
 | `HANDOFF_REQUEST_MAX_BYTES` | 671 | 由文字算出 | 交接请求末尾那条消息的最大字节数：`HANDOFF_INSTRUCTION`、空行、`HANDOFF_RETRY`。余量按它算。放在 `derive.ts` |
 | `ENDED_REASON_MAX_BYTES` | 1024 | 已定 | 出错的原因经 `clip` 截到这个字节数：D25 的说明、`self` 和回信的头都用 |
 | `HOPS_MAX` | 1024 | 暂定 | `post` 和 `spawn` 寄出的信，跳数超过它就失败。回信不受限制。只防库内工具的循环。检查在存储层 `post`、`spawn` 的执行里（[kb-store](kb-store.md#进程之间的工具)），常量放在 `derive.ts`。为什么是 1024，见 [D50](kb-decisions.md#d50-hops_max-放宽到-1024) |
@@ -273,6 +275,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `HANDOFF_RETRY` | 注意：你上一次回复没有写出交接说明。这一次不要调用任何工具，也不要写工具调用，只用文字写交接说明。147 字节 | 交接请求只要重发过（`turn.retry` 有值，不看失败的种类），就接在 `HANDOFF_INSTRUCTION` 后面，空一行，同一条消息，不入库 |
 | `EMPTY_REPLY_NOTE` | 你上一条回复是空的：没有文字，也没有工具调用。请继续做事；做完了就写出最终回复。 | 空回复后重发时加在请求末尾，不入库 |
 | `LENGTH_NOTE` | 你上一条回复太长，被截断，已经丢弃。请缩短思考和输出，把事情拆成小步，一步一步做。 | `length` 后重发时加在请求末尾，不入库 |
+| `nearNote` | （上下文已用 used token，换段阈值 threshold token，还剩约 n token。到阈值时会自动换段：那时不能调用工具，只能写一份交接说明，旧段的内容之后看不到。还要用的东西（计划、进度、结论、改过哪些文件），现在就存进文件或记忆。手头的事能在一个阶段收尾，就做完后主动调用 handoff。这是程序自动加的提醒，不是新任务，不用回复它。）全文见 `context.ts`，措辞不冻结（D113） | [快到阈值的提醒](#快到阈值的提醒d113)的正文，写进段，带 `tau.near` |
 | `loopNote` | 注意：你最近连续 n 次调用 <工具名>，都得到同样的错误（工具返回的原文，只引第一行）：「<错误>」；完整的错误见上面的工具结果；用同样的做法再试多半还是这个结果；先读懂错误，再换一种做法；实在做不下去就先跳过，接着做别的，并在最终回复里写明跳过了什么、卡在哪个错误；这是程序自动加的提醒，不是新任务，不用回复它。全文见 `loop.ts`，措辞不冻结（D108） | 段末连续 `LOOP_NOTE_AT` 步相同的错误时，用途 `turn` 的请求末尾，不入库 |
 
 ### 换段阈值
@@ -299,6 +302,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 8. `turn` 调用：T + OUT < W。
 9. `turn` 重发的请求多出 `EMPTY_REPLY_NOTE` 或 `LENGTH_NOTE`（约 60 token，不入库）。它只让这一次请求和回复用量里多这么多，由 2·OUT + R + `MARGIN_TOKENS` 里的余量吸收：下一次请求里提示已经没了，锚点多算的只会让换段早一点。
    D108 的提示（`loopNote`）同理：不入库，只让这一次请求多出最多 `LOOP_NOTE_MAX_BYTES` = 1048 字节，即 524 token。它和 D92 的提示不同时出现，所以取二者里大的，就是 524 token，远小于 `MARGIN_TOKENS` = 4096，由同一处余量吸收。回复用量里多出的这 524 token 在之后的请求里没有，锚点只会多算，U 仍是上界。
+10. D113 的提醒入库，但只在用途 `turn`、写进以后 U 仍低于 T 时写。U 已经算上它，所以第 1 步照旧；它不在阈值之上写，不占余量。
 
 前提：真实的分词至少 2 字节一个 token；`IMAGE_TOKENS` 不低于在用模型一张图的真实 token 数，图按入口允许的各种形状算，不只正方形；固定部分加记忆加上下文的上界低于阈值，由[启动检查](#启动检查和交接以后的检查)保证。
 
@@ -374,7 +378,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 
 `decide` 写的消息可以带可选字段 `tau`（D64 第 3 组），让读段的人不用解析文字就能知道信的来历。旧消息没有它。类型在 `types.ts`，`Message` 的用户消息和工具结果各加一个可选键，助手消息不带。
 
-- 用户消息：`tau: { letters: LetterMeta[]; after?: Ended; handoff?: true; brief?: [number, number] }`。`brief` 只在新段第一条上，是简略视图那一块的起止位置（[旧段的简略视图](#旧段的简略视图d103)）。
+- 用户消息：`tau: { letters: LetterMeta[]; after?: Ended; handoff?: true; brief?: [number, number]; near?: true }`。`brief` 只在新段第一条上，是简略视图那一块的起止位置（[旧段的简略视图](#旧段的简略视图d103)）。`near` 只在[快到阈值的提醒](#快到阈值的提醒d113)上，那条的 `letters` 是空的（D113）。
   - `LetterMeta = { from; hops; replyTo?; handoff?; at? }`，每封合并进这条消息的信一项，顺序同信。`handoff` 是信自己的换段标记（[换段信](#换段信)）。
   - `at` 是这封信的正文（不含头）在消息文本里的起止位置，按 UTF-16 算。消息文本：`content` 是字符串时就是它，是数组时是第一个文本块。
   - `after` 是 [D25](kb-decisions.md#d25-上一轮没有正常结束时下一条消息加说明) 那句说明对应的上一轮结束原因，只在加了说明的那条消息上有。说明在正文里，不在任何一封信的 `at` 里。
@@ -405,7 +409,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 
 `finalReply(seg)`（`derive.ts`）只看当前段，从末尾往前找：
 
-- 先遇到用户消息：空串。
+- 先遇到用户消息：空串。带 `tau.near` 的[提醒](#快到阈值的提醒d113)例外：跳过，当它不存在（D113）。
 - 先遇到助手消息：它所有 `text` 块直接连接，不加分隔。
 - 工具结果跳过。
 
@@ -432,7 +436,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 
 1. `turn.steps >= STEPS_PER_TURN`：`endTurn(turn, "stepLimit")`。
 2. 否则步数加一。到阈值，或者[最后一条助手消息里有成功的 `handoff` 调用](#主动换段handoff)，或者调用方传来的[换段信](#换段信)标记：进入 `awaitingModel(handoff)`。
-3. 否则进入 `awaitingModel(turn)`。
+3. 否则按[快到阈值的提醒](#快到阈值的提醒d113)的条件，可能先写一条提醒；然后进入 `awaitingModel(turn)`。
 
 每次调用模型都计一步，交接调用也算。
 
@@ -563,13 +567,31 @@ D64 第 7 组：外面也能要求换段（模型调 `handoff` 工具之外的�
 - 交接调用进行中到的信：`onHandoff` 接受交接时，去掉 `turn.queued` 里各信的标记。否则换段后合并这批信时会再换一次。交接失败时信照常由 `endTurn` 合并，标记随之作废。
 - `post`、`spawn`、`start` 不带这个参数。
 
+### 快到阈值的提醒（D113）
+
+[D113](kb-decisions.md#d113-快到换段阈值时提醒模型)。到阈值时的交接请求不许调工具，模型来不及先存状态。所以快到阈值时先告诉它一次，让它自己存、自己挑时机换段。
+
+- 时机：`continueTurn` 里，用途已经算成 `turn` 之后、`enter` 之前。下面四条都成立才写：
+  1. 用途是 `turn`。用途是 `handoff`（到阈值、成功的 `handoff` 调用、换段信）时不写。
+  2. `contextUsed >= nearLine(preset)`。
+  3. 当前段里还没有带 `tau.near` 的用户消息。
+  4. 写进这条以后，`contextUsed` 仍低于 `handoffThreshold`。否则这一次本该是交接调用，提醒没用，不写。
+- 形状：一条用户消息，经 `userMessage`，正文是字符串，`tau: { letters: [], near: true }`，时间戳 `env.now`。正文是 `nearNote(used, threshold)`，`used` 是写之前的用量。写入不计步。
+- 位置：总在一条别的消息后面，不会是段的第一条。安全点：在这批工具结果（和合并的信）后面。空闲收信开新一轮、`done` 后用排队的信开新一轮：在那条信后面。接受交接后接着 `continueTurn`：在新段第一条后面（新段一开头就过线时）。
+- 每段最多一次：从段算，不存状态。模型没理也不再提醒。
+- [重发](#重发d92)直接 `enter`，不经过 `continueTurn`，所以不重写。步数用完时 `continueTurn` 先走 `endTurn(stepLimit)`，不写。
+- 换段：提醒在段末时（写完以后这次调用出错重发用完、或被停止，这一轮结束），交接请求照旧去掉它（它是段末的用户消息），接受交接时也不把它带进新段。见[流程：换段](#流程换段)第 3 步。
+- `finalReply` 跳过它（[最终回复](#最终回复)），简略视图不渲染它（[旧段的简略视图](#旧段的简略视图d103)）。
+- 冻结的是规则和 `tau.near`。`NEAR_RATIO` 和措辞是内部的，调它们不算改契约（[kb-contract](kb-contract.md#不算改契约)）。上层只能用 `tau.near` 认它。
+- 为什么写进段、只写一次，不像 D108 那样每次加在请求末尾：见 D113。简单说，预警区里是正常干活，每次在末尾会让每步的缓存都失效。
+
 ### 流程：换段
 
 1. `continueTurn` 发现到阈值或者有成功的 `handoff` 调用，进入 `awaitingModel(handoff)`。`buildContext` 在末尾加交接指令。
 2. 交接说明 = 回复里所有 `text` 块用换行连接，再去掉首尾空白。思考块不算。最后一次重发（`turn.retry.n` 等于 `RETRIES_PER_REPLY`，再不行就要报交接失败）时，回复里的调用全是 `handoff`（`findTool`，写法不同也算；`stop` 和 `toolUse` 都一样）的话，参数里的字符串值也按出现顺序并进来；有别的调用就不取参数；参数不是对象时当没有（D110）。
 3. 接受的条件：`stopReason` 是 `stop` 或 `length`，或者最后一次重发时 `stopReason` 是 `toolUse` 而回复里每个调用都是 `handoff`（没有调用也算），并且交接说明不为空。调用不执行，回复不进段。接受时：
    - `segment` 变成 `{ seq: seq + 1, memoryView, contextView }`。没有待换配置时，`memoryView` 取 `env.memoryView`，`contextView` 取 `env.fresh.contextView`：上下文文件每次换段重读。有待换配置时见[换段时采用待换配置](#换段时采用待换配置)。
-   - 新段的第一条消息是用户消息，时间戳 `env.now`。内容是 `HANDOFF_HEADER` + 交接说明，再接空行和[旧段的简略视图](#旧段的简略视图d103)（预算不到一行时没有这一块）。旧段末尾有用户消息时（从 `tailStart` 起），再接空行、`CARRY_HEADER`、空行和这些消息的正文，正文之间用空行连接。没有正文（只有图片）的消息不占位。
+   - 新段的第一条消息是用户消息，时间戳 `env.now`。内容是 `HANDOFF_HEADER` + 交接说明，再接空行和[旧段的简略视图](#旧段的简略视图d103)（预算不到一行时没有这一块）。旧段末尾有用户消息时（从 `tailStart` 起），再接空行、`CARRY_HEADER`、空行和这些消息的正文，正文之间用空行连接。没有正文（只有图片）的消息不占位。带 `tau.near` 的[提醒](#快到阈值的提醒d113)不带（D113）。
    - 段末的用户消息两种形状都带：文本照上面接在后面，图片块原样带过去，按顺序。新段第一条按[张数和省略行](#张数和省略行)整理：留最后 `IMAGES_PER_MESSAGE` 张，文本连省略行不超过 `MESSAGE_MAX_BYTES`。没有图片时第一条仍是字符串，经 `clip` 截到 `MESSAGE_MAX_BYTES`。
    - 新段第一条带 `tau: { letters, handoff: true, brief? }`：`letters` 是带过去的信，位置平移，起点算上简略视图那一块；`brief` 是简略视图那一块的起止位置（见 [`tau`](#tau消息带的结构)）。
    - 用同一个 `turn` 执行 `continueTurn`：步数和排队的消息带到新段。
@@ -597,7 +619,7 @@ D64 第 7 组：外面也能要求换段（模型调 `handoff` 工具之外的�
 
 **内部的部分**（不进契约，调它们不用走改契约的程序）：
 
-- 渲染哪些：刚结束那段从第 0 条到 `tailStart` 之前（段末带过去的那几条有全文，不渲染）。再加上这段第一条里 `tau.brief` 那一块原有的内容行（以 `[` 开头的行）：它们是更早的段的行，原样排在前面。`BRIEF_HEADER`、`BRIEF_END` 和省略行不带，旧省略行里的数并进新的省略数。
+- 渲染哪些：刚结束那段从第 0 条到 `tailStart` 之前（段末带过去的那几条有全文，不渲染）。带 `tau.near` 的[提醒](#快到阈值的提醒d113)不渲染。再加上这段第一条里 `tau.brief` 那一块原有的内容行（以 `[` 开头的行）：它们是更早的段的行，原样排在前面。`BRIEF_HEADER`、`BRIEF_END` 和省略行不带，旧省略行里的数并进新的省略数。
 - 刚结束的是第 1 段时，不带 `tau.brief` 里的行：第 1 段的第 0 条带着这一块，只可能是 `fork` 复制来的，里面的位置指的是源进程的段。
 - **不嵌套**：第 0 条是上一次换段写的，渲染成一行 `交接说明：` 加说明的开头，说明只取到这一块前面的空行；那一块只取内容行，原样拿出来（不再包一层）；第 0 条带过来的信各占一行。所以每一行在新段里只出现一次。
 - 每行以 `[段号:序号] ` 开头，序号是段内序号。空白（含换行）合成一个空格。每行最多 `LINE_MAX_BYTES` 字节。图片写 `[图片]`，思考块不写。
@@ -654,7 +676,7 @@ D64 第 7 组：外面也能要求换段（模型调 `handoff` 工具之外的�
 
 ## 决策
 
-跨模块的决定见 [kb-decisions.md](kb-decisions.md)：D4（纯 `decide`）、D5（换段）、D17（单一来源、`failed` 并入 `idle`）、D18（每次调用模型都计步、`endTurn` 的两种补法、`length` 算错误）、D19（每个工具结果后检查阈值、工具被中断就结束本轮、交接调用带工具、`purpose` 存在阶段里）、[D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限)（换段阈值、用量估算、段末的用户消息不进交接请求、工具调用太多的回复不写入）、[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)（会话快照可改、待换配置）、[D72](kb-decisions.md#d72-上下文文件开段重读)（上下文文件、开段重读）。
+跨模块的决定见 [kb-decisions.md](kb-decisions.md)：D4（纯 `decide`）、D5（换段）、D17（单一来源、`failed` 并入 `idle`）、D18（每次调用模型都计步、`endTurn` 的两种补法、`length` 算错误）、D19（每个工具结果后检查阈值、工具被中断就结束本轮、交接调用带工具、`purpose` 存在阶段里）、[D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限)（换段阈值、用量估算、段末的用户消息不进交接请求、工具调用太多的回复不写入）、[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)（会话快照可改、待换配置）、[D72](kb-decisions.md#d72-上下文文件开段重读)（上下文文件、开段重读）、[D113](kb-decisions.md#d113-快到换段阈值时提醒模型)（快到阈值的提醒）。
 
 模块内的决定：
 
@@ -703,6 +725,8 @@ D64 第 7 组：外面也能要求换段（模型调 `handoff` 工具之外的�
 | `awaitingTool` | 运行中的通用约束；有缺结果的调用；`effectOf` 是 `runTool(lastEffect, 第一个缺结果的调用)`；已经写过至少一个结果时，用量没到阈值 |
 
 消息形状（总是成立）：用户消息的 `content` 是字符串，或者一个可有可无的文本块加至少一张图片；工具结果最多一个文本块，在最前；工具结果和段号大于 1 的段的第一条，图片不超过 `IMAGES_PER_MESSAGE`。
+
+提醒（总是成立，D113）：一段里带 `tau.near` 的用户消息最多一条，它不是段的第一条。
 
 运行中的通用约束：`1 <= steps <= STEPS_PER_TURN`；`retry` 有值时 `kind` 合法、`1 <= n <= RETRIES_PER_REPLY`、`n < steps`，并且阶段是 `awaitingModel`；`lastEffect >= steps`；`queued` 是信件数组；`hops` 是非负整数；`replyTo` 没有重复；段不空。
 
@@ -782,6 +806,7 @@ type PhaseView =
 | `test/kernel/observe.test.ts` | 投影；`self.bgJobs` 认得催出来的转后台结果（D104：说明一行在固定的一段前面） |
 | `test/kernel/memory-ns.test.ts` | D112：`memoryNs`、`toolsFor`、`limits`、`pendingFields` 旧快照归一、`observe` 跨预设同库与无记忆兄弟分组 |
 | `test/kernel/since.test.ts` | `since` 在各转移上的值，`fork` 的 `since`，投影带 `since` |
+| `test/kernel/near.test.ts` | D113：过预警线写一条提醒（位置、形状、`tau`、不计步）；同段不写第二次；用途 `handoff` 的三种触发不写；写了就到阈值不写；开新一轮和安全点合并的信之后；提醒在段末时换段不带它、信的 `at` 照旧；简略视图不渲染；出错结束时回信正文不变；重发不重写；请求里带它、去掉 `tau`；`reconfigure` 调低 `handoff` 后过新线 |
 | `test/kernel/loop-note.test.ts` | D108：段末连续 3 步同名同错加提示（次数、工具名、错误第一行）；不到 3 步、错误不同、工具名不同、段末成功、信或成功一步隔开，都不加；一步多个调用；D92 提示优先；交接请求不加；超长的工具名和错误截短，不超过 `LOOP_NOTE_MAX_BYTES`；提示不入库 |
 | `test/kernel/retry.test.ts` | D92：五条重发路径（空回复、`length`、`stop` 带调用、换段、流出错）各自的重发、次数用完和计数；`retry` 的清除；请求末尾的提示；重发期间来信；崩溃；步数用完 |
 | `test/kernel/usage.test.ts` | 累计用量：每种回复都加，丢弃的和被中断的不加 |
@@ -825,6 +850,8 @@ type PhaseView =
 - **纯函数里遍历工具定义的 `parameters`，不能递归。** 工具定义只受 16 KB 的大小限制，嵌套的数组或对象能有几千层，递归会爆调用栈；`decide` 一抛错，这条输入就留在信箱队头，所有进程卡住，服务重启也起不来。`snapshot.ts` 的稳定序列化用显式的栈。`JSON.stringify` 自己有栈深限制（Node 24 上嵌套的数组约 4700 层），读工具定义时的大小检查就用它，所以更深的定义进不来，在读文件那一步报错，什么都没写。
 - **待换配置要等换段才生效。** 满足[直接采用的条件](#流程会话配置reconfigure)时直接采用，否则存 `next`，等下一次换段（到阈值、`handoff` 工具或[换段信](#换段信)）。要马上换，只能发换段信，它要段里已有助手消息才生效。
 - **换段时旧模型写交接说明。** 交接请求用旧快照，所以旧模型出故障时，`next` 里的新模型一直采用不了，换不了模型。这时用 `fork` 带 `preset`（[D52](kb-decisions.md#d52-fork-带-preset给进程换角色)）。
+- **提醒可能被一步跨过去。** 预警区（阈值的 5%）比一步的增长还窄时，用量从线下一步到了阈值，用途直接是 `handoff`，没有提醒。128K 窗口的预警区约 3,800 token，比一个没检查的工具结果还小。这时和 D113 之前一样（[快到阈值的提醒](#快到阈值的提醒d113)）。
+- **提醒数“这一段有没有”，不数“现在的线”。** `fork` 复制来的段里已有提醒，或者 `reconfigure` 调了 `handoff`，这一段都不再提醒。
 - **采用 `next` 的那次换段，请求前缀变了。** 系统提示词和工具描述换成新的，提示词缓存失效一次。当前段不原样保留：新段只有交接说明和带过去的信。
 
 ## 关联模块

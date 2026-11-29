@@ -134,7 +134,7 @@
 | `tx wait [--any] [--timeout 秒] <进程>...` | 等结束，默认等全部、默认 100 秒（常见 shell 的默认超时是 2 分钟）。已结束的写 ID、预设、结束原因和最终回复，没结束的只写状态。结束的判断见下面“后台命令和子进程” |
 | `tx result <进程>` | 打印当前段的最终回复。这一轮停了、但后台命令或子进程还在跑时，照样打印，标准错误写“回复可能还会变”，退出码 4 |
 | `tx ps [<进程>...]` | 每个进程一行：比 `tau ps` 多记忆库（挂了记忆时写 `记忆 <ns>`）、父进程、模型、排队数、后台命令数、在跑的子进程数；不放累计用量，用户不在乎 token |
-| `tx history [--segment n] [--last n] <进程>` | 用 `peek` 的 `describe` 写成文字，默认最后 20 条 |
+| `tx history [--segment n] [--last n] <进程>` | 用 `peek` 的 `describe` 写成文字，默认最后 20 条。快到换段阈值的提醒（`tau.near`，D113）写成“程序提醒”，不当成用户的信 |
 | `tx stop <进程>...`、`tx rm <进程>...` | 发 `stop`、`remove` |
 | `tx fork [--before n] [--preset p] [--workdir D] [--memory NS \| --no-memory] [--id X] <进程>` | 发 `fork`，打印新进程的 ID。`--before` 是段内序号，不带就复制整个当前段；`--preset` 换角色；`--workdir` 和 `--memory`/`--no-memory` 覆盖工作目录和记忆库（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)） |
 | `tx presets` | 列出 `~/.tau/presets` 里的预设：ID 和一句说明 |
@@ -283,6 +283,7 @@ git -C $REPO branch -d wt/<名字>
 
 - `history_dump` 读协议的 `history`：只 dump 本进程（`TAU_PROCESS`）的旧段（第 1 段到当前段号减 1），当前段的内容模型已经有了；看别的进程用 `peek`。位置写成“段号:序号”，旧段不改，只会被 `prune` 整段删掉，所以位置不会漂。本地已有 `seg-<n>.md` 时，只发 `from: Number.MAX_SAFE_INTEGER` 探针确认没被 `prune` 删掉，然后从本地文件刷新修改时间并提取大小、行数和开头（`readExistingSegment`、`headFromMarkdown`），不再经管道全量拉取。渲染、写文件、清理的纯函数在 `extras/tools/history.ts`，脚本和测试都导入它。
 - 简略视图文件（D103）：每行的写法照内核的简略视图（[kb-kernel 的旧段的简略视图](kb-kernel.md#旧段的简略视图d103)的“内部的部分”），但只渲染这一段、整份不限长度（每行照样截）、不取舍、不往下带，位置写成 `[序号 L行号+行数]`，第一行写第几段、几条和符号的意思。第 0 条是换段消息时，用 `tau.brief` 跳过内核带过来的那一块：那些行属于更早的段，各有自己的文件。和 `seg-<n>.md` 用同一份消息渲染，同样先写临时文件再改名、已有不重写、7 天清理。本地有 `seg-<n>.md` 没有简略视图（D103 之前写的）时，库里还有这一段就拉一次补写；已被 `prune` 的只列原文。extras 不导入 `src/`，所以这份写法是抄的，内核那份改了不必跟着改：两边都不是契约。
+- 快到换段阈值的提醒（`tau.near`，[D113](kb-decisions.md#d113-快到换段阈值时提醒模型)）：`seg-<n>.md` 里标题写“程序提醒”，不写“用户”；简略视图文件里不出行，和内核的简略视图一样。只认 `tau.near`，不看文字。
 - 清理规则：数据放 `~/.tau/extras/history/<进程 ID>/`，不进库、不备份。每次调用先遍历这个目录，删修改时间超过 7 天的文件，删空了的进程目录也删；每步失败都跳过（文件可能被占用），清理出错不让工具失败。期限和内核清理 bash 输出文件一样是 7 天（[kb-tools 的输出文件](kb-tools.md#输出文件)）。清理放在工具自己里：内核只写 `extras/shell/` 一处（[D90](kb-decisions.md#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信)），而且 GUI 和计划任务都不常驻，不能指望上层有个程序一直跑（[D93](kb-decisions.md#d93-history_dump-取代-history_search-和-history_read)）。
 - 除 `web_search`、`list_presets` 外，都只在 tau 的工具调用里运行：没有 `TAU_PROCESS` 或 `TAU_PIPE` 时报错。这两个不连管道，不需要这两个变量。连管道的小客户端是 `extras/tools/client.ts`，发完请求不半关闭。
 - 给脚本用的桌面入口和连拍（[D102](kb-decisions.md#d102-编排脚本自己编排桌面连拍是现成脚本)）：不是工具定义，Agent 用 bash 跑 node 脚本。`desktop.ts` 是脚本导入的入口，转导出截图和 `perform`，`leasedIo(proc)` 发输入前先拿桌面租约。`burst.ts` 是现成的连拍：`node burst.ts [--seconds 2] [--region x0,y0,x1,y1]`，0.2 到 5 秒、最多 30 帧均匀摊开，拼成最多 16 格的网格图，打印每格的时间和相邻帧的变化范围，单帧存 JPEG；文件和截图放一起，同样 1 小时后清理。用法写在技能 `~/.agents/skills/desktop-burst/`，`computer` 的说明末尾指向它，共享手册的“编排”一节讲怎样自己写脚本。

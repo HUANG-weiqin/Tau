@@ -73,7 +73,7 @@ export function titleOf(seg: number, seq: number, m: any): string | null {
   const at = `## [${fmtPos({ seg, seq })}]`;
   const time = fmtTime(m?.timestamp);
   const tail = time === "" ? "" : ` ${time}`;
-  if (m?.role === "user") return `${at} ${m.tau?.handoff === true ? "交接说明" : "用户"}${tail}`;
+  if (m?.role === "user") return `${at} ${m.tau?.handoff === true ? "交接说明" : m.tau?.near === true ? "程序提醒" : "用户"}${tail}`;
   if (m?.role === "assistant") return `${at} 助手${tail}`;
   if (m?.role === "toolResult") return `${at} 工具结果 ${String(m.toolName)}${m.isError === true ? "（错误）" : ""}${tail}`;
   return null;
@@ -169,6 +169,7 @@ function argHead(args: unknown): string {
 
 /** 一条用户消息的行。第 0 条换段消息：交接说明一行（只取到 `tau.brief` 或第一封带位置的信之前），再是带过来的信各一行。 */
 function userLines(m: any): string[] {
+  if (m?.tau?.near === true) return []; // 内核的提醒不是信，简略视图跳过（和内核一致）
   const text = messageText(m);
   const letters: any[] = Array.isArray(m?.tau?.letters) ? m.tau.letters : [];
   const placed = letters.filter((l) => Array.isArray(l?.at) && l.at.length === 2);
@@ -250,8 +251,8 @@ export function headOf(rows: readonly Row[]): string {
   return clip((body.split("\n").find((l) => l.trim() !== "") ?? "").trim(), 60);
 }
 
-const HEADING_RE = /^## \[\d+:\d+\] (?:交接说明|用户|助手|工具结果 )/;
-const NEXT_HEADING = /\n\n## \[\d+:\d+\] (?:交接说明|用户|助手|工具结果 )/;
+const HEADING_RE = /^## \[\d+:\d+\] (?:交接说明|程序提醒|用户|助手|工具结果 )/;
+const NEXT_HEADING = /\n\n## \[\d+:\d+\] (?:交接说明|程序提醒|用户|助手|工具结果 )/;
 
 /** 从已渲染的 `seg-<n>.md` 文本里取第一条消息的开头 60 字，口径与 `headOf` 一致。 */
 export function headFromMarkdown(text: string): string {

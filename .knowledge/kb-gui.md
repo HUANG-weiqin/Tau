@@ -375,6 +375,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 没有 `tau` 的旧消息按普通用户消息显示，整段文字一封信。文字被截过的消息没有 `at`，整段文字当一封信，发送者取第一封。
   - 后台任务的完成通知（`bash` 转入后台以后跑完寄的信，老的 `bg_run` 也一样）在 `tau` 里也是用户的信，界面靠正文开头的 `[后台任务 <名字>] ` 认出来，显示“后台任务 · 名字”，不显示“你”（`bgName`）。前缀由 `src/tools/notify.ts` 写，字符和空格要和它一致。消息流、这一轮的开头、详情栏的信箱都这样标。
   - 旧段的简略视图用 `tau.brief` 切出来（D103）：交接说明到它前面的空行为止。交接说明展开后，它是一个收起的“上一段的简略视图”，原样显示，不解析里面的行。
+  - 快到换段阈值的提醒来自 `tau.near`（D113，[kb-kernel](kb-kernel.md#快到阈值的提醒d113)）：`parseUser` 返回全文 `nearText`，`note` 是 null，没有信。消息流里是一行“程序提醒”（短标签是 `NEAR_NOTE`）加一个收起的“提醒原文”。它不能分叉（`forkPoints`），不算一轮的开头（`opensTurn`、`turnStart` 跳过它）。只认 `tau.near`，不看文字。
   - 还认的固定文字是 `HANDOFF_HEADER`、`CARRY_HEADER`（没有 `tau.brief` 时，只用来从新段第一条里切出交接说明）和上面那个后台任务前缀。别的不解析。
 - “换段”：`app.handoff` 用 `send` 带 `handoff: true` 寄 `HANDOFF_LETTER`（一封说明没有别的事要做的信）。段里已有助手消息才生效（`lib/messages.js` 的 `canHandoff`，[kb-kernel 的换段信](kb-kernel.md#换段信)）；进程在跑、或者段里还没有助手消息时按钮禁用。
 - 详情栏的数据（`lib/derive.js`，用 `inspect` 的原样记录和 `limits`，加 `update` 里的 `self`，不读别的）：

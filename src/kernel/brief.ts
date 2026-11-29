@@ -62,6 +62,7 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
     } else if (m.role === "toolResult") {
       add(i, resultLine(calls[k++], m, preset));
     } else {
+      if (m.tau?.near === true) continue;
       const text = textOf(m);
       const letters = (m.tau?.letters ?? []).filter((l) => l.at !== undefined);
       if (m.tau?.handoff === true && text.startsWith(HANDOFF_HEADER)) {

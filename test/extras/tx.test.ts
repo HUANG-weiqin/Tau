@@ -176,6 +176,13 @@ describe("最终回复和 ps 行", () => {
   const u = (t: string) => ({ role: "user", content: t });
   const a = (...t: string[]) => ({ role: "assistant", content: t.map((x) => ({ type: "text", text: x })) });
   const r = { role: "toolResult", content: [{ type: "text", text: "x" }] };
+  test("带 tau.near 的提醒当它不存在，和内核的 finalReply 一样", () => {
+    const near = { role: "user", content: "提醒", tau: { letters: [], near: true } };
+    const call = { role: "assistant", content: [{ type: "text", text: "做了一半" }, { type: "toolCall", id: "1", name: "x", arguments: {} }] };
+    assert.equal(finalOf([u("a"), call, r, near]), "做了一半");
+    assert.equal(finalOf([u("a"), call, r, near, u("b")]), "");
+    assert.equal(finalOf([near]), "");
+  });
   test("从末尾往前：先遇到用户消息是空串；先遇到助手消息连接 text 块；工具结果跳过", () => {
     assert.equal(finalOf([u("a"), a("你好", "世界")]), "你好世界");
     assert.equal(finalOf([u("a"), a("答"), r]), "答");

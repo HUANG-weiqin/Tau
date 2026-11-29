@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { activityAt, applyFilter, attention, buildEntries, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { formatAgo, formatBytes, formatClock, formatContext, formatDuration, formatElapsed } from "../../../extras/gui/web/lib/format.js";
 import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, segmentMessages } from "../../../extras/gui/web/lib/history.js";
-import { canHandoff, CARRY_HEADER, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
+import { canHandoff, CARRY_HEADER, NEAR_NOTE, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
 import { cleanPlan, stopOrder } from "../../../extras/gui/web/lib/order.js";
 import { removePlan, skippedFor } from "../../../extras/gui/web/lib/remove.js";
 import { addFork, movePinned, normalizeState, pathKey, pinFolder, prunePatch, removeAgent, setCurrent, upsertAgent } from "../../../extras/gui/web/lib/state.js";
@@ -378,6 +378,32 @@ test("messages: 工具调用和结果配对，含被中断和未执行", () => {
 
 test("messages: 找不到调用的结果单列", () => {
   assert.equal(toItems([result("zz", "孤儿")])[0]!.kind, "orphanResult");
+});
+
+test("messages: tau.near 的程序提醒不是信、不能分叉、不是一轮的开头", () => {
+  const nearMsg = (ts = 7): Msg => ({ role: "user", content: "（上下文已用 1 token，随便什么字）", timestamp: ts, tau: { letters: [], near: true } }) as any;
+  const p = parseUser(nearMsg() as any);
+  assert.deepEqual(p.letters, []);
+  assert.equal(p.note, null, "note 是“自动加在信前”的上一轮说明，提醒不用它");
+  assert.equal(NEAR_NOTE, "上下文快满，已提醒模型先存状态");
+  assert.equal(p.nearText, "（上下文已用 1 token，随便什么字）");
+  assert.equal(p.handoff, null);
+  const it = toItems([nearMsg()])[0] as any;
+  assert.equal(it.kind, "user");
+  assert.equal(it.nearText, p.nearText);
+  assert.equal(it.note, null);
+  assert.equal(parseUser(user("普通") as any).nearText, null);
+  // 一轮：开头的信，工具，提醒，后面还有工具和一封合并进来的信。
+  const msgs: Msg[] = [user("开头"), asst([call("c", "bash", {})]), result("c", "x"), nearMsg(), asst([call("d", "bash", {})]), result("d", "y"), user("插话", 9), asst([text("完")])];
+  assert.deepEqual(forkPoints(msgs), [0, 6]);
+  assert.equal(turnStart(msgs), 0);
+  // 提醒紧跟在开一轮的信后面：它不算开头，信还是。
+  assert.equal(turnStart([user("一"), asst([text("好")]), user("二"), nearMsg(), asst([text("好")])]), 2);
+  // 提醒在工具结果后、再接一封合并的信：这封信前面是工具结果，不是一轮的开头。
+  // L1 开新一轮，马上写了提醒，排队的 Q 合并在段末：开头还是 L1，不是提醒，也不是 Q。
+  assert.equal(turnStart([user("旧"), asst([text("好")]), user("L1"), nearMsg(), user("Q"), asst([text("错")])]), 2);
+  assert.equal(turnStart([user("旧"), asst([text("好")]), user("L1"), nearMsg(), user("Q")]), 2);
+  assert.equal(turnStart([user("开头"), asst([call("c", "bash", {})]), result("c", "x"), nearMsg(), user("插话"), asst([text("完")])]), 0);
 });
 
 test("messages: summarizeCall、describeNow、phaseStartedAt、forkPoints、turnStart", () => {

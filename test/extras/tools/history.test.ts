@@ -18,6 +18,7 @@ import { talk } from "../../../extras/tools/client.ts";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
 import { bodyOf, fmtTime, formatDump, headFromMarkdown, headOf, KEEP_MS, LISTED, NOTICE, pruneOld, readExistingSegment, clipBytes, renderBrief, renderSegment, renderSegmentParts, titleOf, usageOf, writeBrief, writeSegment } from "../../../extras/tools/history.ts";
 import type { Row } from "../../../extras/tools/history.ts";
+import { describe as describeRow } from "../../../extras/tools/peek.ts";
 import { textOfResult } from "../../plain.ts";
 
 const LIB = join(import.meta.dirname, "..", "..", "..", "extras", "tools").replace(/\\/g, "/");
@@ -181,6 +182,43 @@ describe("写文件", () => {
     assert.equal(readFileSync(file, "utf8"), "改过的\n", "没有重写");
     assert.ok(Math.abs(statSync(file).mtimeMs - later) < 5, `修改时间没刷新：${statSync(file).mtimeMs}`);
     assert.deepEqual(readdirSync(dir), ["seg-1.md"], "没有留下临时文件");
+  });
+});
+
+describe("快到换段阈值的程序提醒（tau.near）", () => {
+  const near = (): any => user("（文字随便写，上层不认文字）", { tau: { letters: [], near: true } });
+  const rows = rowsOf(user("开工"), asst(text("跑"), call("c1", "bash", { command: "ls" })), result("c1", "bash", "ok"), near(), asst(text("好了")));
+
+  test("seg 文件标题写“程序提醒”，不写“用户”；正文原样", () => {
+    assert.match(titleOf(2, 3, rows[3]!.message)!, /^## \[2:3\] 程序提醒/);
+    const md = renderSegment(2, rows);
+    assert.ok(md.includes("## [2:3] 程序提醒"));
+    assert.ok(md.includes("（文字随便写，上层不认文字）"));
+    assert.ok(!/## \[2:3\] 用户/.test(md));
+  });
+
+  test("简略视图没有它的行，其余行的位置仍对得上标题", () => {
+    const parts = renderSegmentParts(2, rows);
+    const brief = renderBrief(2, parts).trimEnd().split("\n");
+    assert.ok(!brief.some((l) => l.startsWith("[3 ") || l.includes("文字随便写")), brief.join("\n"));
+    assert.equal(brief.length, 1 + 4);
+    const md = parts.text.split("\n");
+    for (const line of brief.slice(1)) {
+      const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
+      assert.ok(md[Number(m[2]) - 1]!.startsWith(`## [2:${m[1]}] `));
+    }
+  });
+
+  test("peek / tx history 的 describe 不当成用户的信", () => {
+    const text = describeRow({ seq: 3, message: near() });
+    assert.ok(text.startsWith("#3 程序提醒"), text);
+    assert.ok(!text.includes("#3 用户"), text);
+    assert.ok(text.includes("文字随便写"));
+  });
+
+  test("段开头是空标题、下一条是提醒时，开头句取不到别的消息的正文", () => {
+    const md = ["## [2:0] 用户", "", "## [2:1] 程序提醒", "", "x", ""].join("\n");
+    assert.equal(headFromMarkdown(md), "");
   });
 });
 
