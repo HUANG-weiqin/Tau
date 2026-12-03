@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { dropUnknown, extrasDir, readArgs, run, takeArgs, tauEnv } from "./common.ts";
-import { currentSegment, fetchSegment, formatDump, headOf, probeSegment, pruneOld, readExistingBrief, readExistingSegment, renderBrief, renderSegmentParts, segmentPath, writeBrief, writeSegment } from "./history.ts";
+import { briefIsCurrent, currentSegment, dropLocal, fetchSegment, formatDump, headOf, probeSegment, pruneOld, readExistingBrief, readExistingSegment, renderBrief, renderSegmentParts, segmentPath, writeBrief, writeSegment } from "./history.ts";
 import type { DumpEntry } from "./history.ts";
 
 if (import.meta.main) run(async () => {
@@ -33,20 +33,16 @@ if (import.meta.main) run(async () => {
         entries.push(local === null ? { seg, missing } : { seg, ...local, stale: true, ...(brief === undefined ? {} : { brief }) });
         continue;
       }
-      const cached = readExistingSegment(dir, seg, now);
-      if (cached !== null) {
-        let brief = readExistingBrief(dir, seg, now) ?? undefined;
-        if (brief === undefined) {
-          // 以前写的段没有简略视图：库里还有，就拉一次补写（原文已在，不重写）。
-          const rows = await fetchSegment(pipe, proc, seg);
-          if (typeof rows !== "string") {
-            const w = writeBrief(dir, seg, renderBrief(seg, renderSegmentParts(seg, rows)), now);
-            brief = { bytes: w.bytes, lines: w.lines };
-          }
+      if (briefIsCurrent(dir, seg)) {
+        const cached = readExistingSegment(dir, seg, now);
+        const brief = readExistingBrief(dir, seg, now);
+        if (cached !== null && brief !== null) {
+          entries.push({ seg, ...cached, brief });
+          continue;
         }
-        entries.push({ seg, ...cached, ...(brief === undefined ? {} : { brief }) });
-        continue;
       }
+      // 旧写法（没有简略视图，或第一行的说明不是现在这句）：库里还有，就删掉本地两份、下面重新拉一次写，行号才对得上。
+      dropLocal(dir, seg);
     }
     const rows = await fetchSegment(pipe, proc, seg);
     if (typeof rows === "string") {

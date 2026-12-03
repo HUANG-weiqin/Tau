@@ -79,11 +79,13 @@ export function titleOf(seg: number, seq: number, m: any): string | null {
   return null;
 }
 
-/** 正文：用户和工具结果的文字原样；助手的文字块原样，工具调用写一行 `调用 名字 {参数 JSON}`；思考块不写，图片写 `[图片]`。 */
+/** 正文：用户和工具结果的文字原样；助手先写思考块（去掉 redacted 的和空的），每块一行 `（思考）`、原文、一行 `（思考结束）`，再写文字块原样，工具调用写一行 `调用 名字 {参数 JSON}`；图片写 `[图片]`。 */
 export function bodyOf(m: any): string {
   if (m?.role !== "assistant") return m?.role === "user" || m?.role === "toolResult" ? textOf(m.content) : "";
   const out: string[] = [];
-  for (const b of Array.isArray(m.content) ? m.content : []) {
+  const blocks: any[] = Array.isArray(m.content) ? m.content : [];
+  for (const b of blocks) if (b?.type === "thinking" && b.redacted !== true && String(b.thinking ?? "").trim() !== "") out.push("（思考）", String(b.thinking), "（思考结束）");
+  for (const b of blocks) {
     if (b?.type === "text") out.push(String(b.text ?? ""));
     else if (b?.type === "toolCall") out.push(`调用 ${String(b.name)} ${JSON.stringify(b.arguments ?? {})}`);
   }
@@ -120,34 +122,55 @@ export function renderSegmentParts(seg: number, rows: readonly Row[]): Rendered 
 /** 一段的全部消息渲染成 Markdown（`renderSegmentParts` 的文字）。 */
 export const renderSegment = (seg: number, rows: readonly Row[]): string => renderSegmentParts(seg, rows).text;
 
-// ---------- 简略视图：每条消息一行 ----------
+// ---------- 简略视图：助手消息一行 ----------
 // 写法照内核的简略视图（kb-kernel 的“旧段的简略视图”），但只渲染这一段、不限长度、不取舍、不往下带。extras 不导入 src/，这份是抄的。
 
 const CARRY_MARK = "（下面是写交接说明时还没处理的用户消息。）";
 
-/** 库内工具：成功时多写结果第一行。 */
-const LIBRARY_TOOLS: ReadonlySet<string> = new Set(["memory_get", "memory_set", "memory_edit", "memory_delete", "self", "handoff", "post", "spawn", "stop_process"]);
+/** 工具名的写法键：去掉空白、`_`、`-` 和末尾的 `:数字`，转小写，去掉 `functions.`、`default_api.` 前缀（抄内核认名字的写法，D109）。 */
+const keyOf = (s: string): string => s.replace(/[\s_-]/g, "").replace(/:\d+$/, "").toLowerCase().replace(/^(functions|defaultapi)[.:]/, "");
+
+/** 库内工具（按写法键认）：成功时多写结果第一行。 */
+const LIBRARY_TOOLS: ReadonlySet<string> = new Set(["memory_get", "memory_set", "memory_edit", "memory_delete", "self", "handoff", "post", "spawn", "stop_process"].map(keyOf));
 
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
 
-/** 每行上限（含行首位置）、带工具调用的助手文字上限、参数开头和失败头尾的上限，单位字节（和内核的简略视图同数）。 */
+/** 每行上限（含行首位置，带调用的助手行不限）、带工具调用的助手文字上限、思考上限、参数开头和失败头尾的上限、一行最多写几个调用，单位字节（和内核的简略视图同数；这里思考不分“最近的”，一律 240）。 */
 export const LINE_MAX_BYTES = 300;
 export const NARRATION_MAX_BYTES = 120;
+export const THINK_MAX_BYTES = 240;
 export const ARG_MAX_BYTES = 100;
+export const CALLS_MAX = 3;
+
+/** 最多 `max` 个 UTF-8 字节，不劈开字符。 */
+function takeBytes(s: string, max: number): string {
+  let out = "";
+  let used = 0;
+  for (const ch of s) {
+    used += Buffer.byteLength(ch);
+    if (used > max) break;
+    out += ch;
+  }
+  return out;
+}
 
 /** 最多 `max` 个 UTF-8 字节（含省略号），不劈开字符。 */
 export function clipBytes(s: string, max: number): string {
-  if (Buffer.byteLength(s) <= max) return s;
-  let out = "";
-  let used = Buffer.byteLength("…");
-  for (const ch of s) {
-    const n = Buffer.byteLength(ch);
-    if (used + n > max) break;
-    out += ch;
-    used += n;
-  }
-  return `${out}…`;
+  return Buffer.byteLength(s) <= max ? s : `${takeBytes(s, max - 3)}…`;
 }
+
+/** 超长时取开头一半和结尾一半，中间写 ` … `，总共最多 `max` 字节。 */
+function clipMid(s: string, max: number): string {
+  if (Buffer.byteLength(s) <= max) return s;
+  const half = Math.floor((max - 5) / 2);
+  return `${takeBytes(s, half)} … ${[...takeBytes([...s].reverse().join(""), half)].reverse().join("")}`;
+}
+
+/** 后台任务的信：第一行完整是这样，第二行是 `log：` 路径。 */
+const BG_DONE = /^\[后台任务 [0-9a-f]{6}\] 退出码 -?\d+$/;
+
+/** 一封信的行：后台任务的信不写 `prefix`，去掉 `log：` 那一行；其余 `prefix` 加正文。 */
+const letterLine = (prefix: string, raw: string): string => (BG_DONE.test(raw.split("\n", 1)[0]!.trimEnd()) ? squash(raw.replace(/^([^\n]*)\nlog：[^\n]*/, "$1")) : `${prefix}${squash(raw)}`);
 
 /** 消息文本：`content` 是字符串就是它，是数组就是第一个文本块（`tau.letters[].at` 指的就是它）。 */
 function messageText(m: any): string {
@@ -157,15 +180,16 @@ function messageText(m: any): string {
   return b === undefined ? "" : String(b.text ?? "");
 }
 
-/** 工具调用的参数开头：`command`，没有就 `path`，再没有就第一个字符串值。 */
+/** 工具调用的参数开头：`command`，没有就 `path`，再没有就第一个字符串值；去掉开头的 `cd <目录> && `。 */
 function argHead(args: unknown): string {
   if (args === null || typeof args !== "object") return "";
   const a = args as Record<string, unknown>;
-  if (typeof a.command === "string") return clipBytes(squash(a.command), ARG_MAX_BYTES);
-  if (typeof a.path === "string") return clipBytes(squash(a.path), ARG_MAX_BYTES);
-  const first = Object.values(a).find((v) => typeof v === "string");
-  return typeof first === "string" ? clipBytes(squash(first), ARG_MAX_BYTES) : "";
+  const v = [a.command, a.path, ...Object.values(a)].find((x) => typeof x === "string");
+  return typeof v === "string" ? clipBytes(squash(v).replace(/^cd\s+(?:\/d\s+)?(?:"[^"]*"|'[^']*'|[^\s&]+)\s*&&\s*/, ""), ARG_MAX_BYTES) : "";
 }
+
+/** 一个调用：工具名加参数开头。 */
+const callText = (c: any): string => [String(c?.name), argHead(c?.arguments)].filter((x) => x !== "").join(" ");
 
 /** 一条用户消息的行。第 0 条换段消息：交接说明一行（只取到 `tau.brief` 或第一封带位置的信之前），再是带过来的信各一行。 */
 function userLines(m: any): string[] {
@@ -185,25 +209,22 @@ function userLines(m: any): string[] {
     out.push(`交接说明：${squash(note)}`);
   }
   if (placed.length === 0) {
-    if (m?.tau?.handoff !== true) out.push(`用户：${squash(textOf(m?.content))}`);
+    if (m?.tau?.handoff !== true) out.push(letterLine("用户：", textOf(m?.content)));
     return out;
   }
-  for (const l of placed) {
-    const body = squash(text.slice(Number(l.at[0]), Number(l.at[1])));
-    out.push(l.from?.kind === "user" ? `用户：${body}` : `信（来自 ${String(l.from?.id)}）：${body}`);
-  }
+  for (const l of placed) out.push(letterLine(l.from?.kind === "user" ? "用户：" : `信（来自 ${String(l.from?.id)}）：`, text.slice(Number(l.at[0]), Number(l.at[1]))));
   return out;
 }
 
 const firstLine = (t: string): string => squash(t.split("\n").find((l) => l.trim() !== "" && !l.startsWith("注：")) ?? "");
 
-/** 一条工具结果的行：工具名加参数开头；库内工具成功再加第一行；失败写头尾。 */
+/** 一条工具结果的行：库内工具成功写工具名、参数开头和第一行；失败写头尾；成功的库外工具没有行，返回空串。 */
 function resultLine(m: any, call: any): string {
   const name = String(call?.name ?? m.toolName);
   const arg = argHead(call?.arguments);
   const head = arg === "" ? name : `${name} ${arg}`;
   const text = textOf(m.content);
-  if (m.isError !== true) return LIBRARY_TOOLS.has(name) && firstLine(text) !== "" ? `${head} → ${firstLine(text)}` : head;
+  if (m.isError !== true) return !LIBRARY_TOOLS.has(keyOf(name)) ? "" : firstLine(text) !== "" ? `${head} → ${firstLine(text)}` : head;
   const lines = text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("注："));
   let code = "";
   const exit = /^\[退出码 -?\d+\]$/;
@@ -214,9 +235,12 @@ function resultLine(m: any, call: any): string {
   return `✗ ${head}：${code}${body}`.trimEnd();
 }
 
-/** 一段的简略视图：第一行说明，之后每条消息一行或几行，行首 `[序号 L行号+行数] `。`items` 来自 `renderSegmentParts`。 */
+/** 简略视图第一行里固定的说明：写法再改时改它，旧文件第一行不以它结尾，就会被重写（`briefIsCurrent`）。 */
+export const BRIEF_NOTE = "助手消息一行（思考、助手、→ 调用），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。";
+
+/** 一段的简略视图：第一行说明，之后是用户消息、助手消息（带调用的一行写思考、文字、调用）和失败的、库内的工具结果，行首 `[序号 L行号+行数] `。`items` 来自 `renderSegmentParts`。 */
 export function renderBrief(seg: number, parts: Rendered): string {
-  const out = [`# 第 ${seg} 段的简略视图：${parts.items.length} 条。每条消息一行；行首 [序号 L行号+行数]，read seg-${seg}.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。`];
+  const out = [`# 第 ${seg} 段的简略视图：${parts.items.length} 条。${BRIEF_NOTE}`];
   let calls: any[] = [];
   let k = 0;
   for (const { seq, line, count, message: m } of parts.items) {
@@ -224,15 +248,24 @@ export function renderBrief(seg: number, parts: Rendered): string {
     const lines: string[] = [];
     if (m.role === "user") lines.push(...userLines(m));
     else if (m.role === "assistant") {
-      calls = Array.isArray(m.content) ? m.content.filter((b: any) => b?.type === "toolCall") : [];
+      const blocks: any[] = Array.isArray(m.content) ? m.content : [];
+      calls = blocks.filter((b) => b?.type === "toolCall");
       k = 0;
-      const said = squash(textOf((Array.isArray(m.content) ? m.content : []).filter((b: any) => b?.type === "text")));
-      if (said !== "") lines.push(`助手：${calls.length > 0 ? clipBytes(said, NARRATION_MAX_BYTES) : said}`);
+      const said = squash(textOf(blocks.filter((b) => b?.type === "text")));
+      if (calls.length === 0) {
+        if (said !== "") lines.push(`回复：${said}`);
+      } else {
+        const think = squash(blocks.flatMap((b) => (b?.type === "thinking" && b.redacted !== true ? [String(b.thinking ?? "")] : [])).join(" "));
+        const shown = calls.slice(0, CALLS_MAX).map(callText);
+        const parts = [think === "" ? "" : `思考：${clipMid(think, THINK_MAX_BYTES)}`, said === "" ? "" : `助手：${clipBytes(said, NARRATION_MAX_BYTES)}`, `→ ${[...shown, ...(calls.length > CALLS_MAX ? [`+${calls.length - CALLS_MAX}`] : [])].join("; ")}`];
+        out.push(at + parts.filter((x) => x !== "").join(" "));
+      }
     } else if (m.role === "toolResult") {
       const id = typeof m.toolCallId === "string" ? m.toolCallId : "";
       const call = (id !== "" ? calls.find((c) => c?.id === id) : undefined) ?? calls[k];
       k++;
-      lines.push(resultLine(m, call));
+      const line = resultLine(m, call);
+      if (line !== "") lines.push(line);
     }
     for (const l of lines) out.push(clipBytes(at + l, LINE_MAX_BYTES));
   }
@@ -315,6 +348,18 @@ export const writeBrief = (dir: string, seg: number, text: string, now: number):
 
 export const segmentPath = (dir: string, seg: number): string => path.join(dir, `seg-${seg}.md`);
 export const briefPath = (dir: string, seg: number): string => path.join(dir, `seg-${seg}.brief.md`);
+
+/** 本地的简略视图在，且第一行的说明是现在这句。 */
+export function briefIsCurrent(dir: string, seg: number): boolean {
+  const first = tryGet(() => readFileSync(briefPath(dir, seg), "utf8").split("\n", 1)[0]!);
+  return first !== undefined && first.endsWith(BRIEF_NOTE);
+}
+
+/** 删本地这一段的原文和简略视图（旧写法，要重写）。 */
+export function dropLocal(dir: string, seg: number): void {
+  tryGet(() => unlinkSync(segmentPath(dir, seg)));
+  tryGet(() => unlinkSync(briefPath(dir, seg)));
+}
 
 /** 已写的简略视图在时：刷新修改时间，给大小和行数；不在返回 null。 */
 export function readExistingBrief(dir: string, seg: number, now: number): { bytes: number; lines: number } | null {

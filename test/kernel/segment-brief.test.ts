@@ -2,7 +2,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "../../src/kernel/context.ts";
-import { BRIEF_FIXED_BYTES, briefBlock } from "../../src/kernel/brief.ts";
+import { BRIEF_FIXED_BYTES, briefBlock, briefLines } from "../../src/kernel/brief.ts";
 import { BYTES_PER_TOKEN, handoffThreshold, HANDOFF_REQUEST_MAX_BYTES, MESSAGE_MAX_BYTES, newSegmentUsed, utf8Bytes } from "../../src/kernel/derive.ts";
 import { fork } from "../../src/kernel/decide.ts";
 import type { Letter, Message } from "../../src/kernel/types.ts";
@@ -50,7 +50,7 @@ describe("D103 简略视图：位置", () => {
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "稍后处理这个");
     assert.ok(text.slice(a, b).includes("[1:0] 用户：做重构"));
-    assert.ok(text.slice(a, b).includes("[1:1] 助手：好"));
+    assert.ok(text.slice(a, b).includes("[1:1] 回复：好"));
   });
 
   test("没有带过去的信时，这一块在说明后面，tau 有 brief", () => {
@@ -218,7 +218,8 @@ describe("D103 简略视图：取法", () => {
     toolDone(w, "没有这个文件", env(0), true);
     handoff(w, "说明");
     const lines = linesOf(firstOf(w).text);
-    assert.ok(lines.includes("[1:2] bash echo A"), lines.join("\n"));
+    assert.ok(lines.includes("[1:1] → bash echo A; read b.ts"), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.startsWith("[1:2]")), "成功的库外工具不出行");
     assert.ok(lines.includes("[1:3] ✗ read b.ts：没有这个文件"), lines.join("\n"));
   });
 
@@ -279,6 +280,146 @@ describe("D103 简略视图：取法", () => {
     assert.ok(budget < 2 * (utf8Bytes(line) + 1));
     const block = briefBlock({ lines: [line], omitted: 0 }, budget);
     assert.ok(block.includes(line));
+  });
+});
+
+const user = (content: string): Message => ({ role: "user", content, timestamp: 0 });
+const toolRes = (name: string, text: string, isError = false): Message => ({ role: "toolResult", toolCallId: "c", toolName: name, content: [{ type: "text", text }], isError, timestamp: 0 });
+const linesFor = (seg: Message[], budget = 16_000): string[] => briefLines(seg, seg.length, 1, P, budget).lines;
+const thinkPart = (line: string): string => /思考：(.*?)(?: 助手：| → |$)/.exec(line)![1]!;
+
+describe("D114 简略视图：助手行", () => {
+  test("带调用的消息：思考、助手、调用依次写在一行里", () => {
+    const seg = [user("任务"), assistant({ usage: 1, thinking: "先看\n日志", text: "我来看", calls: [call("c", "bash", { command: "ls" })] }), toolRes("bash", "ok")];
+    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] 思考：先看 日志 助手：我来看 → bash ls"]);
+  });
+
+  test("没有的部分不写；回复写“回复：”，不写思考；没有文字不出行；redacted 的思考不要", () => {
+    const redacted = { ...assistant({ usage: 1, calls: [call("c", "bash", { command: "ls" })] }), content: [{ type: "thinking" as const, thinking: "秘密", redacted: true }, call("c", "bash", { command: "ls" })] };
+    const seg = [user("任务"), redacted, toolRes("bash", "ok"), assistant({ usage: 1, thinking: "不该出现", text: "做完了" }), assistant({ usage: 1, thinking: "只有思考" })];
+    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] → bash ls", "[1:3] 回复：做完了"]);
+  });
+
+  test("加密的思考：密文只在签名里，不进视图，也不占“最近的”名额", () => {
+    // pi-ai 的存法：OpenAI Responses、Bedrock、Gemini 没有摘要时正文是空串，密文在 thinkingSignature；Anthropic 的 redacted_thinking 正文是占位文字，带 redacted。
+    const secret = "gAAAAB" + "x".repeat(4000);
+    const encrypted = (cmd: string) => ({ ...assistant({ usage: 1, calls: [call("c", "bash", { command: cmd })] }), content: [{ type: "thinking" as const, thinking: "", thinkingSignature: secret }, call("c", "bash", { command: cmd })] });
+    const placeholder = { ...assistant({ usage: 1, calls: [call("c", "bash", { command: "pwd" })] }), content: [{ type: "thinking" as const, thinking: "[Reasoning redacted]", thinkingSignature: secret, redacted: true }, call("c", "bash", { command: "pwd" })] };
+    const readable = assistant({ usage: 1, thinking: "读".repeat(300), calls: [call("c", "bash", { command: "ls" })] });
+    const seg = [user("任务"), readable, toolRes("bash", "ok"), encrypted("make"), toolRes("bash", "ok"), placeholder, toolRes("bash", "ok"), encrypted("make test"), toolRes("bash", "ok")];
+    const lines = linesFor(seg, 4000);
+    assert.deepEqual(lines.slice(2), ["[1:3] → bash make", "[1:5] → bash pwd", "[1:7] → bash make test"]);
+    assert.ok(!lines.some((l) => l.includes("gAAAAB") || l.includes("Reasoning redacted")));
+    assert.ok(utf8Bytes(thinkPart(lines[1]!)) > 240, "可读的那条仍按“最近的”给 1 KiB");
+  });
+
+  test("回复按 LINE_MAX_BYTES 截，带调用的助手行不截", () => {
+    const reply1 = linesFor([assistant({ usage: 1, text: "字".repeat(300) })])[0]!;
+    assert.equal(utf8Bytes(reply1) <= 300, true);
+    assert.ok(reply1.endsWith("…"));
+    const long = linesFor([assistant({ usage: 1, thinking: "字".repeat(2000), calls: [call("c", "bash", { command: "ls" })] })])[0]!;
+    assert.ok(utf8Bytes(long) > 300);
+  });
+
+  test("思考超长：取开头一半和结尾一半，中间 …；其余的 240 字节", () => {
+    const seg = [assistant({ usage: 1, thinking: `${"头".repeat(200)}${"尾".repeat(200)}`, calls: [call("c", "bash", { command: "ls" })] })];
+    const lines = linesFor(seg, 0); // 预算 0：没有“最近的”，都按 240
+    const t = thinkPart(lines[0]!);
+    assert.ok(utf8Bytes(t) <= 240 && utf8Bytes(t) > 220, `${utf8Bytes(t)}`);
+    assert.match(t, /^头+ … 尾+$/);
+  });
+
+  test("最近的思考 1 KiB，更早的 240；累计上限随预算变", () => {
+    const step = (i: number): Message[] => [assistant({ usage: 1, thinking: `第${i}步${"字".repeat(500)}`, calls: [call("c", "bash", { command: `echo ${i}` })] }), toolRes("bash", "ok")];
+    const seg = [user("任务"), ...[1, 2, 3, 4, 5, 6].flatMap(step)];
+    const sizes = (budget: number) => linesFor(seg, budget).filter((l) => l.includes("思考：")).map((l) => utf8Bytes(thinkPart(l)));
+    const big = sizes(16_000); // 上限 min(4096, 4000)：三条放得下，第四条放不下
+    assert.deepEqual(big.map((n) => n > 1000), [false, false, false, true, true, true]);
+    assert.ok(big.every((n) => n <= 1024));
+    assert.ok(big.slice(0, 3).every((n) => n <= 240));
+    assert.equal(sizes(8_000).filter((n) => n > 1000).length, 1, "上限 2000：一条");
+    assert.equal(sizes(4_000).filter((n) => n > 1000).length, 0, "上限 1000：第一条放不下，就停");
+    assert.equal(sizes(100_000).filter((n) => n > 1000).length, 3, "上限 4096，按整行算：每条 1 KiB 多一点，四条放不下");
+  });
+
+  test("参数开头去掉 cd <目录> && （含带引号、带空格的目录）；最多 3 个调用，多的写 +N", () => {
+    const run = (command: string) => linesFor([assistant({ usage: 1, calls: [call("c", "bash", { command })] })])[0]!;
+    assert.equal(run("cd /e/x && make test"), "[1:0] → bash make test");
+    assert.equal(run('cd "E:/my dir/x" && make test'), "[1:0] → bash make test");
+    assert.equal(run("cd 'E:/my dir' && git status"), "[1:0] → bash git status");
+    assert.equal(run("echo cd /x && y"), "[1:0] → bash echo cd /x && y");
+    const five = assistant({ usage: 1, calls: [1, 2, 3, 4, 5].map((i) => call("c", "bash", { command: `cd /x && echo ${i}` })) });
+    assert.equal(linesFor([five])[0], "[1:0] → bash echo 1; bash echo 2; bash echo 3; +2");
+  });
+
+  test("失败行的参数开头也去掉 cd <目录> && ", () => {
+    const seg = [assistant({ usage: 1, calls: [call("c", "bash", { command: "cd /x && false" })] }), toolRes("bash", "坏了\n[退出码 1]", true)];
+    assert.equal(linesFor(seg)[1], "[1:1] ✗ bash false：[退出码 1] 坏了");
+  });
+
+  test("往下带的旧行每行重新截到 300 字节", () => {
+    const w = world(P);
+    feed(w, userInput("任务"));
+    reply(w, assistant({ usage: 1000, thinking: "字".repeat(2000), calls: [call("c", "bash", { command: "echo A" })] }));
+    toolDone(w, "ok");
+    handoff(w, "说明一");
+    const first = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] "))!;
+    assert.ok(utf8Bytes(thinkPart(first)) > 1000 && utf8Bytes(first) <= 1200, `${utf8Bytes(first)}`);
+    reply(w, assistant({ usage: 1000, text: "好" }));
+    feed(w, userInput("再来"));
+    handoff(w, "说明二");
+    const carried = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] "))!;
+    assert.ok(utf8Bytes(carried) <= 300 && carried.endsWith("…"), `${utf8Bytes(carried)}`);
+  });
+});
+
+describe("D114 简略视图：取法", () => {
+  test("预算小时，最近的思考按整行算：前两遍填满以后，第三遍仍能留下最新的助手行", () => {
+    for (const B of [3000, 4000, 5000]) {
+      const seg: Message[] = [];
+      for (let r = 0; r < 12; r++) {
+        seg.push(user(`第${r}个问题 ${"问".repeat(40)}`));
+        seg.push(assistant({ usage: 1, thinking: "想".repeat(Math.floor(B / 12) - 2), text: "我看看", calls: [1, 2, 3].map((i) => call(`c${i}`, "bash", { command: `cd /x && python tools/script_${i}.py --flag ${"a".repeat(60)}` })) }));
+        for (const i of [1, 2, 3]) seg.push(toolRes("bash", "ok"));
+        seg.push(assistant({ usage: 1, text: `第${r}轮结论 ${"答".repeat(80)}` }));
+      }
+      const block = briefBlock(briefLines(seg, seg.length, 2, P, B), B).split("\n");
+      const newest = `[2:${seg.length - 5}] `;
+      assert.ok(block.some((l) => l.startsWith(newest) && l.includes(" → bash ")), `budget ${B}：最新的助手行不在`);
+    }
+  });
+
+  test("第二遍：预算紧时回复比工具行先留下", () => {
+    const lines = ["[1:0] 用户：最早的任务"];
+    for (let r = 0; r < 20; r++) {
+      for (let k = 0; k < 3; k++) lines.push(`[1:${lines.length}] → bash ${"x".repeat(240)}`);
+      lines.push(`[1:${lines.length}] 回复：第${r}轮结论`);
+    }
+    const block = briefBlock({ lines, omitted: 0 }, 3000);
+    const got = block.split("\n");
+    assert.equal(got.filter((l) => l.includes("回复：")).length, 20, "20 条回复都在");
+    assert.ok(got.includes(lines[0]!));
+    assert.ok(got.filter((l) => l.includes("→ bash")).length < 10, "工具行被挤掉了");
+    assert.ok(utf8Bytes(block) <= 3000 + BRIEF_FIXED_BYTES);
+    assert.match(block, /放不下，省略了 \d+ 行/);
+  });
+
+  test("后台任务的信：不写“用户：”，没有 log： 行，不进第一遍", () => {
+    const w = world(P);
+    feed(w, userInput("最早的人话"));
+    reply(w, assistant({ usage: 1000, text: "好" }));
+    for (let i = 0; i < 120; i++) {
+      feed(w, letterInput(letter(`[后台任务 ab12c${i % 10}] 退出码 0\nlog：C:\\x\\y${i}.log\n结果 ${i} ${"数".repeat(40)}`)));
+      reply(w, assistant({ usage: 1000, text: "知道了" }));
+    }
+    feed(w, userInput("收尾"));
+    handoff(w, "说明");
+    const { text } = firstOf(w);
+    assert.ok(text.includes("[1:0] 用户：最早的人话"), "人话仍在");
+    assert.match(text, /放不下，省略了 \d+ 行/);
+    assert.ok(!text.includes("log："));
+    assert.ok(!text.includes("用户：[后台任务"));
+    assert.ok(/\[1:\d+\] \[后台任务 ab12c\d\] 退出码 0 结果 119 /.test(text), "最新的后台信在");
   });
 });
 

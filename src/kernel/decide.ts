@@ -272,7 +272,7 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const imageNote = images.length > IMAGES_PER_MESSAGE ? utf8Bytes(`[图片：省略了 ${images.length - IMAGES_PER_MESSAGE} 张较早的图片]`) + 1 : 0;
     const { used: usedWithCarried } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(head + carried, images, true, d.env.now), contextView);
     const budget = Math.min(BRIEF_MAX_BYTES, MESSAGE_MAX_BYTES - utf8Bytes(head + carried) - imageNote, Math.floor((threshold - usedWithCarried) / 2) * BYTES_PER_TOKEN) - BRIEF_FIXED_BYTES;
-    const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset), budget);
+    const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget), budget);
     const brief = block === "" ? "" : `\n\n${block}`;
     // 带过去的信，位置平移到新段第一条的文本里：每条消息的文本在 carriedText 里的起点。没有文本的消息不进 carriedText，它的信没有位置。
     let offset = (head + brief + `\n\n${CARRY_HEADER}\n\n`).length;

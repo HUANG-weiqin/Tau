@@ -16,7 +16,7 @@ import type { Service } from "../../../src/server/serve.ts";
 import { runToolDef } from "../../../src/tools/tooldef.ts";
 import { talk } from "../../../extras/tools/client.ts";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
-import { bodyOf, fmtTime, formatDump, headFromMarkdown, headOf, KEEP_MS, LISTED, NOTICE, pruneOld, readExistingSegment, clipBytes, renderBrief, renderSegment, renderSegmentParts, titleOf, usageOf, writeBrief, writeSegment } from "../../../extras/tools/history.ts";
+import { bodyOf, fmtTime, formatDump, headFromMarkdown, headOf, KEEP_MS, LISTED, NOTICE, pruneOld, readExistingSegment, clipBytes, BRIEF_NOTE, renderBrief, renderSegment, renderSegmentParts, titleOf, usageOf, writeBrief, writeSegment } from "../../../extras/tools/history.ts";
 import type { Row } from "../../../extras/tools/history.ts";
 import { describe as describeRow } from "../../../extras/tools/peek.ts";
 import { textOfResult } from "../../plain.ts";
@@ -68,10 +68,14 @@ describe("标题行", () => {
 });
 
 describe("正文", () => {
-  test("助手：文字原样，工具调用一行 JSON，思考块不写", () => {
-    const m = asst({ type: "thinking", thinking: "秘密" }, text("先看看"), call("c1", "bash", { command: "ls -l" }), text("再说"));
-    assert.equal(bodyOf(m), '先看看\n调用 bash {"command":"ls -l"}\n再说');
-    assert.ok(!bodyOf(m).includes("秘密"));
+  test("助手：先写思考块（（思考）、原文、（思考结束）），再是文字原样，工具调用一行 JSON", () => {
+    const m = asst({ type: "thinking", thinking: "想法\n第二行" }, text("先看看"), call("c1", "bash", { command: "ls -l" }), text("再说"));
+    assert.equal(bodyOf(m), '（思考）\n想法\n第二行\n（思考结束）\n先看看\n调用 bash {"command":"ls -l"}\n再说');
+  });
+
+  test("redacted 的和空的思考块不写", () => {
+    const m = asst({ type: "thinking", thinking: "秘密", redacted: true }, { type: "thinking", thinking: "  " }, text("好"));
+    assert.equal(bodyOf(m), "好");
   });
 
   test("用户和工具结果的文字原样；图片写 [图片]", () => {
@@ -201,7 +205,7 @@ describe("快到换段阈值的程序提醒（tau.near）", () => {
     const parts = renderSegmentParts(2, rows);
     const brief = renderBrief(2, parts).trimEnd().split("\n");
     assert.ok(!brief.some((l) => l.startsWith("[3 ") || l.includes("文字随便写")), brief.join("\n"));
-    assert.equal(brief.length, 1 + 4);
+    assert.equal(brief.length, 1 + 3);
     const md = parts.text.split("\n");
     for (const line of brief.slice(1)) {
       const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
@@ -241,13 +245,13 @@ describe("简略视图", () => {
     const parts = renderSegmentParts(3, rows);
     const md = parts.text.split("\n");
     const brief = renderBrief(3, parts).trimEnd().split("\n");
-    assert.equal(brief[0], "# 第 3 段的简略视图：5 条。每条消息一行；行首 [序号 L行号+行数]，read seg-3.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。");
+    assert.equal(brief[0], "# 第 3 段的简略视图：5 条。助手消息一行（思考、助手、→ 调用），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。");
     for (const line of brief.slice(1)) {
       const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
       assert.ok(m, line);
       assert.ok(md[Number(m[2]) - 1]!.startsWith(`## [3:${m[1]}] `), `${line} → ${md[Number(m[2]) - 1]}`);
     }
-    assert.equal(brief.length, 6);
+    assert.equal(brief.length, 5, "成功的 read 结果不出行");
     // 照 read 的语义核对：offset 落在标题行，limit 行读完正好到下一条标题之前（最后一条到文件末尾）。
     const fileLines = md.slice(0, -1);
     const read = (offset: number, limit: number): string[] => fileLines.slice(offset - 1, offset - 1 + limit);
@@ -263,8 +267,8 @@ describe("简略视图", () => {
     const lastM = /^\[\d+ L(\d+)\+(\d+)\] /.exec(brief.at(-1)!)!;
     assert.equal(Number(lastM[1]) - 1 + Number(lastM[2]), fileLines.length, "最后一条正好到文件末尾");
     assert.ok(brief[1]!.endsWith("用户：开工 第二行"));
-    assert.ok(brief[2]!.endsWith("助手：先看 看"));
-    assert.ok(brief[3]!.endsWith("read a.ts"));
+    assert.ok(brief[2]!.endsWith("助手：先看 看 → read a.ts"));
+    assert.ok(brief[3]!.endsWith("回复：好了"));
   });
 
   test("第 0 条带 tau.brief：那一块的行不出现，交接说明不含它，带过来的信各一行", () => {
@@ -301,7 +305,7 @@ describe("简略视图", () => {
     assert.ok(lines[2]!.endsWith("用户：信一"));
   });
 
-  test("工具调用 ID 是空串：按位置配对；失败写头尾，退出码在前；成功的库外工具只写名字和参数开头", () => {
+  test("工具调用 ID 是空串：按位置配对；失败写头尾，退出码在前；成功的库外工具不出行，库内的写第一行", () => {
     const rows = rowsOf(
       user("干活"),
       asst(call("", "bash", { command: "make   all" }), call("", "write", { path: "/x/y.txt", content: "很长的内容" }), call("", "spawn", { preset: "w", text: "去做" })),
@@ -312,23 +316,64 @@ describe("简略视图", () => {
       result("", "read", "没有这个文件", true),
     );
     const lines = briefOf(1, rows).slice(1);
-    assert.ok(lines[1]!.endsWith("✗ bash make all：[退出码 1] 编译开始 … error: boom"), lines[1]);
-    assert.ok(lines[2]!.endsWith("] write /x/y.txt") && !lines[2]!.includes("写好了"), lines[2]);
+    assert.ok(lines[2]!.endsWith("✗ bash make all：[退出码 1] 编译开始 … error: boom"), lines[2]);
+    assert.ok(lines[1]!.endsWith("→ bash make all; write /x/y.txt; spawn w"), lines[1]);
+    assert.ok(!lines.some((l) => l.includes("写好了")), "成功的库外工具不出行");
     assert.ok(lines[3]!.endsWith("] spawn w → 新进程 ab12cd"), lines[3]);
-    assert.ok(lines[4]!.endsWith("] ✗ read gone.txt：没有这个文件"), lines[4]);
-    assert.ok(/^\[2 L\d+\+\d+\] /.test(lines[1]!) && /^\[3 L\d+\+\d+\] /.test(lines[2]!), "序号是结果的序号");
+    assert.ok(lines[5]!.endsWith("] ✗ read gone.txt：没有这个文件"), lines[5]);
+    assert.ok(/^\[2 L\d+\+\d+\] /.test(lines[2]!) && /^\[4 L\d+\+\d+\] /.test(lines[3]!), "序号是结果的序号");
   });
 
-  test("不写思考；图片写 [图片]；参数没有 command 和 path 时取第一个字符串值", () => {
+  test("库内工具写成别的写法（Memory_Get、functions.spawn:0）：和内核一样成功时出行，写第一行", () => {
+    const rows = rowsOf(
+      user("干活"),
+      asst(call("m", "Memory_Get", { key: "k" })),
+      result("m", "Memory_Get", "值 v1"),
+      asst(call("s", "functions.spawn:0", { preset: "w", text: "去" })),
+      result("s", "functions.spawn:0", "新进程 ab12cd"),
+      asst(call("b", "Bash", { command: "ls" })),
+      result("b", "Bash", "ok"),
+    );
+    const lines = briefOf(1, rows).slice(1);
+    assert.ok(lines.some((l) => l.endsWith("] Memory_Get k → 值 v1")), lines.join("\n"));
+    assert.ok(lines.some((l) => l.endsWith("] functions.spawn:0 w → 新进程 ab12cd")), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.startsWith("[6 ")), "库外的 Bash 成功不出行");
+  });
+
+  test("图片写 [图片]；参数没有 command 和 path 时取第一个字符串值；思考写在助手行里，redacted 的不写", () => {
     const rows = rowsOf(
       { role: "user", content: [text("看这个"), { type: "image", data: "b", mimeType: "image/png" }], timestamp: T },
-      asst({ type: "thinking", thinking: "秘密想法" }, text("答"), call("c1", "web_search", { n: 3, query: "tau  rocks" })),
+      asst({ type: "thinking", thinking: "想法\n一" }, { type: "thinking", thinking: "秘密", redacted: true }, text("答"), call("c1", "web_search", { n: 3, query: "tau  rocks" })),
       result("c1", "web_search", "x"),
     );
     const all = briefOf(1, rows).join("\n");
-    assert.ok(!all.includes("秘密想法"));
+    assert.ok(!all.includes("秘密"));
+    assert.ok(all.includes("思考：想法 一 助手：答 → web_search tau rocks"), all);
     assert.ok(all.includes("用户：看这个 [图片]"), all);
-    assert.ok(all.includes("web_search tau rocks"), all);
+  });
+
+  test("思考超长取头尾（240 字节）；cd 目录 && 去掉；多于 3 个调用写 +N；回复不写思考", () => {
+    const rows = rowsOf(
+      asst({ type: "thinking", thinking: `${"头".repeat(200)}${"尾".repeat(200)}` }, call("c1", "bash", { command: 'cd "E:/my dir" && make' })),
+      result("c1", "bash", "ok"),
+      asst(...[1, 2, 3, 4, 5].map((i) => call(`d${i}`, "bash", { command: `cd /x && echo ${i}` }))),
+      asst({ type: "thinking", thinking: "不写" }, text("结论")),
+    );
+    const lines = briefOf(1, rows).slice(1);
+    assert.equal(lines.length, 3);
+    const think = /思考：(.*) → /.exec(lines[0]!)![1]!;
+    assert.ok(Buffer.byteLength(think) <= 240 && /^头+ … 尾+$/.test(think), think);
+    assert.ok(lines[0]!.endsWith("→ bash make"), lines[0]);
+    assert.ok(lines[1]!.endsWith("→ bash echo 1; bash echo 2; bash echo 3; +2"), lines[1]);
+    assert.ok(lines[2]!.endsWith("回复：结论"), lines[2]);
+  });
+
+  test("后台任务的信：不写“用户：”，没有 log： 行", () => {
+    const body = "[后台任务 ab12cd] 退出码 0\nlog：C:/x/y.log\n最后一行";
+    const rows = rowsOf(user(body, { tau: { letters: [letterOf({ kind: "user" }, [0, body.length])] } }), user("[后台任务 ab12cd] 退出码 x\nlog：C:/z"));
+    const lines = briefOf(1, rows).slice(1);
+    assert.ok(lines[0]!.endsWith("] [后台任务 ab12cd] 退出码 0 最后一行"), lines[0]);
+    assert.ok(lines[1]!.endsWith("用户：[后台任务 ab12cd] 退出码 x log：C:/z"), "第一行不完整匹配就是普通的信");
   });
 
   test("每行截短：很长的信、助手回复、命令，每行不超过 300 字节，行首位置完整，不劈开字符", () => {
@@ -348,7 +393,7 @@ describe("简略视图", () => {
       assert.match(line, /^\[\d+ L\d+\+\d+\] /);
       assert.ok(!line.includes("\uFFFD"), line);
     }
-    assert.ok(Buffer.byteLength(brief[1]!.split("助手：")[1]!) <= 120, "带工具调用的助手文字最多 120 字节");
+    assert.ok(Buffer.byteLength(brief[1]!.split("助手：")[1]!.split(" → ")[0]!) <= 120, "带工具调用的助手文字最多 120 字节");
     assert.ok(brief[2]!.startsWith("[2 L") && brief[2]!.includes("✗ bash echo "));
     assert.ok(brief[0]!.endsWith("…"));
     assert.ok(clipBytes("字".repeat(100), 100).length <= 34 && Buffer.byteLength(clipBytes("字".repeat(100), 100)) <= 100);
@@ -639,31 +684,52 @@ describe("真的服务", () => {
     assert.ok(existsSync(join(dumpDir(id), "seg-2.md")));
   });
 
-  test("已有 seg-<n>.md、没有简略视图（以前写的）：补写，原文不重写；两个调用同时跑不会读到半截", async () => {
-    const brief = join(dumpDir(main), "seg-1.brief.md");
-    const md = join(dumpDir(main), "seg-1.md");
-    const before = readFileSync(md, "utf8");
-    const ino = statSync(md).ino;
-    rmSync(brief);
-    rmSync(join(dumpDir(main), "seg-2.brief.md"));
-    const [a, b] = await Promise.all([tool("history_dump", {}, main), tool("history_dump", {}, main)]);
-    for (const r of [a, b]) {
+  test("旧写法（没有简略视图，或第一行的说明不是现在这句）、库里还有：原文和简略视图都重写，行号对得上；两个调用同时跑不会读到半截", async () => {
+    const dd = dumpDir(main);
+    const fresh = readFileSync(join(dd, "seg-1.md"), "utf8");
+    // 第 1 段：旧原文（行号和现在的写法错开），没有简略视图。第 2 段：简略视图是旧说明。
+    writeFileSync(join(dd, "seg-1.md"), "## [1:0] 用户 11-17 09:05\n\n旧原文，没有思考块\n");
+    rmSync(join(dd, "seg-1.brief.md"));
+    writeFileSync(join(dd, "seg-2.brief.md"), "# 第 2 段的简略视图：5 条。每条消息一行；旧说明。\n[0 L1+3] 用户：旧\n");
+    const old2 = readFileSync(join(dd, "seg-2.md"), "utf8");
+    const [x, y] = await Promise.all([tool("history_dump", {}, main), tool("history_dump", {}, main)]);
+    for (const r of [x, y]) {
       assert.equal(r.isError, false, r.text);
       assert.match(r.text, /seg-1\.md  \d+\.\d KB  \d+行  简略视图 /);
     }
-    assert.equal(readFileSync(md, "utf8"), before, "原文没重写");
-    if (ino !== 0) assert.equal(statSync(md).ino, ino);
-    const text = readFileSync(brief, "utf8");
+    assert.equal(readFileSync(join(dd, "seg-1.md"), "utf8"), fresh, "原文按现在的写法重写了");
+    assert.equal(readFileSync(join(dd, "seg-2.md"), "utf8"), old2);
+    assert.ok(readFileSync(join(dd, "seg-2.brief.md"), "utf8").split("\n")[0]!.endsWith(BRIEF_NOTE), "第 2 段的简略视图重写了");
+    const text = readFileSync(join(dd, "seg-1.brief.md"), "utf8");
     assert.ok(text.startsWith("# 第 1 段的简略视图：5 条。"), text);
     assert.ok(text.endsWith("\n") && text.includes("用户：开工 alpha"), text);
     assert.ok(text.includes("bash echo first-output alpha"), text);
-    assert.deepEqual(readdirSync(dumpDir(main)).filter((f) => f.endsWith(".tmp")), [], "没有留临时文件");
-    // L 指向原文里的标题行。
-    const lines = before.split("\n");
-    for (const line of text.trimEnd().split("\n").slice(1)) {
-      const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
-      assert.ok(lines[Number(m[2]) - 1]!.startsWith(`## [1:${m[1]}] `), line);
+    assert.deepEqual(readdirSync(dd).filter((f) => f.endsWith(".tmp")), [], "没有留临时文件");
+    for (const [seg, md] of [[1, fresh], [2, old2]] as const) {
+      const mdLines = md.split("\n");
+      for (const line of readFileSync(join(dd, `seg-${seg}.brief.md`), "utf8").trimEnd().split("\n").slice(1)) {
+        const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
+        assert.ok(mdLines[Number(m[2]) - 1]!.startsWith(`## [${seg}:${m[1]}] `), line);
+      }
     }
+  });
+
+  test("旧写法、库里已 prune：保留本地旧文件，标 stale，不重写", async () => {
+    faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
+    const id = await begin("旧写法的老段");
+    await next(id, "进入第二段");
+    await next(id, "进入第三段");
+    mkdirSync(dumpDir(id), { recursive: true });
+    const oldMd = "## [1:0] 用户 11-17 09:05\n\n老段\n";
+    const oldBrief = "# 第 1 段的简略视图：1 条。每条消息一行；旧说明。\n[0 L1+3] 用户：老段\n";
+    writeFileSync(join(dumpDir(id), "seg-1.md"), oldMd);
+    writeFileSync(join(dumpDir(id), "seg-1.brief.md"), oldBrief);
+    await request({ op: "prune", process: id, before: 2 });
+    const r = await tool("history_dump", {}, id);
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  .*简略视图 .*（库里的这一段已 prune，本地文件还在）老段$/);
+    assert.equal(readFileSync(join(dumpDir(id), "seg-1.md"), "utf8"), oldMd);
+    assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.md"), "utf8"), oldBrief);
   });
 
   test("被 prune 的段、本地有原文没简略视图：只列原文，不补", async () => {
