@@ -32,6 +32,9 @@ const text = (t: string): any => ({ type: "text", text: t });
 const call = (id: string, name: string, args: unknown): any => ({ type: "toolCall", id, name, arguments: args });
 const asst = (...content: any[]): any => ({ role: "assistant", content, timestamp: T });
 const result = (id: string, name: string, t: string, isError = false): any => ({ role: "toolResult", toolCallId: id, toolName: name, content: [text(t)], isError, timestamp: T });
+/** 明文来源（DeepSeek 一类）：api 是 openai-completions，签名是裸字段名。 */
+const asstP = (...content: any[]): any => ({ ...asst(...content), api: "openai-completions" });
+const plain = (t: string): any => ({ type: "thinking", thinking: t, thinkingSignature: "reasoning_content" });
 const rowsOf = (...messages: any[]): Row[] => messages.map((message, seq) => ({ seq, message }));
 
 /** 临时目录，每个测试自己一个。 */
@@ -69,8 +72,31 @@ describe("标题行", () => {
 
 describe("正文", () => {
   test("助手：先写思考块（（思考）、原文、（思考结束）），再是文字原样，工具调用一行 JSON", () => {
-    const m = asst({ type: "thinking", thinking: "想法\n第二行" }, text("先看看"), call("c1", "bash", { command: "ls -l" }), text("再说"));
+    const m = asstP(plain("想法\n第二行"), text("先看看"), call("c1", "bash", { command: "ls -l" }), text("再说"));
     assert.equal(bodyOf(m), '（思考）\n想法\n第二行\n（思考结束）\n先看看\n调用 bash {"command":"ls -l"}\n再说');
+  });
+
+  test("加密来源的思考（D115）：只写占位行，不写原文；没有签名、api 不是 openai-completions、签名不是裸字段名都算加密", () => {
+    const cipher = "gAAAAB" + "x".repeat(300);
+    const kinds = [
+      { ...asst({ type: "thinking", thinking: "摘要A", thinkingSignature: cipher }, text("好")), api: "anthropic-messages" },
+      asst({ type: "thinking", thinking: "摘要B" }, text("好")),
+      asstP({ type: "thinking", thinking: "摘要C", thinkingSignature: '{"id":"rs_1"}' }, text("好")),
+      { ...asst({ type: "thinking", thinking: "摘要D", thinkingSignature: "reasoning_content" }, text("好")), api: "openai-responses" },
+    ];
+    for (const m of kinds) {
+      const b = bodyOf(m);
+      assert.ok(!/摘要/.test(b), b);
+      assert.match(b, /^（思考，[0-9]+ 字节，加密来源，略）\n好$/);
+    }
+    const rows = rowsOf(...kinds.map((m) => ({ ...m, content: [...m.content, call("c", "bash", { command: "ls" })] })), result("c", "bash", "ok"));
+    assert.ok(!/摘要/.test(renderSegment(1, rows) + renderBrief(1, renderSegmentParts(1, rows))));
+  });
+
+  test("明文来源的思考原样写，简略视图里也有", () => {
+    const rows = rowsOf(asstP(plain("真想法"), call("c1", "bash", { command: "ls" })), result("c1", "bash", "ok"));
+    assert.ok(renderSegment(1, rows).includes("（思考）\n真想法\n（思考结束）"));
+    assert.ok(renderBrief(1, renderSegmentParts(1, rows)).includes("思考：真想法 → bash ls"));
   });
 
   test("redacted 的和空的思考块不写", () => {
@@ -245,7 +271,7 @@ describe("简略视图", () => {
     const parts = renderSegmentParts(3, rows);
     const md = parts.text.split("\n");
     const brief = renderBrief(3, parts).trimEnd().split("\n");
-    assert.equal(brief[0], "# 第 3 段的简略视图：5 条。助手消息一行（思考、助手、→ 调用），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。");
+    assert.equal(brief[0], "# 第 3 段的简略视图：5 条。助手消息一行（明文思考、助手、→ 调用；加密来源的思考不写），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。");
     for (const line of brief.slice(1)) {
       const m = /^\[(\d+) L(\d+)\+(\d+)\] /.exec(line)!;
       assert.ok(m, line);
@@ -343,7 +369,7 @@ describe("简略视图", () => {
   test("图片写 [图片]；参数没有 command 和 path 时取第一个字符串值；思考写在助手行里，redacted 的不写", () => {
     const rows = rowsOf(
       { role: "user", content: [text("看这个"), { type: "image", data: "b", mimeType: "image/png" }], timestamp: T },
-      asst({ type: "thinking", thinking: "想法\n一" }, { type: "thinking", thinking: "秘密", redacted: true }, text("答"), call("c1", "web_search", { n: 3, query: "tau  rocks" })),
+      asstP(plain("想法\n一"), { type: "thinking", thinking: "秘密", redacted: true }, text("答"), call("c1", "web_search", { n: 3, query: "tau  rocks" })),
       result("c1", "web_search", "x"),
     );
     const all = briefOf(1, rows).join("\n");
@@ -354,10 +380,10 @@ describe("简略视图", () => {
 
   test("思考超长取头尾（240 字节）；cd 目录 && 去掉；多于 3 个调用写 +N；回复不写思考", () => {
     const rows = rowsOf(
-      asst({ type: "thinking", thinking: `${"头".repeat(200)}${"尾".repeat(200)}` }, call("c1", "bash", { command: 'cd "E:/my dir" && make' })),
+      asstP(plain(`${"头".repeat(200)}${"尾".repeat(200)}`), call("c1", "bash", { command: 'cd "E:/my dir" && make' })),
       result("c1", "bash", "ok"),
       asst(...[1, 2, 3, 4, 5].map((i) => call(`d${i}`, "bash", { command: `cd /x && echo ${i}` }))),
-      asst({ type: "thinking", thinking: "不写" }, text("结论")),
+      asstP(plain("不写"), text("结论")),
     );
     const lines = briefOf(1, rows).slice(1);
     assert.equal(lines.length, 3);
@@ -714,7 +740,7 @@ describe("真的服务", () => {
     }
   });
 
-  test("旧写法、库里已 prune：保留本地旧文件，标 stale，不重写", async () => {
+  test("旧写法、库里已 prune：旧文件带思考原文（D115），删掉，只报读不到", async () => {
     faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
     const id = await begin("旧写法的老段");
     await next(id, "进入第二段");
@@ -727,12 +753,11 @@ describe("真的服务", () => {
     await request({ op: "prune", process: id, before: 2 });
     const r = await tool("history_dump", {}, id);
     assert.equal(r.isError, false, r.text);
-    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  .*简略视图 .*（库里的这一段已 prune，本地文件还在）老段$/);
-    assert.equal(readFileSync(join(dumpDir(id), "seg-1.md"), "utf8"), oldMd);
-    assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.md"), "utf8"), oldBrief);
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：/);
+    assert.ok(!existsSync(join(dumpDir(id), "seg-1.md")) && !existsSync(join(dumpDir(id), "seg-1.brief.md")));
   });
 
-  test("被 prune 的段、本地有原文没简略视图：只列原文，不补", async () => {
+  test("被 prune 的段、本地有原文没简略视图：也是旧写法，删掉", async () => {
     faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
     const id = await begin("老段");
     await next(id, "进入第二段");
@@ -742,8 +767,8 @@ describe("真的服务", () => {
     await request({ op: "prune", process: id, before: 2 });
     const r = await tool("history_dump", {}, id);
     assert.equal(r.isError, false, r.text);
-    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  \d+\.\d KB  3行  （库里的这一段已 prune，本地文件还在）老段$/);
-    assert.ok(!existsSync(join(dumpDir(id), "seg-1.brief.md")));
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：/);
+    assert.ok(!existsSync(join(dumpDir(id), "seg-1.md")));
   });
 
   test("没有这个进程：错误里有服务的原因", async () => {

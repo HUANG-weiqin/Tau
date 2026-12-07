@@ -3086,7 +3086,31 @@ fork 原来在这张表里，已进内核，见 [D49](#d49-fork-进内核)。
   - 思考加密、又没有摘要的模型（OpenAI Responses、Bedrock、Gemini 不回摘要时），正文是空串，助手行只剩文字和调用，比 D103 的写法少了成功结果那几行，看不出更多东西。密文只在签名里，不会进视图（`test/kernel/segment-brief.test.ts` 的“加密的思考”）。有摘要的照写摘要。
   - 内核和 `history.ts` 两份写法照旧各写各的（kb-extras 写明是抄的）；这次一起改了。本地的旧写法文件：库里还有这一段就整段重写（认法是简略视图第一行的说明），已被 `prune` 的留着旧写法。只看第一行，不另存版本号。
   - `src/` 实测 4615 行，代码量预算从 4580 放宽到 4620。
+- 后来：只写明文来源的思考，见 [D115](#d115-简略视图和-history_dump-只带明文来源的思考)。
 - 写在这里的页：[kb-kernel 的旧段的简略视图](kb-kernel.md#旧段的简略视图d103)和常量表、[kb-extras 的工具库](kb-extras.md#工具库)、[AGENTS.md](../AGENTS.md) 的代码量预算。
+
+### D115 简略视图和 history_dump 只带明文来源的思考
+
+- 状态：已做（2026-12-07），不改契约。接着 [D114](#d114-简略视图写思考成功的工具调用并进助手行) 调 [D103](#d103-换段时带上旧段的简略视图) 的内部部分：简略视图每行怎么写（[kb-contract 的契约清单](kb-contract.md#契约清单)第 161 行）。`BRIEF_HEADER`、`BRIEF_END`、`tau.brief`、预算算式一字不改，所以不做推导测试。用户定：明文思考照旧带，加密来源的不带。
+- 来由：长任务评测（Haiku 5.5，Anthropic）里，只要模型的思考文字出现在思考块以外，请求就可能被 Anthropic 拦截，报错大意是“违反条款：反向工程或复制模型输出”。
+  - D114 把思考摘录写进新段第一条（用户消息）以后，基线三次运行里两次在交接请求被拦，重发也拦，“交接失败”，之后每次催都再被拦，进程永久卡死。
+  - 把思考换成助手文字带到新段，每次都被拦。
+  - 简略视图不写思考以后，这种卡死没再出现过。
+  - 上层 `history_dump` 把完整思考写进 `seg-<n>.md`，`seg-<n>.brief.md` 每条带 240 字节思考。模型读这些文件，思考文字就进了工具结果，同样会被拦。普通一轮的请求被拦时用量不涨，到不了换段阈值，会一直卡住。
+- 为什么按来源判断，不按当前请求发往哪个模型：旧段的行写进库以后会往下带很多段，也会被 `history_dump` 写成文件；写的时候不知道以后由谁读。只看思考块和它所在的消息。
+- 做法：
+  - 明文来源：所在助手消息的 `api` 是 `openai-completions`，并且思考块的 `thinkingSignature` 是裸字段名（`/^[a-z_]{1,40}$/`，例如 `reasoning_content`、`reasoning`、`reasoning_text`）。这是 DeepSeek、GLM、Kimi 这类把原始推理明文给出来的 provider；pi-ai 把回的字段名存在签名里（`openai-completions.js` 里 `ensureThinkingBlock(thinkingSignature)` 一带）。这种思考照 D114 写。
+  - 其余一律当加密来源：Anthropic（签名是密文）、Bedrock、`openai-responses`（签名是带 `encrypted_content` 的 JSON）、Google、OpenRouter 的 `reasoning_details`（签名是 JSON）、没有签名的、认不出的。它们的文字是 provider 给的摘要，原始推理是加密的。判断不了就当加密。
+  - 内核 `brief.ts` 的 `isPlainThinking` 和 `extras/tools/history.ts` 的同名函数各一份（extras 不导入 `src/`），注释互相指，改时一起改。
+  - 简略视图：加密来源的思考不写，“最近的思考”名额也不占。往下带的旧行里 `思考：…` 一截一律去掉（`withoutThink`）：旧行是以前写的，不知道来源，按安全默认；去掉以后只剩位置的整行丢掉。所以明文思考只在刚结束的那一段里出现，往下带一次就没了。
+  - `history_dump`：`seg-<n>.md` 里加密来源的思考块写一行 `（思考，N 字节，加密来源，略）`，明文的原样写；`seg-<n>.brief.md` 同内核。`BRIEF_NOTE` 改了，库里还有的段整段重写。已被 `prune` 的段，本地旧文件带着思考原文又重写不了，只能删，列成“读不到”（D114 原来是留着）。
+- 依赖 pi-ai 怎样填 `thinkingSignature`：升级 pi-ai 时核对（[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)）。格式变了，只会把明文当加密去掉，是安全的方向。
+- 代价：
+  - Anthropic 等加密来源的进程，换段后看不到旧思考，只剩文字和调用；决定和理由要靠交接说明写清楚。
+  - 明文来源的进程，思考只往下带一段。
+  - 本地已被 `prune` 的旧段文件删了，找不回。
+  - 一条消息里明文和加密的思考块混在一起时（不常见），只写明文的。
+- 写在这里的页：[kb-kernel 的旧段的简略视图](kb-kernel.md#旧段的简略视图d103)、[kb-extras 的工具库](kb-extras.md#工具库)、[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)。
 
 ## 未确认的默认值
 

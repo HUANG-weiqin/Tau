@@ -2,12 +2,19 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "../../src/kernel/context.ts";
-import { BRIEF_FIXED_BYTES, briefBlock, briefLines } from "../../src/kernel/brief.ts";
+import { BRIEF_FIXED_BYTES, briefBlock, briefLines, withoutThink } from "../../src/kernel/brief.ts";
 import { BYTES_PER_TOKEN, handoffThreshold, HANDOFF_REQUEST_MAX_BYTES, MESSAGE_MAX_BYTES, newSegmentUsed, utf8Bytes } from "../../src/kernel/derive.ts";
 import { fork } from "../../src/kernel/decide.ts";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Letter, Message } from "../../src/kernel/types.ts";
-import { assistant, call, current, deepFreeze, env, feed, letter, letterInput, preset, reply, textOf, toolDone, userInput, world } from "./helpers.ts";
+import { assistant as baseAssistant, call, current, deepFreeze, env, feed, letter, letterInput, preset, reply, textOf, toolDone, userInput, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
+
+/** 这个文件里写了思考的助手消息，默认是明文来源（DeepSeek 一类：api openai-completions，签名是裸字段名）；加密来源的在 D115 的测试里单造。 */
+const assistant = (s: Parameters<typeof baseAssistant>[0]): AssistantMessage => {
+  const m = baseAssistant(s);
+  return s.thinking === undefined ? m : ({ ...m, api: "openai-completions", content: m.content.map((c) => (c.type === "thinking" ? { ...c, thinkingSignature: "reasoning_content" } : c)) } as AssistantMessage);
+};
 
 const P = preset({ contextWindow: 100_000 });
 const marked = (text: string): Letter => ({ ...letter(text), handoff: true });
@@ -357,14 +364,52 @@ describe("D114 简略视图：助手行", () => {
     assert.equal(linesFor(seg)[1], "[1:1] ✗ bash false：[退出码 1] 坏了");
   });
 
+  test("D115 加密来源的思考不进简略视图：Anthropic 密文签名、没有签名、签名不是裸字段名、api 不对", () => {
+    const enc = (over: Record<string, unknown>, sig?: string): Message => {
+      const m = baseAssistant({ usage: 1, thinking: "不该出现的摘要", text: "旁白", calls: [call("c", "bash", { command: "ls" })] });
+      return { ...m, ...over, content: m.content.map((c) => (c.type === "thinking" && sig !== undefined ? { ...c, thinkingSignature: sig } : c)) } as Message;
+    };
+    const cipher = "EqQBCkYIBRgC" + "x".repeat(400);
+    const seg = [user("任务"), enc({ api: "anthropic-messages" }, cipher), toolRes("bash", "ok"), enc({}), toolRes("bash", "ok"), enc({ api: "openai-completions" }, '{"id":"r1"}'), toolRes("bash", "ok"), enc({ api: "openai-responses" }, "reasoning_content"), toolRes("bash", "ok"), enc({ api: "openai-completions" })];
+    const lines = linesFor(seg);
+    assert.equal(lines.length, 6, lines.join(" | "));
+    assert.ok(lines.slice(1).every((l) => !l.includes("思考") && l.includes("助手：旁白 → bash ls")), lines.join(" | "));
+  });
+
+  test("D115 明文来源的思考照写；同一条消息里两种来源的块只写明文的", () => {
+    const m = baseAssistant({ usage: 1, calls: [call("c", "bash", { command: "ls" })] });
+    const mixed = { ...m, api: "openai-completions", content: [{ type: "thinking", thinking: "明文想法", thinkingSignature: "reasoning" }, { type: "thinking", thinking: "密文摘要", thinkingSignature: "gAAA+/=" }, ...m.content] } as Message;
+    assert.deepEqual(linesFor([mixed]), ["[1:0] 思考：明文想法 → bash ls"]);
+  });
+
+  test("D115 往下带的旧行里升级前写的“思考：…”一截去掉，其余留着", () => {
+    const old = ["[1:1] 思考：想 → 过 助手：旁白 → bash echo a", "[1:3] 思考：想一想 → bash echo b", "[1:5] 思考：只有思考", "[1:7] → bash ls"];
+    assert.deepEqual(old.map(withoutThink), ["[1:1] 助手：旁白 → bash echo a", "[1:3] → bash echo b", "", "[1:7] → bash ls"]);
+    const w = world(P);
+    feed(w, userInput("任务"));
+    reply(w, assistant({ usage: 1000, thinking: "想一想A", text: "旁白A", calls: [call("c1", "bash", { command: "echo a" })] }));
+    toolDone(w, "ok");
+    handoff(w, "说明一");
+    assert.ok(firstOf(w).text.includes("[1:1] 思考：想一想A 助手：旁白A → bash echo a"));
+    reply(w, assistant({ usage: 1000, text: "好" }));
+    feed(w, userInput("再来"));
+    handoff(w, "说明二");
+    const b = firstOf(w).text;
+    assert.ok(!b.includes("想一想") && !b.includes("思考："), b);
+    assert.ok(b.includes("[1:1] 助手：旁白A → bash echo a"), b);
+  });
+
   test("往下带的旧行每行重新截到 300 字节", () => {
     const w = world(P);
     feed(w, userInput("任务"));
-    reply(w, assistant({ usage: 1000, thinking: "字".repeat(2000), calls: [call("c", "bash", { command: "echo A" })] }));
+    const arg = (c: string) => call(c, "bash", { command: c.repeat(100) });
+    reply(w, assistant({ usage: 1000, calls: [arg("a"), arg("b"), arg("c")] }));
+    toolDone(w, "ok");
+    toolDone(w, "ok");
     toolDone(w, "ok");
     handoff(w, "说明一");
     const first = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] "))!;
-    assert.ok(utf8Bytes(thinkPart(first)) > 1000 && utf8Bytes(first) <= 1200, `${utf8Bytes(first)}`);
+    assert.ok(utf8Bytes(first) > 300, `${utf8Bytes(first)}`);
     reply(w, assistant({ usage: 1000, text: "好" }));
     feed(w, userInput("再来"));
     handoff(w, "说明二");

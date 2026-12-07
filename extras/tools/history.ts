@@ -79,12 +79,22 @@ export function titleOf(seg: number, seq: number, m: any): string | null {
   return null;
 }
 
-/** 正文：用户和工具结果的文字原样；助手先写思考块（去掉 redacted 的和空的），每块一行 `（思考）`、原文、一行 `（思考结束）`，再写文字块原样，工具调用写一行 `调用 名字 {参数 JSON}`；图片写 `[图片]`。 */
+/**
+ * 明文思考（D115）：`openai-completions` 的消息里，签名是裸字段名（`reasoning_content` 之类）。其余一律当加密来源，判断不了也是。
+ * 这份抄内核 `src/kernel/brief.ts` 的 `isPlainThinking`（extras 不导入 src/），改时一起改。
+ */
+export const isPlainThinking = (m: any, b: any): boolean => m?.api === "openai-completions" && b?.redacted !== true && /^[a-z_]{1,40}$/.test(typeof b?.thinkingSignature === "string" ? b.thinkingSignature : "");
+
+/** 正文：用户和工具结果的文字原样；助手先写思考块（去掉 redacted 的和空的）：明文思考每块一行 `（思考）`、原文、一行 `（思考结束）`，加密来源的只写一行 `（思考，N 字节，加密来源，略）`（D115），再写文字块原样，工具调用写一行 `调用 名字 {参数 JSON}`；图片写 `[图片]`。 */
 export function bodyOf(m: any): string {
   if (m?.role !== "assistant") return m?.role === "user" || m?.role === "toolResult" ? textOf(m.content) : "";
   const out: string[] = [];
   const blocks: any[] = Array.isArray(m.content) ? m.content : [];
-  for (const b of blocks) if (b?.type === "thinking" && b.redacted !== true && String(b.thinking ?? "").trim() !== "") out.push("（思考）", String(b.thinking), "（思考结束）");
+  for (const b of blocks) {
+    if (b?.type !== "thinking" || b.redacted === true || String(b.thinking ?? "").trim() === "") continue;
+    if (isPlainThinking(m, b)) out.push("（思考）", String(b.thinking), "（思考结束）");
+    else out.push(`（思考，${Buffer.byteLength(String(b.thinking))} 字节，加密来源，略）`);
+  }
   for (const b of blocks) {
     if (b?.type === "text") out.push(String(b.text ?? ""));
     else if (b?.type === "toolCall") out.push(`调用 ${String(b.name)} ${JSON.stringify(b.arguments ?? {})}`);
@@ -236,7 +246,7 @@ function resultLine(m: any, call: any): string {
 }
 
 /** 简略视图第一行里固定的说明：写法再改时改它，旧文件第一行不以它结尾，就会被重写（`briefIsCurrent`）。 */
-export const BRIEF_NOTE = "助手消息一行（思考、助手、→ 调用），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。";
+export const BRIEF_NOTE = "助手消息一行（明文思考、助手、→ 调用；加密来源的思考不写），成功的库外工具结果不出行；行首 [序号 L行号+行数]，read seg-<n>.md 带 offset=行号、limit=行数，正好读到这条原文；✗ 是失败。";
 
 /** 一段的简略视图：第一行说明，之后是用户消息、助手消息（带调用的一行写思考、文字、调用）和失败的、库内的工具结果，行首 `[序号 L行号+行数] `。`items` 来自 `renderSegmentParts`。 */
 export function renderBrief(seg: number, parts: Rendered): string {
@@ -255,7 +265,7 @@ export function renderBrief(seg: number, parts: Rendered): string {
       if (calls.length === 0) {
         if (said !== "") lines.push(`回复：${said}`);
       } else {
-        const think = squash(blocks.flatMap((b) => (b?.type === "thinking" && b.redacted !== true ? [String(b.thinking ?? "")] : [])).join(" "));
+        const think = squash(blocks.flatMap((b) => (b?.type === "thinking" && isPlainThinking(m, b) ? [String(b.thinking ?? "")] : [])).join(" "));
         const shown = calls.slice(0, CALLS_MAX).map(callText);
         const parts = [think === "" ? "" : `思考：${clipMid(think, THINK_MAX_BYTES)}`, said === "" ? "" : `助手：${clipBytes(said, NARRATION_MAX_BYTES)}`, `→ ${[...shown, ...(calls.length > CALLS_MAX ? [`+${calls.length - CALLS_MAX}`] : [])].join("; ")}`];
         out.push(at + parts.filter((x) => x !== "").join(" "));

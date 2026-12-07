@@ -28,6 +28,12 @@ if (import.meta.main) run(async () => {
       const missing = await probeSegment(pipe, proc, seg);
       if (missing !== null) {
         // 被 prune 的段：本地文件还在，照样刷新修改时间、给出大小和开头，别让模型以为这段没了。简略视图有就带上，没有只列原文。
+        // 旧写法的文件带思考原文（D115）：库里已没有这一段，没法重写，只能删。
+        if (!briefIsCurrent(dir, seg)) {
+          dropLocal(dir, seg);
+          entries.push({ seg, missing });
+          continue;
+        }
         const local = readExistingSegment(dir, seg, now);
         const brief = readExistingBrief(dir, seg, now) ?? undefined;
         entries.push(local === null ? { seg, missing } : { seg, ...local, stale: true, ...(brief === undefined ? {} : { brief }) });

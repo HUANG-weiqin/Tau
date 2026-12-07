@@ -150,7 +150,8 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 6. 适配器有没有新的办法让输出上限不是 `cap`：升级后查 pi-ai 有没有新的模型字段或 compat 开关，会让适配器不发上限，或者让别的参数顶掉上限（现在已知的是 `samplingParams`、`samplingParamsByThinkingLevel` 和 `compat.supportsMaxOutputTokens`）。有的话，给模型补充文件的条目检查加条件，按改契约的程序走（[kb-service 的模型补充文件](kb-service.md#模型补充文件d105)）。
 7. 真调用冒烟：在用的每家各来一次带工具的往返，要传 `sessionId`（opencode-go 没有它回 400），`maxTokens` 别给得太小（按预算思考的路径预算不足 1,024 会被 Anthropic 拒绝）。
 8. 回放真库：用 `backup` 请求取一个一致的副本（别拷 `tau.db`，最近的数据在 `-wal` 里），对每个进程的当前工作段，经 `createActions` 加假 fetch 截请求体，都应能转成请求体。
-9. 合并后主树 `npm ci`（根目录和 `extras/`），紧接着重启服务和桥。
+9. `thinkingSignature` 的填法没变：`openai-completions` 里思考块的签名是 provider 回的字段名（`reasoning_content`、`reasoning`、`reasoning_text`），别的 api 的签名是密文或 JSON。内核的 `isPlainThinking` 和 `extras/tools/history.ts` 的同名函数按它判断哪些思考可以带进简略视图和 `history_dump`（[D115](kb-decisions.md#d115-简略视图和-history_dump-只带明文来源的思考)）。格式变了只会把明文当加密去掉，方向是安全的，但要核对，免得明文思考白白丢了。
+10. 合并后主树 `npm ci`（根目录和 `extras/`），紧接着重启服务和桥。
 
 ### 运行工具（`actions.ts`）
 

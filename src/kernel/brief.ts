@@ -1,4 +1,4 @@
-// 旧段的简略视图（D103、D114）：把刚结束的一段渲染成行：助手消息一行（思考、文字、调用），成功的库外工具结果不出行。纯函数，规格见 .knowledge/kb-kernel.md。
+// 旧段的简略视图（D103、D114）：把刚结束的一段渲染成行：助手消息一行（明文思考、文字、调用；加密来源的思考不写，D115），成功的库外工具结果不出行。纯函数，规格见 .knowledge/kb-kernel.md。
 import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "./context.ts";
 import { briefOf, utf8Bytes } from "./derive.ts";
 import { findBuiltin, findTool } from "./tools.ts";
@@ -36,8 +36,26 @@ function cutMid(s: string, n: number): string {
   return `${briefOf(s, half)} … ${[...briefOf([...s].reverse().join(""), half)].reverse().join("")}`;
 }
 
-/** 助手消息里的思考（去掉 redacted 的），空白合成一个空格。 */
-const thinkOf = (m: Assistant): string => flat(m.content.flatMap((c) => (c.type === "thinking" && c.redacted !== true ? [c.thinking] : [])).join(" "));
+/**
+ * 明文思考（D115）：`openai-completions` 的消息里，签名是裸字段名（`reasoning_content` 之类，pi-ai 存的是 provider 回的字段名）。
+ * 其余一律当加密来源，包括认不出的：这些思考的文字只是摘要，放进请求会被 Anthropic 拦。判断不了就当加密。
+ * extras/tools/history.ts 里有同样的一份，改时一起改；升级 pi-ai 时核对签名的填法（kb-executor）。
+ */
+const isPlainThinking = (m: Assistant, c: Extract<Assistant["content"][number], { type: "thinking" }>): boolean => m.api === "openai-completions" && c.redacted !== true && /^[a-z_]{1,40}$/.test(c.thinkingSignature ?? "");
+
+/** 旧行里“思考：…”那一截去掉（升级前写的，不知道来源，一律去）：到最后一个“ 助手：”或“ → ”之前；去掉以后只剩位置的整行丢掉（返回空串）。 */
+export function withoutThink(l: string): string {
+  const m = /^(\[\d+:\d+\]) 思考：/.exec(l);
+  if (m === null) return l;
+  const rest = l.slice(m[0].length);
+  const arrow = rest.lastIndexOf(" → ");
+  const note = rest.lastIndexOf(" 助手：", arrow < 0 ? undefined : arrow);
+  const at = note >= 0 ? note : arrow;
+  return at < 0 ? "" : m[1] + rest.slice(at);
+}
+
+/** 助手消息里的明文思考，空白合成一个空格。 */
+const thinkOf = (m: Assistant): string => flat(m.content.flatMap((c) => (c.type === "thinking" && isPlainThinking(m, c) ? [c.thinking] : [])).join(" "));
 
 /** 带调用的助手消息的一行（不含位置）：思考（最多 `thinkMax` 字节）、文字、调用。 */
 function assistantBody(m: Assistant, calls: ToolCall[], thinkMax: number): string {
@@ -113,8 +131,10 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
         const brief = m.tau.brief;
         if (brief !== undefined && seq > 1) {
           for (const l of text.slice(brief[0], brief[1]).split("\n")) {
-            if (l.startsWith("[")) lines.push(cut(l, LINE_MAX_BYTES));
-            else omitted += Number(/省略了 (\d+) 行/.exec(l)?.[1] ?? 0);
+            if (l.startsWith("[")) {
+              const kept = withoutThink(l);
+              if (kept !== "") lines.push(cut(kept, LINE_MAX_BYTES));
+            } else omitted += Number(/省略了 (\d+) 行/.exec(l)?.[1] ?? 0);
           }
         }
         const carry = text.indexOf(`\n\n${CARRY_HEADER}`, HANDOFF_HEADER.length);
