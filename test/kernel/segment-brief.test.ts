@@ -2,7 +2,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "../../src/kernel/context.ts";
-import { BRIEF_FIXED_BYTES, briefBlock, briefLines, withoutThink } from "../../src/kernel/brief.ts";
+import { BRIEF_FIXED_BYTES, briefBlock, briefLines } from "../../src/kernel/brief.ts";
 import { BYTES_PER_TOKEN, handoffThreshold, HANDOFF_REQUEST_MAX_BYTES, MESSAGE_MAX_BYTES, newSegmentUsed, utf8Bytes } from "../../src/kernel/derive.ts";
 import { fork } from "../../src/kernel/decide.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -293,12 +293,12 @@ describe("D103 简略视图：取法", () => {
 const user = (content: string): Message => ({ role: "user", content, timestamp: 0 });
 const toolRes = (name: string, text: string, isError = false): Message => ({ role: "toolResult", toolCallId: "c", toolName: name, content: [{ type: "text", text }], isError, timestamp: 0 });
 const linesFor = (seg: Message[], budget = 16_000): string[] => briefLines(seg, seg.length, 1, P, budget).lines;
-const thinkPart = (line: string): string => /思考：(.*?)(?: 助手：| → |$)/.exec(line)![1]!;
+const thinkPart = (line: string): string => /推理：(.*?)(?: 助手：| → |$)/.exec(line)![1]!;
 
 describe("D114 简略视图：助手行", () => {
   test("带调用的消息：思考、助手、调用依次写在一行里", () => {
     const seg = [user("任务"), assistant({ usage: 1, thinking: "先看\n日志", text: "我来看", calls: [call("c", "bash", { command: "ls" })] }), toolRes("bash", "ok")];
-    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] 思考：先看 日志 助手：我来看 → bash ls"]);
+    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] 推理：先看 日志 助手：我来看 → bash ls"]);
   });
 
   test("没有的部分不写；回复写“回复：”，不写思考；没有文字不出行；redacted 的思考不要", () => {
@@ -339,7 +339,7 @@ describe("D114 简略视图：助手行", () => {
   test("最近的思考 1 KiB，更早的 240；累计上限随预算变", () => {
     const step = (i: number): Message[] => [assistant({ usage: 1, thinking: `第${i}步${"字".repeat(500)}`, calls: [call("c", "bash", { command: `echo ${i}` })] }), toolRes("bash", "ok")];
     const seg = [user("任务"), ...[1, 2, 3, 4, 5, 6].flatMap(step)];
-    const sizes = (budget: number) => linesFor(seg, budget).filter((l) => l.includes("思考：")).map((l) => utf8Bytes(thinkPart(l)));
+    const sizes = (budget: number) => linesFor(seg, budget).filter((l) => l.includes("推理：")).map((l) => utf8Bytes(thinkPart(l)));
     const big = sizes(16_000); // 上限 min(4096, 4000)：三条放得下，第四条放不下
     assert.deepEqual(big.map((n) => n > 1000), [false, false, false, true, true, true]);
     assert.ok(big.every((n) => n <= 1024));
@@ -379,24 +379,48 @@ describe("D114 简略视图：助手行", () => {
   test("D115 明文来源的思考照写；同一条消息里两种来源的块只写明文的", () => {
     const m = baseAssistant({ usage: 1, calls: [call("c", "bash", { command: "ls" })] });
     const mixed = { ...m, api: "openai-completions", content: [{ type: "thinking", thinking: "明文想法", thinkingSignature: "reasoning" }, { type: "thinking", thinking: "密文摘要", thinkingSignature: "gAAA+/=" }, ...m.content] } as Message;
-    assert.deepEqual(linesFor([mixed]), ["[1:0] 思考：明文想法 → bash ls"]);
+    assert.deepEqual(linesFor([mixed]), ["[1:0] 推理：明文想法 → bash ls"]);
   });
 
-  test("D115 往下带的旧行里升级前写的“思考：…”一截去掉，其余留着", () => {
-    const old = ["[1:1] 思考：想 → 过 助手：旁白 → bash echo a", "[1:3] 思考：想一想 → bash echo b", "[1:5] 思考：只有思考", "[1:7] → bash ls"];
-    assert.deepEqual(old.map(withoutThink), ["[1:1] 助手：旁白 → bash echo a", "[1:3] → bash echo b", "", "[1:7] → bash ls"]);
+  test("D115 往下带：升级前写的“思考：”行来源不明，整行丢掉计进省略的行数；“推理：”行照带，也照截", () => {
+    const old = ["[1:1] 思考：先回顾 助手：上一轮说… → bash npm test", "[1:3] 思考：" + "字".repeat(80) + " → 看完… 助手：旁白 → bash ls", `[1:5] 推理：${"字".repeat(200)} → bash ls`, "[1:7] → bash ls"];
+    const text = [HANDOFF_HEADER + "说明", "", BRIEF_HEADER, "（放不下，省略了 2 行。）", ...old, BRIEF_END].join("\n");
+    const a = text.indexOf(BRIEF_HEADER);
+    const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true, brief: [a, text.length] } };
+    const { lines, omitted } = briefLines([first], 1, 2, P, 16_000);
+    assert.equal(omitted, 4, "原来的 2 行加丢掉的 2 行");
+    assert.ok(!lines.some((l) => l.includes("思考：") || l.includes("先回顾")), lines.join(" | "));
+    assert.ok(lines.includes("[1:7] → bash ls"));
+    const long = lines.find((l) => l.startsWith("[1:5] 推理："))!;
+    assert.ok(utf8Bytes(long) <= 300 && long.endsWith("…"), `${utf8Bytes(long)}`);
+  });
+
+  test("D115 明文思考的行跨多段往下带，每次换段重新截到 300 字节", () => {
     const w = world(P);
     feed(w, userInput("任务"));
-    reply(w, assistant({ usage: 1000, thinking: "想一想A", text: "旁白A", calls: [call("c1", "bash", { command: "echo a" })] }));
+    reply(w, assistant({ usage: 1000, thinking: "字".repeat(2000), calls: [call("c", "bash", { command: "echo A" })] }));
     toolDone(w, "ok");
     handoff(w, "说明一");
-    assert.ok(firstOf(w).text.includes("[1:1] 思考：想一想A 助手：旁白A → bash echo a"));
-    reply(w, assistant({ usage: 1000, text: "好" }));
-    feed(w, userInput("再来"));
-    handoff(w, "说明二");
-    const b = firstOf(w).text;
-    assert.ok(!b.includes("想一想") && !b.includes("思考："), b);
-    assert.ok(b.includes("[1:1] 助手：旁白A → bash echo a"), b);
+    assert.ok(linesOf(firstOf(w).text).some((l) => l.startsWith("[1:1] 推理：")));
+    for (const n of ["二", "三"]) {
+      reply(w, assistant({ usage: 1000, text: "好" }));
+      feed(w, userInput("再来"));
+      handoff(w, `说明${n}`);
+    }
+    const carried = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] 推理："))!;
+    assert.ok(utf8Bytes(carried) <= 300 && carried.endsWith("…"), carried);
+  });
+
+  test("D115 isPlainThinking 收紧：签名只认 reasoning_content、reasoning；模型 ID 像 claude、anthropic、gemini 的当加密", () => {
+    const line = (model: string, sig: string): string[] => {
+      const m = baseAssistant({ usage: 1, thinking: "想法", calls: [call("c", "bash", { command: "ls" })] });
+      return linesFor([{ ...m, api: "openai-completions", model, content: m.content.map((c) => (c.type === "thinking" ? { ...c, thinkingSignature: sig } : c)) } as Message]);
+    };
+    assert.deepEqual(line("deepseek-v4", "reasoning_content"), ["[1:0] 推理：想法 → bash ls"]);
+    assert.deepEqual(line("glm-5", "reasoning"), ["[1:0] 推理：想法 → bash ls"]);
+    for (const [model, sig] of [["deepseek-v4", "reasoning_text"], ["claude-sonnet-4.5", "reasoning_content"], ["anthropic/claude-x", "reasoning"], ["Gemini-3-pro", "reasoning_content"]] as const) {
+      assert.deepEqual(line(model, sig), ["[1:0] → bash ls"], `${model} ${sig}`);
+    }
   });
 
   test("往下带的旧行每行重新截到 300 字节", () => {

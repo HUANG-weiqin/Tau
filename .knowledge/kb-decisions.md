@@ -3099,17 +3099,22 @@ fork 原来在这张表里，已进内核，见 [D49](#d49-fork-进内核)。
   - 上层 `history_dump` 把完整思考写进 `seg-<n>.md`，`seg-<n>.brief.md` 每条带 240 字节思考。模型读这些文件，思考文字就进了工具结果，同样会被拦。普通一轮的请求被拦时用量不涨，到不了换段阈值，会一直卡住。
 - 为什么按来源判断，不按当前请求发往哪个模型：旧段的行写进库以后会往下带很多段，也会被 `history_dump` 写成文件；写的时候不知道以后由谁读。只看思考块和它所在的消息。
 - 做法：
-  - 明文来源：所在助手消息的 `api` 是 `openai-completions`，并且思考块的 `thinkingSignature` 是裸字段名（`/^[a-z_]{1,40}$/`，例如 `reasoning_content`、`reasoning`、`reasoning_text`）。这是 DeepSeek、GLM、Kimi 这类把原始推理明文给出来的 provider；pi-ai 把回的字段名存在签名里（`openai-completions.js` 里 `ensureThinkingBlock(thinkingSignature)` 一带）。这种思考照 D114 写。
-  - 其余一律当加密来源：Anthropic（签名是密文）、Bedrock、`openai-responses`（签名是带 `encrypted_content` 的 JSON）、Google、OpenRouter 的 `reasoning_details`（签名是 JSON）、没有签名的、认不出的。它们的文字是 provider 给的摘要，原始推理是加密的。判断不了就当加密。
+  - 明文来源（`isPlainThinking`）：所在助手消息的 `api` 是 `openai-completions`，思考块的 `thinkingSignature` 是 `reasoning_content` 或 `reasoning`，并且消息的模型 ID 不匹配 `/claude|anthropic|gemini/i`。这是 DeepSeek、GLM、Kimi 这类把原始推理明文给出来的 provider；pi-ai 把回的字段名存在签名里（`openai-completions.js` 里 `ensureThinkingBlock(thinkingSignature)` 一带）。
+  - 其余一律当加密来源，判断不了也是。收紧的理由：`reasoning_text` 是 Copilot 一类，只给摘要；Copilot 的 Gemini 走 `openai-completions` 却只给摘要；`extras/models/copilot.ts` 的 `pickApi` 在没有 `supported_endpoints` 时会让 Claude 退回 `openai-completions`；自建代理同理。宁可把明文当加密。
   - 内核 `brief.ts` 的 `isPlainThinking` 和 `extras/tools/history.ts` 的同名函数各一份（extras 不导入 `src/`），注释互相指，改时一起改。
-  - 简略视图：加密来源的思考不写，“最近的思考”名额也不占。往下带的旧行里 `思考：…` 一截一律去掉（`withoutThink`）：旧行是以前写的，不知道来源，按安全默认；去掉以后只剩位置的整行丢掉。所以明文思考只在刚结束的那一段里出现，往下带一次就没了。
-  - `history_dump`：`seg-<n>.md` 里加密来源的思考块写一行 `（思考，N 字节，加密来源，略）`，明文的原样写；`seg-<n>.brief.md` 同内核。`BRIEF_NOTE` 改了，库里还有的段整段重写。已被 `prune` 的段，本地旧文件是它们仅剩的副本，不能删，也重写不了：就地去掉思考原文（`scrubStale`）。`seg-<n>.md` 里 `（思考）`、`（思考结束）` 两行包着的原文换成一行 `（思考，N 字节，略）`，只认这两行；`seg-<n>.brief.md` 每行的 `思考：…` 一截用和内核 `withoutThink` 同样的切法去掉，行号和行数按改后的原文里的标题重算，第一行的说明换成现在这句（它同时是“已处理”的记号）。先写原文再写简略视图。出错（读写失败、简略视图认不出）就原样保留，在列表里写“去除失败”。
+  - 两个标签：新写的明文思考标签是 `推理：`；`思考：` 只留给升级前（D114）写的行，它们不知道来源。往下带旧行时，`[序号] ` 之后紧接 `思考：` 的行整行丢掉，计进省略的行数；`推理：` 的行照带、照截到每行上限，所以明文思考能跨多段往下带。不按“ 助手：”“ → ”去切旧行：思考里本身会有这些字，被截过的行真正的箭头也不在了，切法会把思考漏出来。
+  - 简略视图：加密来源的思考不写，“最近的思考”名额也不占。
+  - `history_dump`：`seg-<n>.md` 里加密来源的思考块写一行 `（思考，N 字节，加密来源，略）`，明文的原样写；`seg-<n>.brief.md` 同内核（标签 `推理：`）。`BRIEF_NOTE` 改了，库里还有的段整段重写。
+  - 已被 `prune` 的段，本地旧文件是它们仅剩的副本，不能删，也重写不了：就地去掉思考原文（`scrubStale`）。原文先单独做：`（思考）` 必须紧跟在本段的助手标题行（`## [<段>:<序号>] 助手`，至多隔一个空行）或上一个 `（思考结束）` 之后，收尾行必须出现在下一个 `## [` 标题行之前，否则这一处不动。这样 bash 输出被截断留下的没收尾的 `（思考）`、`read` 带行号贴进来的片段，不会把中间的消息吞掉。中间原文换成一行 `（思考，N 字节，略）`（来源不知道，一律按加密写）。
+  - 简略视图随后处理：`思考：` 开头的行整行丢掉，其余行的行号和行数按改后原文里本段的标题（`## [<段>:`）重算，第一行的说明换成现在这句（它同时是“已处理”的记号，最后写）。简略视图认不出、位置对不上时，改名成 `seg-<n>.brief.unscrubbed`（`seg-*.md` 匹配不到），列表里写明。原文读写出错就两个文件都原样保留，列表里写“去除失败”。不删任何文件。
 - 依赖 pi-ai 怎样填 `thinkingSignature`：升级 pi-ai 时核对（[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)）。格式变了，只会把明文当加密去掉，是安全的方向。
-- 代价：
+- 代价和遗留：
   - Anthropic 等加密来源的进程，换段后看不到旧思考，只剩文字和调用；决定和理由要靠交接说明写清楚。
-  - 明文来源的进程，思考只往下带一段。
-  - 本地已被 `prune` 的旧段文件里，加密来源和明文来源的思考原文都去掉了（旧文件不知道来源），找不回。
   - 一条消息里明文和加密的思考块混在一起时（不常见），只写明文的。
+  - 已 prune 的旧段文件里，加密来源和明文来源的思考原文都去掉了（旧文件不知道来源），找不回。
+  - 遗留一：D114 期间用加密思考的模型（比如 Anthropic）换过段的进程，当前段第一条里还有 `思考：` 摘录，要到下一次换段才清掉（那时整行丢掉）。如果交接请求因此被拦，进程会卡住。恢复办法：用同一个记忆库开新进程。认出这种进程：回信或结束原因里有“交接失败”，加上 Anthropic 那句拦截原文（违反条款、反向工程或复制模型输出）。
+  - 遗留二：D114 期间模型读进工具结果的思考文字（比如读了 seg 文件），留在那些段里，也会照原样渲染进新的 seg 文件，不处理。`history_dump` 本来就几乎没人用。
+  - `src/` 实测 4618 行，在 4620 以内，预算不动。
 - 写在这里的页：[kb-kernel 的旧段的简略视图](kb-kernel.md#旧段的简略视图d103)、[kb-extras 的工具库](kb-extras.md#工具库)、[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)。
 
 ## 未确认的默认值

@@ -16,7 +16,7 @@ import type { Service } from "../../../src/server/serve.ts";
 import { runToolDef } from "../../../src/tools/tooldef.ts";
 import { talk } from "../../../extras/tools/client.ts";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
-import { bodyOf, fmtTime, formatDump, headFromMarkdown, headOf, KEEP_MS, LISTED, NOTICE, pruneOld, readExistingSegment, clipBytes, BRIEF_NOTE, renderBrief, renderSegment, renderSegmentParts, titleOf, usageOf, writeBrief, writeSegment } from "../../../extras/tools/history.ts";
+import { scrubBrief, scrubThinking, bodyOf, fmtTime, formatDump, headFromMarkdown, headOf, KEEP_MS, LISTED, NOTICE, pruneOld, readExistingSegment, clipBytes, BRIEF_NOTE, renderBrief, renderSegment, renderSegmentParts, titleOf, usageOf, writeBrief, writeSegment } from "../../../extras/tools/history.ts";
 import type { Row } from "../../../extras/tools/history.ts";
 import { describe as describeRow } from "../../../extras/tools/peek.ts";
 import { textOfResult } from "../../plain.ts";
@@ -70,6 +70,46 @@ describe("标题行", () => {
   });
 });
 
+describe("去掉旧文件里的思考（D115）", () => {
+  const nl = (...l: string[]): string => l.join("\n");
+
+  test("只认助手标题后紧跟的（思考）…（思考结束）；连着的几个块都换；没收尾的、工具结果里贴进来的、read 带行号的不动", () => {
+    const md = nl("## [1:0] 用户 12-05 10:00", "", "任务", "", "## [1:1] 助手 12-05 10:01", "", "（思考）", "甲", "（思考结束）", "（思考）", "乙乙", "（思考结束）", "好", "");
+    const out = scrubThinking(md, 1);
+    assert.equal(out, nl("## [1:0] 用户 12-05 10:00", "", "任务", "", "## [1:1] 助手 12-05 10:01", "", "（思考，3 字节，略）", "（思考，6 字节，略）", "好", ""));
+    assert.equal(scrubThinking(out, 1), out, "再来一遍不变");
+    const stray = nl("## [1:2] 工具结果 bash 12-05 10:01", "", "（思考）", "不是思考", "（思考结束）", "");
+    assert.equal(scrubThinking(stray, 1), stray);
+    const numbered = nl("## [1:4] 助手 12-05 10:01", "", "     7\n（思考）", "     8\n秘密", "     9\n（思考结束）", "");
+    assert.equal(scrubThinking(numbered, 1), numbered);
+    assert.equal(scrubThinking(nl("## [2:4] 助手 12-05 10:01", "", "（思考）", "别的段的标题", "（思考结束）", ""), 1), nl("## [2:4] 助手 12-05 10:01", "", "（思考）", "别的段的标题", "（思考结束）", ""));
+  });
+
+  test("bash 截断头尾留下没收尾的（思考）：不吞中间的消息；下一个标题之前没有收尾就不动", () => {
+    const md = nl(
+      "## [1:0] 用户 12-05 10:00", "", "任务", "",
+      "## [1:1] 助手 12-05 10:01", "", "（思考）", "真思考", "（思考结束）", '调用 bash {"command":"head seg-0.md"}', "",
+      "## [1:2] 工具结果 bash 12-05 10:01", "", "## [0:1] 助手", "", "（思考）", "",
+      "## [1:3] 用户 12-05 10:01", "", "重要：口令 B-17", "（思考结束）", "",
+      "## [1:4] 助手 12-05 10:02", "", "（思考）", "头部在思考块中间被截", "",
+      "## [1:5] 用户 12-05 10:03", "", "别吞我", "",
+    );
+    const out = scrubThinking(md, 1);
+    assert.ok(out.includes("重要：口令 B-17") && out.includes("别吞我") && out.includes("## [1:3] 用户") && out.includes("## [1:5] 用户"), out);
+    assert.ok(!out.includes("真思考"));
+    assert.ok(out.includes("头部在思考块中间被截"), "没收尾的不动");
+  });
+
+  test("scrubBrief 重算行号只认本段的标题，不被工具结果里贴进来的别的段标题带偏；思考：开头的行整行丢掉", () => {
+    const md = nl("## [3:0] 用户 12-05 10:00", "", "任务", "", "## [3:1] 工具结果 bash 12-05 10:01", "", "## [2:3] 助手 12-04 09:00", "", "旧的回复", "", "## [3:2] 助手 12-05 10:02", "", "（思考，1 字节，略）", '调用 bash {"command":"ls"}', "", "## [3:3] 助手 12-05 10:03", "", "结论", "");
+    const brief = nl("# 第 3 段的简略视图：4 条。旧说明。", "[0 L1+4] 用户：任务", "[2 L11+7] 思考：想 → bash ls", "[3 L18+7] 回复：结论", "");
+    const out = scrubBrief(brief, md, 3).split("\n");
+    assert.deepEqual(out.slice(1), ["[0 L1+4] 用户：任务", "[3 L16+3] 回复：结论", ""]);
+    assert.ok(out[0]!.endsWith(BRIEF_NOTE));
+    assert.throws(() => scrubBrief("乱七八糟", md, 3));
+  });
+});
+
 describe("正文", () => {
   test("助手：先写思考块（（思考）、原文、（思考结束）），再是文字原样，工具调用一行 JSON", () => {
     const m = asstP(plain("想法\n第二行"), text("先看看"), call("c1", "bash", { command: "ls -l" }), text("再说"));
@@ -93,10 +133,19 @@ describe("正文", () => {
     assert.ok(!/摘要/.test(renderSegment(1, rows) + renderBrief(1, renderSegmentParts(1, rows))));
   });
 
+  test("明文来源收紧（D115）：签名只认 reasoning_content、reasoning；模型 ID 像 claude、anthropic、gemini 的当加密", () => {
+    const body = (model: string, sig: string): string => bodyOf({ ...asstP({ type: "thinking", thinking: "想法", thinkingSignature: sig }, text("好")), model });
+    assert.ok(body("deepseek-v4", "reasoning_content").includes("（思考）"));
+    assert.ok(body("glm-5", "reasoning").includes("（思考）"));
+    for (const [model, sig] of [["deepseek-v4", "reasoning_text"], ["claude-sonnet-4.5", "reasoning_content"], ["anthropic/x", "reasoning"], ["Gemini-3", "reasoning"]] as const) {
+      assert.ok(!body(model, sig).includes("想法"), `${model} ${sig}`);
+    }
+  });
+
   test("明文来源的思考原样写，简略视图里也有", () => {
     const rows = rowsOf(asstP(plain("真想法"), call("c1", "bash", { command: "ls" })), result("c1", "bash", "ok"));
     assert.ok(renderSegment(1, rows).includes("（思考）\n真想法\n（思考结束）"));
-    assert.ok(renderBrief(1, renderSegmentParts(1, rows)).includes("思考：真想法 → bash ls"));
+    assert.ok(renderBrief(1, renderSegmentParts(1, rows)).includes("推理：真想法 → bash ls"));
   });
 
   test("redacted 的和空的思考块不写", () => {
@@ -374,7 +423,7 @@ describe("简略视图", () => {
     );
     const all = briefOf(1, rows).join("\n");
     assert.ok(!all.includes("秘密"));
-    assert.ok(all.includes("思考：想法 一 助手：答 → web_search tau rocks"), all);
+    assert.ok(all.includes("推理：想法 一 助手：答 → web_search tau rocks"), all);
     assert.ok(all.includes("用户：看这个 [图片]"), all);
   });
 
@@ -387,7 +436,7 @@ describe("简略视图", () => {
     );
     const lines = briefOf(1, rows).slice(1);
     assert.equal(lines.length, 3);
-    const think = /思考：(.*) → /.exec(lines[0]!)![1]!;
+    const think = /推理：(.*) → /.exec(lines[0]!)![1]!;
     assert.ok(Buffer.byteLength(think) <= 240 && /^头+ … 尾+$/.test(think), think);
     assert.ok(lines[0]!.endsWith("→ bash make"), lines[0]);
     assert.ok(lines[1]!.endsWith("→ bash echo 1; bash echo 2; bash echo 3; +2"), lines[1]);
@@ -747,12 +796,12 @@ describe("真的服务", () => {
     await next(id, "进入第三段");
     mkdirSync(dumpDir(id), { recursive: true });
     const oldMd = ["## [1:0] 用户 11-17 09:05", "", "老段", "", "## [1:1] 助手 11-17 09:06", "", "（思考）", "想法一", "想法二", "（思考结束）", "我看看", '调用 bash {"command":"ls"}', ""].join("\n");
-    const oldBrief = ["# 第 1 段的简略视图：2 条。每条消息一行；旧说明。", "[0 L1+4] 用户：老段", "[1 L5+8] 思考：想法一 想法二 助手：我看看 → bash ls", ""].join("\n");
+    const oldBrief = ["# 第 1 段的简略视图：2 条。每条消息一行；旧说明。", "[0 L1+4] 用户：老段", "[1 L5+8] 思考：想法一 想法二 助手：我看看 → bash ls", "[1 L5+8] 回复：留下", ""].join("\n");
     writeFileSync(join(dumpDir(id), "seg-1.md"), oldMd);
     writeFileSync(join(dumpDir(id), "seg-1.brief.md"), oldBrief);
     await request({ op: "prune", process: id, before: 2 });
     const newMd = ["## [1:0] 用户 11-17 09:05", "", "老段", "", "## [1:1] 助手 11-17 09:06", "", "（思考，" + Buffer.byteLength("想法一\n想法二") + " 字节，略）", "我看看", '调用 bash {"command":"ls"}', ""].join("\n");
-    const newBrief = [`# 第 1 段的简略视图：2 条。${BRIEF_NOTE}`, "[0 L1+4] 用户：老段", "[1 L5+5] 助手：我看看 → bash ls", ""].join("\n");
+    const newBrief = [`# 第 1 段的简略视图：2 条。${BRIEF_NOTE}`, "[0 L1+4] 用户：老段", "[1 L5+5] 回复：留下", ""].join("\n");
     for (let round = 0; round < 2; round++) {
       const r = await tool("history_dump", {}, id);
       assert.equal(r.isError, false, r.text);
@@ -777,21 +826,22 @@ describe("真的服务", () => {
     assert.ok(!existsSync(join(dumpDir(id), "seg-1.brief.md")));
   });
 
-  test("被 prune 的段、旧文件认不出（简略视图第一行不对）：原样保留，列表里写明失败", async () => {
+  test("被 prune 的段、简略视图认不出：原文照样去掉思考，简略视图改名成 .brief.unscrubbed，列表里写明，不删任何文件", async () => {
     faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
     const id = await begin("老段");
     await next(id, "进入第二段");
     await next(id, "进入第三段");
     mkdirSync(dumpDir(id), { recursive: true });
-    const md = ["## [1:0] 用户 11-17 09:05", "", "（思考）", "秘密", "（思考结束）", ""].join("\n");
+    const md = ["## [1:0] 用户 11-17 09:05", "", "任务", "", "## [1:1] 助手 11-17 09:06", "", "（思考）", "秘密", "（思考结束）", "好", ""].join("\n");
     writeFileSync(join(dumpDir(id), "seg-1.md"), md);
     writeFileSync(join(dumpDir(id), "seg-1.brief.md"), "乱七八糟");
     await request({ op: "prune", process: id, before: 2 });
     const r = await tool("history_dump", {}, id);
     assert.equal(r.isError, false, r.text);
-    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：本地旧文件带思考原文，去除失败/);
-    assert.equal(readFileSync(join(dumpDir(id), "seg-1.md"), "utf8"), md, "原样保留");
-    assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.md"), "utf8"), "乱七八糟");
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  .*简略视图去不掉思考.*seg-1\.brief\.unscrubbed/);
+    assert.ok(!readFileSync(join(dumpDir(id), "seg-1.md"), "utf8").includes("秘密"));
+    assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.unscrubbed"), "utf8"), "乱七八糟");
+    assert.ok(!existsSync(join(dumpDir(id), "seg-1.brief.md")));
   });
 
   test("没有这个进程：错误里有服务的原因", async () => {

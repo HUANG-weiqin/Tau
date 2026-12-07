@@ -29,9 +29,10 @@ if (import.meta.main) run(async () => {
       if (missing !== null) {
         // 被 prune 的段：本地文件还在，照样刷新修改时间、给出大小和开头，别让模型以为这段没了。简略视图有就带上，没有只列原文。
         // 旧写法的文件带思考原文（D115）：库里已没有这一段，没法重写，也不能删（它们是仅剩的副本）：就地去掉思考原文。出错就原样留着，照实列出。
+        let note: string | undefined;
         if (!briefIsCurrent(dir, seg)) {
           try {
-            scrubStale(dir, seg);
+            note = scrubStale(dir, seg) ?? undefined;
           } catch (e) {
             entries.push({ seg, missing: `本地旧文件带思考原文，去除失败（${e instanceof Error ? e.message : String(e)}），原样保留` });
             continue;
@@ -39,7 +40,7 @@ if (import.meta.main) run(async () => {
         }
         const local = readExistingSegment(dir, seg, now);
         const brief = readExistingBrief(dir, seg, now) ?? undefined;
-        entries.push(local === null ? { seg, missing } : { seg, ...local, stale: true, ...(brief === undefined ? {} : { brief }) });
+        entries.push(local === null ? { seg, missing } : { seg, ...local, stale: true, ...(brief === undefined ? {} : { brief }), ...(note === undefined ? {} : { note }) });
         continue;
       }
       if (briefIsCurrent(dir, seg)) {

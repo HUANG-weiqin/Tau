@@ -83,7 +83,8 @@ export function titleOf(seg: number, seq: number, m: any): string | null {
  * 明文思考（D115）：`openai-completions` 的消息里，签名是裸字段名（`reasoning_content` 之类）。其余一律当加密来源，判断不了也是。
  * 这份抄内核 `src/kernel/brief.ts` 的 `isPlainThinking`（extras 不导入 src/），改时一起改。
  */
-export const isPlainThinking = (m: any, b: any): boolean => m?.api === "openai-completions" && b?.redacted !== true && /^[a-z_]{1,40}$/.test(typeof b?.thinkingSignature === "string" ? b.thinkingSignature : "");
+export const isPlainThinking = (m: any, b: any): boolean =>
+  m?.api === "openai-completions" && b?.redacted !== true && (b?.thinkingSignature === "reasoning_content" || b?.thinkingSignature === "reasoning") && !/claude|anthropic|gemini/i.test(String(m?.model ?? ""));
 
 /** 正文：用户和工具结果的文字原样；助手先写思考块（去掉 redacted 的和空的）：明文思考每块一行 `（思考）`、原文、一行 `（思考结束）`，加密来源的只写一行 `（思考，N 字节，加密来源，略）`（D115），再写文字块原样，工具调用写一行 `调用 名字 {参数 JSON}`；图片写 `[图片]`。 */
 export function bodyOf(m: any): string {
@@ -267,7 +268,7 @@ export function renderBrief(seg: number, parts: Rendered): string {
       } else {
         const think = squash(blocks.flatMap((b) => (b?.type === "thinking" && isPlainThinking(m, b) ? [String(b.thinking ?? "")] : [])).join(" "));
         const shown = calls.slice(0, CALLS_MAX).map(callText);
-        const parts = [think === "" ? "" : `思考：${clipMid(think, THINK_MAX_BYTES)}`, said === "" ? "" : `助手：${clipBytes(said, NARRATION_MAX_BYTES)}`, `→ ${[...shown, ...(calls.length > CALLS_MAX ? [`+${calls.length - CALLS_MAX}`] : [])].join("; ")}`];
+        const parts = [think === "" ? "" : `推理：${clipMid(think, THINK_MAX_BYTES)}`, said === "" ? "" : `助手：${clipBytes(said, NARRATION_MAX_BYTES)}`, `→ ${[...shown, ...(calls.length > CALLS_MAX ? [`+${calls.length - CALLS_MAX}`] : [])].join("; ")}`];
         out.push(at + parts.filter((x) => x !== "").join(" "));
       }
     } else if (m.role === "toolResult") {
@@ -376,40 +377,42 @@ const THINK_CLOSE = "（思考结束）";
 const BRIEF_HEAD = /^(# 第 \d+ 段的简略视图：\d+ 条。).*$/;
 const BRIEF_LINE = /^\[(\d+) L\d+\+\d+\] (.*)$/;
 
-/** 原文里 `（思考）` 和 `（思考结束）` 两行包着的原文，换成一行 `（思考，N 字节，略）`；只认这两行，没有收尾的不动（D115，来源不知道，一律按加密写）。 */
-export function scrubThinking(md: string): string {
+/**
+ * 原文里渲染器自己写思考的地方，`（思考）` 和 `（思考结束）` 两行包着的原文换成一行 `（思考，N 字节，略）`（D115，来源不知道，一律按加密写）。
+ * `（思考）` 必须紧跟在本段的助手标题行之后（至多隔一个空行），或紧跟在上一个 `（思考结束）` 之后；收尾行必须在下一个 `## [` 标题行之前，否则这一处不动：
+ * 工具结果里贴进来的别的文件（bash 截断头尾、read 的行号）也有这两行，不能当成思考。
+ */
+export function scrubThinking(md: string, seg: number): string {
   const lines = md.split("\n");
+  const title = new RegExp(`^## \\[${seg}:\\d+\\] 助手`);
   const out: string[] = [];
+  let after = -1;
   for (let i = 0; i < lines.length; i++) {
-    const end = lines[i] === THINK_OPEN ? lines.indexOf(THINK_CLOSE, i + 1) : -1;
+    const anchored = i === after || title.test(lines[i - 1] ?? "") || (lines[i - 1] === "" && title.test(lines[i - 2] ?? ""));
+    let end = -1;
+    if (lines[i] === THINK_OPEN && anchored) {
+      for (let j = i + 1; j < lines.length && !lines[j]!.startsWith("## ["); j++) if (lines[j] === THINK_CLOSE) { end = j; break; }
+    }
     if (end < 0) {
       out.push(lines[i]!);
       continue;
     }
     out.push(`（思考，${Buffer.byteLength(lines.slice(i + 1, end).join("\n"))} 字节，略）`);
     i = end;
+    after = i + 1;
   }
   return out.join("\n");
 }
 
-/** 简略视图的一行（不含位置）去掉开头的 `思考：…`：到最后一个 ` 助手：` 或 ` → ` 之前；抄内核 `withoutThink`。去掉后什么都不剩返回 null。 */
-function withoutThinkBody(rest: string): string | null {
-  if (!rest.startsWith("思考：")) return rest;
-  const body = rest.slice("思考：".length);
-  const arrow = body.lastIndexOf(" → ");
-  const note = body.lastIndexOf(" 助手：", arrow < 0 ? undefined : arrow);
-  const at = note >= 0 ? note : arrow;
-  return at < 0 ? null : body.slice(at + 1);
-}
-
 /**
- * 旧写法的简略视图：每行的 `思考：…` 去掉，第一行的说明换成现在这句，行首的行号和行数按（已去掉思考的）原文里的标题重算。
- * 位置信息读不全就抛错，调用方保留原文件。
+ * 旧写法的简略视图：`思考：` 开头的行（来源不明）整行去掉，第一行的说明换成现在这句，行首的行号和行数按（已去掉思考的）本段原文里的标题重算。
+ * 位置信息读不全就抛错。
  */
-export function scrubBrief(brief: string, md: string): string {
+export function scrubBrief(brief: string, md: string, seg: number): string {
   const heads: { seq: number; line: number }[] = [];
+  const head = new RegExp(`^## \\[${seg}:(\\d+)\\] (?:交接说明|程序提醒|用户|助手|工具结果 )`);
   md.split("\n").forEach((l, i) => {
-    const m = /^## \[\d+:(\d+)\] (?:交接说明|程序提醒|用户|助手|工具结果 )/.exec(l);
+    const m = head.exec(l);
     if (m !== null) heads.push({ seq: Number(m[1]), line: i + 1 });
   });
   const total = lineCount(md);
@@ -424,12 +427,8 @@ export function scrubBrief(brief: string, md: string): string {
   const out = [lines[0]!.replace(BRIEF_HEAD, `$1${BRIEF_NOTE}`)];
   for (const l of lines.slice(1)) {
     const m = BRIEF_LINE.exec(l);
-    if (m === null) {
-      out.push(l);
-      continue;
-    }
-    const body = withoutThinkBody(m[2]!);
-    if (body !== null) out.push(`${where(Number(m[1]))} ${body}`);
+    if (m === null) out.push(l);
+    else if (!m[2]!.startsWith("思考：")) out.push(`${where(Number(m[1]))} ${m[2]}`);
   }
   return out.join("\n");
 }
@@ -448,15 +447,22 @@ function replaceFile(file: string, text: string): void {
 
 /**
  * 已被 `prune` 的段，本地旧文件是它们仅剩的副本，不能删（D115）：就地去掉思考原文，其余原样。
- * 先写原文再写简略视图（简略视图第一行的说明是“已处理”的记号）。出错抛错，调用方保留原文件、照实列出。
+ * 原文先单独做，出错抛错（调用方保留原文件、照实列出）。简略视图去不掉时改名成 `seg-<n>.brief.unscrubbed`（`seg-*.md` 匹配不到），返回这句话。
+ * 简略视图第一行的说明是“已处理”的记号，最后写。
  */
-export function scrubStale(dir: string, seg: number): void {
+export function scrubStale(dir: string, seg: number): string | null {
   const md = readFileSync(segmentPath(dir, seg), "utf8");
-  const cleaned = scrubThinking(md);
-  const briefText = tryGet(() => readFileSync(briefPath(dir, seg), "utf8"));
-  const brief = briefText === undefined ? undefined : scrubBrief(briefText, cleaned);
+  const cleaned = scrubThinking(md, seg);
   if (cleaned !== md) replaceFile(segmentPath(dir, seg), cleaned);
-  if (brief !== undefined && brief !== briefText) replaceFile(briefPath(dir, seg), brief);
+  const briefText = tryGet(() => readFileSync(briefPath(dir, seg), "utf8"));
+  if (briefText === undefined) return null;
+  try {
+    replaceFile(briefPath(dir, seg), scrubBrief(briefText, cleaned, seg));
+    return null;
+  } catch (e) {
+    renameSync(briefPath(dir, seg), path.join(dir, `seg-${seg}.brief.unscrubbed`));
+    return `简略视图去不掉思考（${e instanceof Error ? e.message : String(e)}），已改名 seg-${seg}.brief.unscrubbed`;
+  }
 }
 
 /** 已写的简略视图在时：刷新修改时间，给大小和行数；不在返回 null。 */
@@ -512,6 +518,8 @@ export interface DumpEntry {
   bytes?: number;
   lines?: number;
   head?: string;
+  /** 要告诉模型的一句话（旧文件处理的结果）。 */
+  note?: string;
   /** 简略视图文件的大小和行数；没有就不写。 */
   brief?: { bytes: number; lines: number };
 }
@@ -523,7 +531,7 @@ export function formatDump(dir: string, entries: readonly DumpEntry[]): string {
   if (count > LISTED) lines.push(`旧段共 ${count} 个，只列最近 ${LISTED} 个（第 ${entries[count - LISTED]!.seg}–${entries[count - 1]!.seg} 段），更旧的段也在目录里。`);
   for (const e of entries.slice(-LISTED)) {
     const name = `seg-${e.seg}.md`;
-    lines.push(e.missing !== undefined ? `${name}  读不到：${e.missing}` : `${name}  ${((e.bytes ?? 0) / 1024).toFixed(1)} KB  ${e.lines ?? 0}行  ${e.brief === undefined ? "" : `简略视图 ${(e.brief.bytes / 1024).toFixed(1)} KB ${e.brief.lines}行${e.brief.bytes > BRIEF_LARGE_BYTES ? "（较大，分几次读）" : ""}  `}${e.stale ? "（库里的这一段已 prune，本地文件还在）" : ""}${e.head ?? ""}`);
+    lines.push(e.missing !== undefined ? `${name}  读不到：${e.missing}` : `${name}  ${((e.bytes ?? 0) / 1024).toFixed(1)} KB  ${e.lines ?? 0}行  ${e.brief === undefined ? "" : `简略视图 ${(e.brief.bytes / 1024).toFixed(1)} KB ${e.brief.lines}行${e.brief.bytes > BRIEF_LARGE_BYTES ? "（较大，分几次读）" : ""}  `}${e.stale ? "（库里的这一段已 prune，本地文件还在）" : ""}${e.head ?? ""}${e.note === undefined ? "" : `（${e.note}）`}`);
   }
   lines.push(usageOf(dir), NOTICE);
   return lines.join("\n");
