@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { dropUnknown, extrasDir, readArgs, run, takeArgs, tauEnv } from "./common.ts";
-import { briefIsCurrent, currentSegment, dropLocal, fetchSegment, formatDump, headOf, probeSegment, pruneOld, readExistingBrief, readExistingSegment, renderBrief, renderSegmentParts, segmentPath, writeBrief, writeSegment } from "./history.ts";
+import { briefIsCurrent, currentSegment, dropLocal, fetchSegment, formatDump, headOf, probeSegment, pruneOld, readExistingBrief, readExistingSegment, renderBrief, renderSegmentParts, scrubStale, segmentPath, writeBrief, writeSegment } from "./history.ts";
 import type { DumpEntry } from "./history.ts";
 
 if (import.meta.main) run(async () => {
@@ -28,11 +28,14 @@ if (import.meta.main) run(async () => {
       const missing = await probeSegment(pipe, proc, seg);
       if (missing !== null) {
         // 被 prune 的段：本地文件还在，照样刷新修改时间、给出大小和开头，别让模型以为这段没了。简略视图有就带上，没有只列原文。
-        // 旧写法的文件带思考原文（D115）：库里已没有这一段，没法重写，只能删。
+        // 旧写法的文件带思考原文（D115）：库里已没有这一段，没法重写，也不能删（它们是仅剩的副本）：就地去掉思考原文。出错就原样留着，照实列出。
         if (!briefIsCurrent(dir, seg)) {
-          dropLocal(dir, seg);
-          entries.push({ seg, missing });
-          continue;
+          try {
+            scrubStale(dir, seg);
+          } catch (e) {
+            entries.push({ seg, missing: `本地旧文件带思考原文，去除失败（${e instanceof Error ? e.message : String(e)}），原样保留` });
+            continue;
+          }
         }
         const local = readExistingSegment(dir, seg, now);
         const brief = readExistingBrief(dir, seg, now) ?? undefined;

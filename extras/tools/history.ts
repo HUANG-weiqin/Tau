@@ -371,6 +371,94 @@ export function dropLocal(dir: string, seg: number): void {
   tryGet(() => unlinkSync(briefPath(dir, seg)));
 }
 
+const THINK_OPEN = "（思考）";
+const THINK_CLOSE = "（思考结束）";
+const BRIEF_HEAD = /^(# 第 \d+ 段的简略视图：\d+ 条。).*$/;
+const BRIEF_LINE = /^\[(\d+) L\d+\+\d+\] (.*)$/;
+
+/** 原文里 `（思考）` 和 `（思考结束）` 两行包着的原文，换成一行 `（思考，N 字节，略）`；只认这两行，没有收尾的不动（D115，来源不知道，一律按加密写）。 */
+export function scrubThinking(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const end = lines[i] === THINK_OPEN ? lines.indexOf(THINK_CLOSE, i + 1) : -1;
+    if (end < 0) {
+      out.push(lines[i]!);
+      continue;
+    }
+    out.push(`（思考，${Buffer.byteLength(lines.slice(i + 1, end).join("\n"))} 字节，略）`);
+    i = end;
+  }
+  return out.join("\n");
+}
+
+/** 简略视图的一行（不含位置）去掉开头的 `思考：…`：到最后一个 ` 助手：` 或 ` → ` 之前；抄内核 `withoutThink`。去掉后什么都不剩返回 null。 */
+function withoutThinkBody(rest: string): string | null {
+  if (!rest.startsWith("思考：")) return rest;
+  const body = rest.slice("思考：".length);
+  const arrow = body.lastIndexOf(" → ");
+  const note = body.lastIndexOf(" 助手：", arrow < 0 ? undefined : arrow);
+  const at = note >= 0 ? note : arrow;
+  return at < 0 ? null : body.slice(at + 1);
+}
+
+/**
+ * 旧写法的简略视图：每行的 `思考：…` 去掉，第一行的说明换成现在这句，行首的行号和行数按（已去掉思考的）原文里的标题重算。
+ * 位置信息读不全就抛错，调用方保留原文件。
+ */
+export function scrubBrief(brief: string, md: string): string {
+  const heads: { seq: number; line: number }[] = [];
+  md.split("\n").forEach((l, i) => {
+    const m = /^## \[\d+:(\d+)\] (?:交接说明|程序提醒|用户|助手|工具结果 )/.exec(l);
+    if (m !== null) heads.push({ seq: Number(m[1]), line: i + 1 });
+  });
+  const total = lineCount(md);
+  const where = (seq: number): string => {
+    const k = heads.findIndex((h) => h.seq === seq);
+    if (k < 0) throw new Error(`原文里没有第 ${seq} 条`);
+    const next = heads[k + 1];
+    return `[${seq} L${heads[k]!.line}+${(next === undefined ? total + 1 : next.line) - heads[k]!.line}]`;
+  };
+  const lines = brief.split("\n");
+  if (!BRIEF_HEAD.test(lines[0]!)) throw new Error("简略视图第一行认不出");
+  const out = [lines[0]!.replace(BRIEF_HEAD, `$1${BRIEF_NOTE}`)];
+  for (const l of lines.slice(1)) {
+    const m = BRIEF_LINE.exec(l);
+    if (m === null) {
+      out.push(l);
+      continue;
+    }
+    const body = withoutThinkBody(m[2]!);
+    if (body !== null) out.push(`${where(Number(m[1]))} ${body}`);
+  }
+  return out.join("\n");
+}
+
+/** 写同目录的临时文件再改名。 */
+function replaceFile(file: string, text: string): void {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    tryGet(() => unlinkSync(tmp));
+    throw e;
+  }
+}
+
+/**
+ * 已被 `prune` 的段，本地旧文件是它们仅剩的副本，不能删（D115）：就地去掉思考原文，其余原样。
+ * 先写原文再写简略视图（简略视图第一行的说明是“已处理”的记号）。出错抛错，调用方保留原文件、照实列出。
+ */
+export function scrubStale(dir: string, seg: number): void {
+  const md = readFileSync(segmentPath(dir, seg), "utf8");
+  const cleaned = scrubThinking(md);
+  const briefText = tryGet(() => readFileSync(briefPath(dir, seg), "utf8"));
+  const brief = briefText === undefined ? undefined : scrubBrief(briefText, cleaned);
+  if (cleaned !== md) replaceFile(segmentPath(dir, seg), cleaned);
+  if (brief !== undefined && brief !== briefText) replaceFile(briefPath(dir, seg), brief);
+}
+
 /** 已写的简略视图在时：刷新修改时间，给大小和行数；不在返回 null。 */
 export function readExistingBrief(dir: string, seg: number, now: number): { bytes: number; lines: number } | null {
   const file = briefPath(dir, seg);

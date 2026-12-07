@@ -3103,12 +3103,12 @@ fork 原来在这张表里，已进内核，见 [D49](#d49-fork-进内核)。
   - 其余一律当加密来源：Anthropic（签名是密文）、Bedrock、`openai-responses`（签名是带 `encrypted_content` 的 JSON）、Google、OpenRouter 的 `reasoning_details`（签名是 JSON）、没有签名的、认不出的。它们的文字是 provider 给的摘要，原始推理是加密的。判断不了就当加密。
   - 内核 `brief.ts` 的 `isPlainThinking` 和 `extras/tools/history.ts` 的同名函数各一份（extras 不导入 `src/`），注释互相指，改时一起改。
   - 简略视图：加密来源的思考不写，“最近的思考”名额也不占。往下带的旧行里 `思考：…` 一截一律去掉（`withoutThink`）：旧行是以前写的，不知道来源，按安全默认；去掉以后只剩位置的整行丢掉。所以明文思考只在刚结束的那一段里出现，往下带一次就没了。
-  - `history_dump`：`seg-<n>.md` 里加密来源的思考块写一行 `（思考，N 字节，加密来源，略）`，明文的原样写；`seg-<n>.brief.md` 同内核。`BRIEF_NOTE` 改了，库里还有的段整段重写。已被 `prune` 的段，本地旧文件带着思考原文又重写不了，只能删，列成“读不到”（D114 原来是留着）。
+  - `history_dump`：`seg-<n>.md` 里加密来源的思考块写一行 `（思考，N 字节，加密来源，略）`，明文的原样写；`seg-<n>.brief.md` 同内核。`BRIEF_NOTE` 改了，库里还有的段整段重写。已被 `prune` 的段，本地旧文件是它们仅剩的副本，不能删，也重写不了：就地去掉思考原文（`scrubStale`）。`seg-<n>.md` 里 `（思考）`、`（思考结束）` 两行包着的原文换成一行 `（思考，N 字节，略）`，只认这两行；`seg-<n>.brief.md` 每行的 `思考：…` 一截用和内核 `withoutThink` 同样的切法去掉，行号和行数按改后的原文里的标题重算，第一行的说明换成现在这句（它同时是“已处理”的记号）。先写原文再写简略视图。出错（读写失败、简略视图认不出）就原样保留，在列表里写“去除失败”。
 - 依赖 pi-ai 怎样填 `thinkingSignature`：升级 pi-ai 时核对（[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)）。格式变了，只会把明文当加密去掉，是安全的方向。
 - 代价：
   - Anthropic 等加密来源的进程，换段后看不到旧思考，只剩文字和调用；决定和理由要靠交接说明写清楚。
   - 明文来源的进程，思考只往下带一段。
-  - 本地已被 `prune` 的旧段文件删了，找不回。
+  - 本地已被 `prune` 的旧段文件里，加密来源和明文来源的思考原文都去掉了（旧文件不知道来源），找不回。
   - 一条消息里明文和加密的思考块混在一起时（不常见），只写明文的。
 - 写在这里的页：[kb-kernel 的旧段的简略视图](kb-kernel.md#旧段的简略视图d103)、[kb-extras 的工具库](kb-extras.md#工具库)、[kb-executor 的升级 pi-ai](kb-executor.md#升级-pi-ai)。
 

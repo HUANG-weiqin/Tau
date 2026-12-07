@@ -740,35 +740,58 @@ describe("真的服务", () => {
     }
   });
 
-  test("旧写法、库里已 prune：旧文件带思考原文（D115），删掉，只报读不到", async () => {
+  test("旧写法、库里已 prune：旧文件带思考原文（D115），就地去掉思考，其余一字不差，再跑一次不变", async () => {
     faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
     const id = await begin("旧写法的老段");
     await next(id, "进入第二段");
     await next(id, "进入第三段");
     mkdirSync(dumpDir(id), { recursive: true });
-    const oldMd = "## [1:0] 用户 11-17 09:05\n\n老段\n";
-    const oldBrief = "# 第 1 段的简略视图：1 条。每条消息一行；旧说明。\n[0 L1+3] 用户：老段\n";
+    const oldMd = ["## [1:0] 用户 11-17 09:05", "", "老段", "", "## [1:1] 助手 11-17 09:06", "", "（思考）", "想法一", "想法二", "（思考结束）", "我看看", '调用 bash {"command":"ls"}', ""].join("\n");
+    const oldBrief = ["# 第 1 段的简略视图：2 条。每条消息一行；旧说明。", "[0 L1+4] 用户：老段", "[1 L5+8] 思考：想法一 想法二 助手：我看看 → bash ls", ""].join("\n");
     writeFileSync(join(dumpDir(id), "seg-1.md"), oldMd);
     writeFileSync(join(dumpDir(id), "seg-1.brief.md"), oldBrief);
     await request({ op: "prune", process: id, before: 2 });
-    const r = await tool("history_dump", {}, id);
-    assert.equal(r.isError, false, r.text);
-    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：/);
-    assert.ok(!existsSync(join(dumpDir(id), "seg-1.md")) && !existsSync(join(dumpDir(id), "seg-1.brief.md")));
+    const newMd = ["## [1:0] 用户 11-17 09:05", "", "老段", "", "## [1:1] 助手 11-17 09:06", "", "（思考，" + Buffer.byteLength("想法一\n想法二") + " 字节，略）", "我看看", '调用 bash {"command":"ls"}', ""].join("\n");
+    const newBrief = [`# 第 1 段的简略视图：2 条。${BRIEF_NOTE}`, "[0 L1+4] 用户：老段", "[1 L5+5] 助手：我看看 → bash ls", ""].join("\n");
+    for (let round = 0; round < 2; round++) {
+      const r = await tool("history_dump", {}, id);
+      assert.equal(r.isError, false, r.text);
+      assert.match(r.text.split("\n")[1]!, /^seg-1\.md  \d+\.\d KB  \d+行  简略视图 .*（库里的这一段已 prune，本地文件还在）老段$/);
+      assert.equal(readFileSync(join(dumpDir(id), "seg-1.md"), "utf8"), newMd);
+      assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.md"), "utf8"), newBrief);
+    }
   });
 
-  test("被 prune 的段、本地有原文没简略视图：也是旧写法，删掉", async () => {
+  test("被 prune 的段、本地有原文没简略视图：原文也去掉思考，不补简略视图", async () => {
     faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
     const id = await begin("老段");
     await next(id, "进入第二段");
     await next(id, "进入第三段");
     mkdirSync(dumpDir(id), { recursive: true });
-    writeFileSync(join(dumpDir(id), "seg-1.md"), "## [1:0] 用户 11-17 09:05\n\n老段\n");
+    writeFileSync(join(dumpDir(id), "seg-1.md"), ["## [1:0] 用户 11-17 09:05", "", "老段", "", "## [1:1] 助手 11-17 09:06", "", "（思考）", "秘密", "（思考结束）", ""].join("\n"));
     await request({ op: "prune", process: id, before: 2 });
     const r = await tool("history_dump", {}, id);
     assert.equal(r.isError, false, r.text);
-    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：/);
-    assert.ok(!existsSync(join(dumpDir(id), "seg-1.md")));
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  \d+\.\d KB  \d+行  （库里的这一段已 prune，本地文件还在）老段$/);
+    assert.ok(!readFileSync(join(dumpDir(id), "seg-1.md"), "utf8").includes("秘密"));
+    assert.ok(!existsSync(join(dumpDir(id), "seg-1.brief.md")));
+  });
+
+  test("被 prune 的段、旧文件认不出（简略视图第一行不对）：原样保留，列表里写明失败", async () => {
+    faux.setResponses([say("一。"), say("交接一：x。"), say("二。"), say("交接二：y。"), say("三。")]);
+    const id = await begin("老段");
+    await next(id, "进入第二段");
+    await next(id, "进入第三段");
+    mkdirSync(dumpDir(id), { recursive: true });
+    const md = ["## [1:0] 用户 11-17 09:05", "", "（思考）", "秘密", "（思考结束）", ""].join("\n");
+    writeFileSync(join(dumpDir(id), "seg-1.md"), md);
+    writeFileSync(join(dumpDir(id), "seg-1.brief.md"), "乱七八糟");
+    await request({ op: "prune", process: id, before: 2 });
+    const r = await tool("history_dump", {}, id);
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text.split("\n")[1]!, /^seg-1\.md  读不到：本地旧文件带思考原文，去除失败/);
+    assert.equal(readFileSync(join(dumpDir(id), "seg-1.md"), "utf8"), md, "原样保留");
+    assert.equal(readFileSync(join(dumpDir(id), "seg-1.brief.md"), "utf8"), "乱七八糟");
   });
 
   test("没有这个进程：错误里有服务的原因", async () => {
