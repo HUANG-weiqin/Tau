@@ -101,14 +101,22 @@ describe("D103 简略视图：预算", () => {
     assert.ok(at[1] - at[0] > 30_000);
   });
 
-  test("预算不到一行：没有这一块，没有 brief，也不截", () => {
-    const w = withCarried(MESSAGE_MAX_BYTES - BRIEF_FIXED_BYTES + 5);
+  test("第一条自己刚好放得下 32 KiB：块照写，不被截（块不占这 32 KiB）", () => {
+    const w = withCarried(MESSAGE_MAX_BYTES - 5);
     const { text, tau } = firstOf(w);
-    assert.equal(tau.brief, undefined);
-    assert.ok(!text.includes(BRIEF_HEADER));
+    assert.ok(tau.brief && text.includes(BRIEF_HEADER), "room 只决定写不写，不限块的大小");
     assert.ok(!text.includes("中间省略"));
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "x".repeat(at[1] - at[0]));
+  });
+
+  test("第一条自己已经超过 32 KiB（room 为负）：两个块都不写，tau.users 仍在", () => {
+    const w = withCarried(MESSAGE_MAX_BYTES + 200);
+    const { text, tau } = firstOf(w);
+    assert.equal(tau.brief, undefined);
+    assert.ok(!text.includes(BRIEF_HEADER));
+    assert.ok(!text.includes(USERS_TITLE));
+    assert.ok((current(w)[0] as { tau: { users?: unknown[] } }).tau.users!.length > 0);
   });
 
   test("交接说明很长：第一条不被截", () => {

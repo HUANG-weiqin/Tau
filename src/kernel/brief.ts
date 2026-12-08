@@ -80,7 +80,7 @@ function resultLine(call: ToolCall | undefined, m: Extract<Message, { role: "too
  * 第 0 条是上一次换段写的：旧行（第 1 段里不带，只可能是 fork 复制来的）原样排在前面，说明和带过来的信各一行。
  * 工具结果按位置和调用配对，不按 ID。
  */
-export function briefLines(seg: readonly Message[], end: number, seq: number, preset: PresetSnapshot, budget: number): { lines: string[]; omitted: number } {
+export function briefLines(seg: readonly Message[], end: number, seq: number, preset: PresetSnapshot, budget: number, shown?: ReadonlySet<string>): { lines: string[]; omitted: number } {
   const lines: string[] = [];
   let omitted = 0;
   let calls: ToolCall[] = [];
@@ -97,8 +97,8 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
     sum += cost;
     recent.add(i);
   }
-  // 用户和信的行写“（原文见上）”；后台任务的信照旧，去掉 log 那一行。
-  const human = (i: number, prefix: string, body: string): void => void add(i, isNotice(body) ? body.replace(/^([^\n]*)\nlog：[^\n]*/, "$1") : prefix + SEE_ABOVE);
+  // 用户和信的行写“（原文见上）”；后台任务的信照旧，去掉 log 那一行。`shown` 是真的渲染进原话块的 `段号:序号`，不在里面的人的话照 D114 写摘录；不传就当都在。
+  const human = (i: number, prefix: string, body: string): void => void add(i, isNotice(body) ? body.replace(/^([^\n]*)\nlog：[^\n]*/, "$1") : prefix + (shown === undefined || shown.has(`${seq}:${i}`) ? SEE_ABOVE : body));
   for (let i = 0; i < end; i++) {
     const m = seg[i]!;
     if (m.role === "assistant") {

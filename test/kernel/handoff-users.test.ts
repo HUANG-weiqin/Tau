@@ -2,6 +2,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { BRIEF_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, HANDOFF_INSTRUCTION, nearNote, USERS_TITLE } from "../../src/kernel/context.ts";
+import { briefLines } from "../../src/kernel/brief.ts";
 import { contextUsed, HANDOFF_REQUEST_MAX_BYTES, handoffThreshold, MARGIN_TOKENS, NEAR_RATIO, nearLine, tokens } from "../../src/kernel/derive.ts";
 import { LOST_ENTRY, USER_ENTRY_MAX_BYTES, USERS_MAX_BYTES, usersBlock } from "../../src/kernel/users.ts";
 import type { Message, UserEntry } from "../../src/kernel/types.ts";
@@ -222,5 +223,73 @@ describe("提醒线和指令", () => {
       assert.ok(used < nearLine(w.p.preset), `${JSON.stringify(o)}：估算 ${used} 应低于提醒线 ${nearLine(w.p.preset)}`);
       assert.equal(w.p.phase.tag === "awaitingModel" ? w.p.phase.purpose : w.p.phase.tag, "turn");
     }
+  });
+});
+
+describe("D116 审阅修正", () => {
+  test("交接以后的检查算上最后一行：说明在边界上时，要么交接失败，要么新段低于阈值，不会一开段就再换段", () => {
+    const P2 = preset({ handoff: 12_000, contextWindow: 200_000 });
+    const T = handoffThreshold(P2);
+    let accepted = 0;
+    let failed = 0;
+    for (let n = 15_000; n < 24_000; n += 5) {
+      const w = world(P2);
+      feed(w, userInput("开工"));
+      reply(w, assistant({ usage: 1000, calls: [call("h", "handoff", {})] }));
+      toolDone(w, "ok");
+      reply(w, assistant({ usage: 1000, text: "a".repeat(n) }));
+      if (w.p.segment.seq === 1) {
+        failed++;
+        continue;
+      }
+      accepted++;
+      assert.ok(contextUsed(w.p, current(w)) < T, `说明 ${n} 字节：新段 ${contextUsed(w.p, current(w))} >= 阈值 ${T}`);
+      assert.equal(w.p.phase.tag === "awaitingModel" ? w.p.phase.purpose : w.p.phase.tag, "turn", `说明 ${n} 字节`);
+    }
+    assert.ok(accepted > 0 && failed > 0, `${accepted} ${failed}`);
+  });
+
+  test("带过去的信很大（28 KiB 日志）：原话块和简略视图照常写，规则不从新段里消失", () => {
+    const w = world(preset({ contextWindow: 1_000_000 }));
+    feed(w, userInput("规则：1. 不要改 a.ts。2. 每步跑 tsc。"));
+    for (let i = 0; i < 5; i++) step(w, `echo ${i}`);
+    reply(w, assistant({ usage: 5000, calls: [call("h", "handoff", {})] }));
+    feed(w, userInput("这是报错日志：\n" + codeText(28 * 1024, "log")));
+    toolDone(w, "ok");
+    reply(w, assistant({ usage: 5000, text: "说明：" + "进展".repeat(600) }));
+    assert.equal(w.p.segment.seq, 2);
+    const t = first(w);
+    assert.ok(t.includes(USERS_TITLE) && t.includes("不要改 a.ts") && t.includes(BRIEF_HEADER), "两个块都在");
+    assert.ok(!t.includes("中间省略"), "带过去的信没被截");
+    const at = (current(w)[0] as Message & { tau: { letters: { at?: [number, number] }[] } }).tau.letters[0]!.at!;
+    assert.ok(t.slice(at[0], at[1]).startsWith("这是报错日志"));
+  });
+
+  test("空正文的信（子进程出错的回信）不进原话条目，也不挤掉用户的话", () => {
+    const w = world(preset({ contextWindow: 200_000 }));
+    feed(w, userInput("规则：不要改 a.ts"));
+    reply(w, assistant({ usage: 1000, calls: [call("c", "bash", { command: "echo" })] }));
+    for (let k = 0; k < 3; k++) feed(w, letterInput({ from: { kind: "process", id: `child${k}`, preset: "worker", reply: { ended: { error: "模型出错" } } }, content: [], hops: 1 }));
+    toolDone(w, "ok");
+    handoff(w, "说明");
+    assert.deepEqual(tauOf(w).users!.map((e) => [e.from, e.text]), [[undefined, "规则：不要改 a.ts"]]);
+    assert.ok(!first(w).includes(LOST_ENTRY));
+  });
+
+  test("简略视图的“（原文见上）”只给真的在原话块里的条目；块放不下的那条写摘录", () => {
+    const w = world(P);
+    feed(w, userInput("更早的话：" + "甲".repeat(30)));
+    step(w, "echo a");
+    feed(w, userInput("最新的话"));
+    step(w, "echo b");
+    // 原话块只放得下标题加最新一条。
+    const base = Buffer.byteLength(USERS_TITLE) + 1 + Buffer.byteLength("（更早的原话省略了 9999999999 条）") + 1;
+    const es = [entry(1, 0, "x"), entry(1, 5, "最新的话")];
+    assert.ok(usersBlock(es, 0, base + Buffer.byteLength("[1:5] 用户：最新的话") + 1).includes("最新的话") && !usersBlock(es, 0, base + Buffer.byteLength("[1:5] 用户：最新的话") + 1).includes("[1:0]"));
+    const seg = [...current(w)];
+    const shown = new Set(["1:5"]);
+    const { lines } = briefLines(seg, seg.length, 1, P, 16_000, shown);
+    assert.ok(lines.includes("[1:5] 用户：（原文见上）"), lines.join("|"));
+    assert.ok(lines.some((l) => l.startsWith("[1:0] 用户：更早的话：甲")), lines.join("|"));
   });
 });

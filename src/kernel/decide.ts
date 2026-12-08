@@ -3,7 +3,7 @@ import { briefBlock, briefLines, BRIEF_FIXED_BYTES, BRIEF_MAX_BYTES } from "./br
 import { CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
 import { BYTES_PER_TOKEN, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
 import { sameStructure, withCallParams } from "./snapshot.ts";
-import { collectUsers, USERS_MAX_BYTES, usersBlock } from "./users.ts";
+import { collectUsers, USERS_MAX_BYTES, usersBlock, usersFrom } from "./users.ts";
 import { findTool } from "./tools.ts";
 import { textContent, unreachable } from "./types.ts";
 import type { AssistantMessage, Content, Effect, Ended, Env, ImageContent, Input, Instant, Letter, LetterMeta, Message, Phase, PresetSnapshot, Process, ProcessId, Purpose, ToolCall, ToolResultContent, Turn, Usage, UserTau } from "./types.ts";
@@ -252,7 +252,7 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const { contextView } = views;
     const memoryView = next === undefined ? d.env.memoryView : views.memoryView;
     // 第 5.6 节：先查假想的新段，不带要带过去的信。到阈值就按交接失败结束本轮，不写交接回复。
-    const first = userMessage(HANDOFF_HEADER + note, [], true, d.env.now);
+    const first = userMessage(`${HANDOFF_HEADER}${note}\n\n${HANDOFF_FINAL}`, [], true, d.env.now);
     const { used, fixed, memory, context } = newSegmentUsed({ ...d.p, preset: to }, memoryView, first, contextView);
     const threshold = handoffThreshold(to);
     if (used >= threshold) {
@@ -268,7 +268,7 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const carriedText = tail.map(textOf).filter((t) => t !== "").join("\n\n");
     const carried = (tail.length === 0 ? "" : `\n\n${CARRY_HEADER}${carriedText === "" ? "" : `\n\n${carriedText}`}`) + `\n\n${HANDOFF_FINAL}`;
     // 新段第一条（D116）：用户原话块、简略视图、交接说明块、带过去的信、最后一行。
-    // 预算：说明和带过去的信先算；原话块取 USERS_MAX_BYTES、第一条剩下的字节、离提醒线剩余空间的一半三项里最小的；简略视图同理，剩余空间扣掉原话块以后再取一半。块本身不占第一条的字节上限（clip 的上限加上这两块的长度），所以第一条不被 clip 截，交接以后的检查也不会因它失败。
+    // 预算：说明和带过去的信先算；原话块取 USERS_MAX_BYTES、离提醒线剩余空间的一半两项里最小的；简略视图同理，剩余空间扣掉原话块以后再取一半。块不占第一条的字节上限（clip 的上限加上这两块的长度），所以 `room`（第一条剩下的字节）只决定写不写：第一条自己已经超过上限（room < 0）就都不写。
     const images = tail.flatMap(imagesOf);
     const head = HANDOFF_HEADER + note;
     const imageNote = images.length > IMAGES_PER_MESSAGE ? utf8Bytes(`[图片：省略了 ${images.length - IMAGES_PER_MESSAGE} 张较早的图片]`) + 1 : 0;
@@ -277,11 +277,15 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const { used: usedWithCarried } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(head + carried, images, true, d.env.now), contextView);
     // 原话块的条目不管渲染没渲染，都存进 tau.users，下一段从那里接着带。
     const { entries, omitted } = collectUsers(d.seg, tail0, d.p.segment.seq);
-    const usersText = usersBlock(entries, omitted, Math.min(USERS_MAX_BYTES, room, Math.floor((cap - usedWithCarried) / 2) * BYTES_PER_TOKEN) - 2);
+    const writeBlocks = room >= 0;
+    const usersBudget = Math.min(USERS_MAX_BYTES, Math.floor((cap - usedWithCarried) / 2) * BYTES_PER_TOKEN) - 2;
+    const usersText = writeBlocks ? usersBlock(entries, omitted, usersBudget) : "";
     const usersPart = usersText === "" ? "" : `${usersText}\n\n`;
-    const { used: usedWithUsers } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(usersPart + head + carried, images, true, d.env.now), contextView);
-    const budget = Math.min(BRIEF_MAX_BYTES, room, Math.floor((cap - usedWithUsers) / 2) * BYTES_PER_TOKEN) - BRIEF_FIXED_BYTES;
-    const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget), budget);
+    // 真的写进原话块的条目：简略视图里只有它们写“（原文见上）”。
+    const shown = new Set((usersText === "" ? [] : entries.slice(usersFrom(entries, usersBudget))).map((e) => `${e.seg}:${e.i}`));
+    const { used: usedWithUsers } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(usersPart + head + carried, images, true, d.env.now, undefined, MESSAGE_MAX_BYTES + utf8Bytes(usersPart)), contextView);
+    const budget = (writeBlocks ? Math.min(BRIEF_MAX_BYTES, Math.floor((cap - usedWithUsers) / 2) * BYTES_PER_TOKEN) : 0) - BRIEF_FIXED_BYTES;
+    const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget, shown), budget);
     const prefix = usersPart + (block === "" ? "" : `${block}\n\n`);
     const noteAt = prefix.length + head.length - note.length;
     // 带过去的信，位置平移到新段第一条的文本里：每条消息的文本在 carriedText 里的起点。没有文本的消息不进 carriedText，它的信没有位置。

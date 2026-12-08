@@ -47,7 +47,9 @@ export function userEntries(seg: readonly Message[], end: number, seq: number): 
       if (!isNotice(raw)) out.push({ seg: seq, i, text: cutMid(raw, USER_ENTRY_MAX_BYTES) });
     }
     for (const l of letters) {
-      const body = (l.at === undefined ? "" : text.slice(l.at[0], l.at[1])) || (image ? "[图片]" : LOST_ENTRY);
+      // 有位置、正文却是空的、又没有图片的信（子进程出错时寄来的空回信）没有话，不记；只有位置丢了才写 LOST_ENTRY。
+      const body = (l.at === undefined ? "" : text.slice(l.at[0], l.at[1])) || (image ? "[图片]" : l.at === undefined ? LOST_ENTRY : "");
+      if (body === "") continue;
       if (isNotice(body)) continue;
       out.push({ seg: seq, i, ...(l.from.kind === "user" ? {} : { from: l.from.id }), text: cutMid(body, USER_ENTRY_MAX_BYTES) });
     }
@@ -81,6 +83,14 @@ export function collectUsers(seg: readonly Message[], end: number, seq: number):
  * 从新往旧取，所有条目一视同仁，放不下就停。放不下标题加一条时返回空串。
  */
 export function usersBlock(entries: readonly UserEntry[], omitted: number, budget: number): string {
+  const from = usersFrom(entries, budget);
+  if (from === entries.length) return "";
+  const total = omitted + from;
+  return [USERS_TITLE, ...(total > 0 ? [omitLine(total)] : []), ...entries.slice(from).map(lineOf)].join("\n");
+}
+
+/** `usersBlock` 渲染进块的是 `entries.slice(from)`；一条也放不下时返回 `entries.length`。 */
+export function usersFrom(entries: readonly UserEntry[], budget: number): number {
   let left = budget - utf8Bytes(USERS_TITLE) - 1 - utf8Bytes(omitLine(9999999999)) - 1;
   let from = entries.length;
   while (from > 0) {
@@ -89,7 +99,5 @@ export function usersBlock(entries: readonly UserEntry[], omitted: number, budge
     left -= cost;
     from--;
   }
-  if (from === entries.length) return "";
-  const total = omitted + from;
-  return [USERS_TITLE, ...(total > 0 ? [omitLine(total)] : []), ...entries.slice(from).map(lineOf)].join("\n");
+  return from;
 }
