@@ -78,8 +78,8 @@ test("消息就是工作段；用途是 handoff 时末尾加一条不入库的�
   assert.equal(handoff.systemPrompt, turn.systemPrompt);
   assert.deepEqual(handoff.tools, turn.tools, "交接调用带同样的工具，提示缓存继续有效");
 
-  // 交接指令：不调用工具，写出目标、进展、下一步、未完成的事；段末的用户消息会原样附在说明后面。
-  for (const word of ["不要调用任何工具", "目标", "下一步", "还没完成", "原样附在说明后面"]) assert.ok(HANDOFF_INSTRUCTION.includes(word), word);
+  // 交接指令（D116）：不调用工具，写已完成、正在做、下一步、要用的事实；不复述用户的要求，以对话原文为准。
+  for (const word of ["不要调用工具", "已完成", "正在做", "下一步", "要用的事实", "不要复述用户的要求"]) assert.ok(HANDOFF_INSTRUCTION.includes(word), word);
 });
 
 test("交接请求去掉段末连续的用户消息，但不去掉第一条", () => {

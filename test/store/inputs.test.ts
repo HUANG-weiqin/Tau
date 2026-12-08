@@ -198,7 +198,7 @@ test("handoff：在处理输入的事务里执行，结果不是错误；安全�
   assert.equal(p?.segment.seq, 2);
   assert.deepEqual(p?.phase, { tag: "idle", ended: "done" });
   const first = loadSegment(db, p!)[0];
-  assert.ok(first?.role === "user" && typeof first.content === "string" && first.content.endsWith("插话"));
+  assert.ok(first?.role === "user" && typeof first.content === "string" && first.content.includes("插话"));
   assertStoreInvariants(db);
 });
 

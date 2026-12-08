@@ -192,7 +192,9 @@ function checkReplies(prev: Process, seg: readonly Message[], input: Input, next
   assert.equal(new Set(s.out.map((o) => o.to)).size, s.out.length, "每个进程最多一封");
   // 合并之前的段：最后追加的那条是合并的信（有排队的信时）。换段时旧段不再算：新段里还没有助手消息。
   const base = next.segment.seq === prev.segment.seq ? seg : [];
-  const appended = turn.queued.length > 0 ? s.append.slice(0, -1) : s.append;
+  // 新一轮开头合并的信之后，可能紧跟一条快到阈值的提醒（D113）：它不是合并的信，先去掉。
+  const written = s.append.filter((m) => !(m.role === "user" && m.tau?.near === true));
+  const appended = turn.queued.length > 0 ? written.slice(0, -1) : written;
   const text = finalReply([...base, ...appended]);
   const hops = Math.max(turn.hops, ...turn.queued.map((l) => l.hops)) + 1;
   const reported = typeof ended === "object" ? { error: endedReason(ended.error) } : ended;

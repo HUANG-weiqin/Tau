@@ -43,8 +43,8 @@ export function handoffThreshold(p: PresetSnapshot): number {
   return p.handoff === undefined ? computed : Math.min(computed, p.handoff);
 }
 
-/** 快到换段阈值的提醒线占阈值的比例（D113）。内部常量。 */
-export const NEAR_RATIO = 0.95;
+/** 快到换段阈值的提醒线占阈值的比例（D113；D116 从 0.95 改成 0.9）。内部常量。 */
+export const NEAR_RATIO = 0.9;
 
 /** 提醒线：用量到这里，下一次调用前写一条提醒（D113）。 */
 export function nearLine(p: PresetSnapshot): number {

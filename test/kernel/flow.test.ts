@@ -3,7 +3,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { StopReason } from "@earendil-works/pi-ai";
-import { buildContext, CARRY_HEADER, HANDOFF_HEADER, HANDOFF_INSTRUCTION } from "../../src/kernel/context.ts";
+import { buildContext, CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, HANDOFF_INSTRUCTION } from "../../src/kernel/context.ts";
 import { effectOf, start } from "../../src/kernel/decide.ts";
 import { BYTES_PER_TOKEN, clip, contextUsed, handoffThreshold, MESSAGE_MAX_BYTES, pendingCalls, STEPS_PER_TURN, utf8Bytes } from "../../src/kernel/derive.ts";
 import type { Ended, Input, Message } from "../../src/kernel/types.ts";
@@ -648,7 +648,7 @@ describe("5.4 换段", () => {
     const s = reply(w, assistant({ usage: 3_000, text: note }));
     const first = textOf(s.append[0]!);
     const n = failed("交接失败：超时");
-    assert.equal(first, clip(`${HANDOFF_HEADER}${note}\n\n${CARRY_HEADER}\n\n${tail.map((t) => clip(`${n}\n\n${t}`)).join("\n\n")}`));
+    assert.equal(first, clip(`${HANDOFF_HEADER}${note}\n\n${CARRY_HEADER}\n\n${tail.map((t) => clip(`${n}\n\n${t}`)).join("\n\n")}\n\n${HANDOFF_FINAL}`));
     assert.ok(utf8Bytes(first) <= MESSAGE_MAX_BYTES, `${utf8Bytes(first)} 字节`);
     assert.ok(first.startsWith(HANDOFF_HEADER + note.slice(0, 1000)));
   });

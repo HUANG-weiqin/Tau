@@ -137,6 +137,12 @@ export const renderSegment = (seg: number, rows: readonly Row[]): string => rend
 // 写法照内核的简略视图（kb-kernel 的“旧段的简略视图”），但只渲染这一段、不限长度、不取舍、不往下带。extras 不导入 src/，这份是抄的。
 
 const CARRY_MARK = "（下面是写交接说明时还没处理的用户消息。）";
+/** D116 以前新段第一条的开头（抄内核的 `LEGACY_HANDOFF_HEADER`）：库里旧的第一条还是这个。新格式的第一条靠 `tau.note` 切，不看文字。 */
+const LEGACY_HEADER_START = "（这是你在上一个工作段结束时写的交接说明。";
+/** 新格式第一条的交接说明块标题（抄内核的 `HANDOFF_HEADER`）：只用在读不到 tau 的地方（`headFromMarkdown`，读的是本地文件）。 */
+const NOTE_HEADER = "【接着做】这是你换段前写给自己的交接说明。\n\n";
+/** 新格式第一条（D116）里交接说明的正文：`tau.note` 给的起止位置。没有这个键返回 undefined。 */
+const noteSpan = (m: any, text: string): string | undefined => (Array.isArray(m?.tau?.note) && m.tau.note.length === 2 ? text.slice(Number(m.tau.note[0]), Number(m.tau.note[1])) : undefined);
 
 /** 工具名的写法键：去掉空白、`_`、`-` 和末尾的 `:数字`，转小写，去掉 `functions.`、`default_api.` 前缀（抄内核认名字的写法，D109）。 */
 const keyOf = (s: string): string => s.replace(/[\s_-]/g, "").replace(/:\d+$/, "").toLowerCase().replace(/^(functions|defaultapi)[.:]/, "");
@@ -202,7 +208,7 @@ function argHead(args: unknown): string {
 /** 一个调用：工具名加参数开头。 */
 const callText = (c: any): string => [String(c?.name), argHead(c?.arguments)].filter((x) => x !== "").join(" ");
 
-/** 一条用户消息的行。第 0 条换段消息：交接说明一行（只取到 `tau.brief` 或第一封带位置的信之前），再是带过来的信各一行。 */
+/** 一条用户消息的行。第 0 条换段消息：交接说明一行，再是带过来的信各一行。说明取法：新格式（D116）按 `tau.note`，用户原话块和简略视图都不在里面；旧格式只取到 `tau.brief` 或第一封带位置的信之前；新格式被截过、位置丢了就只写一句话。 */
 function userLines(m: any): string[] {
   if (m?.tau?.near === true) return []; // 内核的提醒不是信，简略视图跳过（和内核一致）
   const text = messageText(m);
@@ -210,14 +216,17 @@ function userLines(m: any): string[] {
   const placed = letters.filter((l) => Array.isArray(l?.at) && l.at.length === 2);
   const out: string[] = [];
   if (m?.tau?.handoff === true) {
-    const brief = Array.isArray(m.tau.brief) ? Number(m.tau.brief[0]) : undefined;
-    const firstAt = placed.length > 0 ? Number(placed[0].at[0]) : undefined;
-    let note = text.slice(0, brief ?? firstAt ?? text.length);
-    const carry = note.indexOf(CARRY_MARK);
-    if (carry >= 0) note = note.slice(0, carry);
-    const gap = note.indexOf("\n\n");
-    if (gap >= 0) note = note.slice(gap + 2);
-    out.push(`交接说明：${squash(note)}`);
+    let note = noteSpan(m, text);
+    if (note === undefined && text.startsWith(LEGACY_HEADER_START)) {
+      const brief = Array.isArray(m.tau.brief) ? Number(m.tau.brief[0]) : undefined;
+      const firstAt = placed.length > 0 ? Number(placed[0].at[0]) : undefined;
+      note = text.slice(0, brief ?? firstAt ?? text.length);
+      const carry = note.indexOf(CARRY_MARK);
+      if (carry >= 0) note = note.slice(0, carry);
+      const gap = note.indexOf("\n\n");
+      if (gap >= 0) note = note.slice(gap + 2);
+    }
+    out.push(note === undefined ? "交接说明：（这一条被截过，说明的位置丢了，原文在 seg 文件里）" : `交接说明：${squash(note)}`);
   }
   if (placed.length === 0) {
     if (m?.tau?.handoff !== true) out.push(letterLine("用户：", textOf(m?.content)));
@@ -289,8 +298,9 @@ export function headOf(rows: readonly Row[]): string {
   if (first === undefined) return "";
   let body = bodyOf(first.message);
   if (first.message?.tau?.handoff === true) {
+    // 新格式按 tau.note；旧格式跳过开头那一段；新格式被截过、位置丢了就没有第一句话。
     const at = body.indexOf("\n\n");
-    if (at >= 0) body = body.slice(at + 2);
+    body = noteSpan(first.message, body) ?? (!body.startsWith(LEGACY_HEADER_START) ? "" : at >= 0 ? body.slice(at + 2) : body);
   }
   return clip((body.split("\n").find((l) => l.trim() !== "") ?? "").trim(), 60);
 }
@@ -309,8 +319,11 @@ export function headFromMarkdown(text: string): string {
   const next = NEXT_HEADING.exec(body);
   if (next !== null) body = body.slice(0, next.index);
   if (/^## \[\d+:\d+\] 交接说明/.test(title)) {
+    // 文件里没有 tau：新格式认内核写的标题（D116），旧格式跳过开头那一段。
+    const mark = body.startsWith(NOTE_HEADER) ? 0 : body.indexOf(`\n${NOTE_HEADER}`) + 1;
     const at = body.indexOf("\n\n");
-    if (at >= 0) body = body.slice(at + 2);
+    if (mark > 0 || body.startsWith(NOTE_HEADER)) body = body.slice(mark + NOTE_HEADER.length);
+    else if (at >= 0) body = body.slice(at + 2);
   }
   return clip((body.split("\n").find((l) => l.trim() !== "") ?? "").trim(), 60);
 }

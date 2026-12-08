@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
-import { HANDOFF_HEADER as KERNEL_HANDOFF_HEADER } from "../../../src/kernel/context.ts";
+import { HANDOFF_FINAL, HANDOFF_HEADER as KERNEL_HANDOFF_HEADER, LEGACY_HANDOFF_HEADER as KERNEL_LEGACY_HEADER, USERS_TITLE } from "../../../src/kernel/context.ts";
 import type { ToolDef } from "../../../src/kernel/types.ts";
 import { sqliteMemory } from "../../../src/memory/kv.ts";
 import { serve } from "../../../src/server/serve.ts";
@@ -27,7 +27,19 @@ const LIB = join(import.meta.dirname, "..", "..", "..", "extras", "tools").repla
 
 const T = new Date(2026, 10, 17, 9, 5).getTime();
 const user = (text: string, extra: Record<string, unknown> = {}): any => ({ role: "user", content: text, timestamp: T, ...extra });
-const handoff = (text: string): any => user(`${KERNEL_HANDOFF_HEADER}${text}`, { tau: { letters: [], handoff: true } });
+/** D116 以前的第一条：旧开头，没有 tau.note。 */
+const handoff = (text: string): any => user(`${KERNEL_LEGACY_HEADER}${text}`, { tau: { letters: [], handoff: true } });
+/** D116 的第一条：用户原话块、简略视图、交接说明块、带过去的信、最后一行；tau.note 和 tau.brief 给位置。 */
+function handoffNew(note: string, carry = ""): any {
+  const users = [USERS_TITLE, "[1:0] 用户：开工 alpha 的原话", "[1:3] 用户：别的原话"].join("\n");
+  const brief = ["（下面是旧段的简略视图：程序把每条消息截成一行。）", "[1:0] 用户：（原文见上）", "[1:1] 助手：动手 → bash ls", "（简略视图到此为止。）"].join("\n");
+  const head = users + "\n\n" + brief + "\n\n" + KERNEL_HANDOFF_HEADER;
+  const body = head + note + (carry === "" ? "" : "\n\n（下面是写交接说明时还没处理的用户消息。）\n\n" + carry) + "\n\n" + HANDOFF_FINAL;
+  const b0 = users.length + 2;
+  const tau: any = { letters: [], handoff: true, note: [head.length, head.length + note.length], brief: [b0, b0 + brief.length] };
+  if (carry !== "") tau.letters = [{ from: { kind: "user" }, hops: 0, at: [body.indexOf(carry), body.indexOf(carry) + carry.length] }];
+  return user(body, { tau });
+}
 const text = (t: string): any => ({ type: "text", text: t });
 const call = (id: string, name: string, args: unknown): any => ({ type: "toolCall", id, name, arguments: args });
 const asst = (...content: any[]): any => ({ role: "assistant", content, timestamp: T });
@@ -166,7 +178,7 @@ describe("一段渲染成 Markdown", () => {
     const md = renderSegment(2, rowsOf(handoff("交接一：目标 beta。"), asst(text(long), call("c1", "bash", { command: `echo ${long}` })), result("c1", "bash", "输出")));
     const lines = md.split("\n");
     assert.equal(lines[0], `## [2:0] 交接说明 ${fmtTime(T)}`);
-    assert.ok(md.includes(`\n\n${KERNEL_HANDOFF_HEADER}交接一：目标 beta。`), "交接说明的固定文字照原样写");
+    assert.ok(md.includes(`\n\n${KERNEL_LEGACY_HEADER}交接一：目标 beta。`), "交接说明的固定文字照原样写");
     assert.ok(md.includes("长".repeat(9000)), "长正文不截断");
     assert.ok(md.includes(`调用 bash {"command":"echo ${long}"}`), "工具调用的参数不截断");
     assert.ok(md.includes(`## [2:2] 工具结果 bash ${fmtTime(T)}\n\n输出`));
@@ -192,6 +204,17 @@ describe("每段的开头一句", () => {
 
   test("交接说明跳过内核写的那行固定文字", () => {
     assert.equal(headOf(rowsOf(handoff("交接一：目标 beta，要点 alpha-key。\n\n第二段"))), "交接一：目标 beta，要点 alpha-key。");
+  });
+
+  test("D116 的第一条：按 tau.note 取说明，不取用户原话块和简略视图", () => {
+    assert.equal(headOf(rowsOf(handoffNew("交接一：目标 beta。\n第二行"))), "交接一：目标 beta。");
+  });
+
+  test("D116 的第一条被 clip 截过、位置丢了：没有第一句话，不把原话块当说明", () => {
+    const m = handoffNew("说明");
+    delete m.tau.note;
+    delete m.tau.brief;
+    assert.equal(headOf(rowsOf(m)), "");
   });
 });
 
@@ -350,7 +373,7 @@ describe("简略视图", () => {
     const note = "交接目标 X。\n细节 Y";
     const block = `${BRIEF_FIRST}\n[1:3] 用户：更早的段里的一行\n[1:4] 助手：另一行\n（结束）`;
     const carry = "（下面是写交接说明时还没处理的用户消息。）";
-    const head = `${KERNEL_HANDOFF_HEADER}${note}\n\n`;
+    const head = `${KERNEL_LEGACY_HEADER}${note}\n\n`;
     const l1 = "人写的信  正文";
     const l2 = "进程写的信";
     const textBody = `${head}${block}\n\n${carry}\n\n${l1}\n\n${l2}`;
@@ -362,7 +385,7 @@ describe("简略视图", () => {
     const lines = briefOf(2, rowsOf(m, user("后面")));
     const all = lines.join("\n");
     assert.ok(!all.includes("更早的段里的一行") && !all.includes("另一行") && !all.includes("简略视图：程序"), all);
-    assert.ok(!all.includes(KERNEL_HANDOFF_HEADER.trim()), "交接说明不含内核写的固定文字");
+    assert.ok(!all.includes(KERNEL_LEGACY_HEADER.trim()), "交接说明不含内核写的固定文字");
     assert.ok(lines[1]!.endsWith("交接说明：交接目标 X。 细节 Y"), lines[1]);
     assert.ok(lines[2]!.endsWith("用户：人写的信 正文"), lines[2]);
     assert.ok(lines[3]!.endsWith("信（来自 abc123）：进程写的信"), lines[3]);
@@ -371,9 +394,32 @@ describe("简略视图", () => {
     assert.ok(lines[1]!.startsWith("[0 L1+") && lines[3]!.startsWith("[0 L1+"));
   });
 
+  test("D116 的第一条：交接说明按 tau.note 取，用户原话块、简略视图、最后一行都不进说明；带过去的信各一行", () => {
+    const m = handoffNew("交接目标 X。\n细节 Y", "人写的信  正文");
+    const lines = briefOf(2, rowsOf(m, user("后面")));
+    const all = lines.join("\n");
+    assert.ok(!all.includes("开工 alpha 的原话") && !all.includes("别的原话") && !all.includes("简略视图：程序") && !all.includes("接着做之前"), all);
+    assert.ok(!all.includes("【"), "两个标题都不出现");
+    assert.ok(lines[1]!.endsWith("交接说明：交接目标 X。 细节 Y"), lines[1]);
+    assert.ok(lines[2]!.endsWith("用户：人写的信 正文"), lines[2]);
+    assert.ok(lines[3]!.endsWith("用户：后面"));
+    assert.equal(lines.length, 4);
+  });
+
+  test("D116 的第一条被 clip 截过、note 和 brief 都丢了：不猜文字，写一句位置丢了", () => {
+    const m = handoffNew("交接目标 X。");
+    delete m.tau.note;
+    delete m.tau.brief;
+    m.tau.letters = [];
+    const lines = briefOf(2, rowsOf(m));
+    assert.equal(lines.length, 2);
+    assert.ok(lines[1]!.endsWith("交接说明：（这一条被截过，说明的位置丢了，原文在 seg 文件里）"), lines[1]);
+    assert.ok(!lines.join("\n").includes("原话"));
+  });
+
   test("没有 tau.brief 的换段消息：交接说明取到带过去的信之前", () => {
     const l1 = "信一";
-    const textBody = `${KERNEL_HANDOFF_HEADER}说明。\n\n（下面是写交接说明时还没处理的用户消息。）\n\n${l1}`;
+    const textBody = `${KERNEL_LEGACY_HEADER}说明。\n\n（下面是写交接说明时还没处理的用户消息。）\n\n${l1}`;
     const at = textBody.indexOf(l1);
     const lines = briefOf(2, rowsOf(user(textBody, { tau: { handoff: true, letters: [letterOf({ kind: "user" }, [at, at + 2])] } })));
     assert.ok(lines[1]!.endsWith("交接说明：说明。"), lines[1]);
@@ -674,7 +720,7 @@ describe("真的服务", () => {
     assert.match(s1, /## \[1:2\] 工具结果 bash \d\d-\d\d \d\d:\d\d\n\nfirst-output alpha/);
     assert.match(s1, /## \[1:4\] 用户 \d\d-\d\d \d\d:\d\d\n\n进入第二段\n/);
     const s2 = readFileSync(join(dumpDir(main), "seg-2.md"), "utf8");
-    assert.match(s2, /^## \[2:0\] 交接说明 \d\d-\d\d \d\d:\d\d\n\n（这是你在上一个工作段结束时写的交接说明。）\n\n交接一：目标 beta，要点 alpha-key。/);
+    assert.match(s2, /^## \[2:0\] 交接说明 \d\d-\d\d \d\d:\d\d\n\n【用户的原话】[^\n]*\n\[1:0\] 用户：开工 alpha\n\n（下面是旧段的简略视图[\s\S]*\n\n【接着做】这是你换段前写给自己的交接说明。\n\n交接一：目标 beta，要点 alpha-key。/);
     assert.ok(s2.includes("第二段回复 beta。"));
   });
 
@@ -708,6 +754,7 @@ describe("真的服务", () => {
     const samples: Row[][] = [
       [{ seq: 0, message: user("第一行\n第二行") }],
       [{ seq: 0, message: handoff("\n\n交接内容第一行\n第二行") }],
+      [{ seq: 0, message: handoffNew("交接内容第一行\n第二行") }],
       [{ seq: 0, message: user("") }, { seq: 1, message: { role: "assistant", content: [text("答复")], timestamp: T } }],
       [{ seq: 0, message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } }], timestamp: T } }],
     ];

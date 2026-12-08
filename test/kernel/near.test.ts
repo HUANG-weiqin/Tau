@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { buildContext, HANDOFF_HEADER, nearNote } from "../../src/kernel/context.ts";
 import { finalReply, handoffThreshold, nearLine } from "../../src/kernel/derive.ts";
 import type { Input, Message } from "../../src/kernel/types.ts";
-import { assistant, call, codeText, current, feed, giveUp, letter, letterInput, preset, processLetter, reply, textOf, toolDone, userInput, userLetterWith, world } from "./helpers.ts";
+import { assistant, call, codeText, current, feed, giveUp, letter, letterInput, plainText, preset, processLetter, reply, textOf, toolDone, userInput, userLetterWith, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
 
 const H = 20_000;
-const LINE = 19_000;
+const LINE = 18_000;
 const pr = () => preset({ handoff: H });
 const isNear = (m: Message) => m.role === "user" && m.tau?.near === true;
 const nears = (w: World) => current(w).filter(isNear);
@@ -23,7 +23,7 @@ function toSafePoint(u: number, w = world(pr())): World {
   return w;
 }
 
-test("线是阈值的 95%", () => {
+test("线是阈值的 90%", () => {
   assert.equal(handoffThreshold(pr()), H);
   assert.equal(nearLine(pr()), LINE);
 });
@@ -43,10 +43,9 @@ test("2 安全点过线：在工具结果之后写一条，用途 turn，步数�
   assert.ok(isNear(m));
   assert.equal(typeof (m as { content: unknown }).content, "string");
   const text = textOf(m);
-  const used = Number(/已用 (\d+) token/.exec(text)![1]);
-  assert.ok(used >= LINE + 100);
-  assert.ok(text.includes(`换段阈值 ${H} token`));
-  assert.equal(text, nearNote(used, H));
+  const left = Number(/还剩约 (\d+) token/.exec(text)![1]);
+  assert.ok(left <= H - LINE - 100 + 500 && left % 1000 === 0, `${left}`);
+  assert.equal(text, nearNote(H - left, H));
   assert.ok(!text.includes(","));
   assert.deepEqual((m as { tau: unknown }).tau, { letters: [], near: true });
   assert.equal(purpose(w), "turn");
@@ -128,15 +127,15 @@ function nearAtTail(first: Input = userInput("开始")): { w: World; out: Return
 describe("提醒留在段末", () => {
   test("8 之后来信让用量过阈值换段：提醒不带过去，信照常带，at 仍指向信的原文", () => {
     const { w } = nearAtTail();
-    const body = `新信：${codeText(3_000)}`;
+    const body = `新信：${codeText(9_000)}`;
     feed(w, userInput(body));
     assert.equal(purpose(w), "handoff");
     reply(w, assistant({ usage: LINE + 200, text: "交接说明正文" }));
     assert.equal(w.p.segment.seq, 2);
     const first = current(w)[0]!;
     const text = textOf(first);
-    assert.ok(text.startsWith(HANDOFF_HEADER + "交接说明正文"));
-    assert.ok(!text.includes("上下文已用"));
+    assert.ok(plainText(first).startsWith(HANDOFF_HEADER + "交接说明正文"));
+    assert.ok(!text.includes("上下文快满了"));
     assert.ok(text.includes("新信："));
     const meta = (first as { tau: { letters: { at?: [number, number] }[] } }).tau.letters[0]!;
     assert.equal(text.slice(meta.at![0], meta.at![1]), body);
@@ -154,7 +153,7 @@ describe("提醒留在段末", () => {
 test("9 简略视图里没有提醒的那一行：提醒在旧段中间", () => {
   const w = toSafePoint(LINE + 100);
   reply(w, assistant({ usage: LINE + 300, text: "又做了", calls: [call("c1")] }));
-  toolDone(w, codeText(2_500));
+  toolDone(w, codeText(9_000));
   assert.equal(purpose(w), "handoff");
   assert.equal(nears(w).length, 1);
   reply(w, assistant({ usage: H + 100, text: "交接" }));
@@ -163,8 +162,8 @@ test("9 简略视图里没有提醒的那一行：提醒在旧段中间", () => 
   assert.ok(first.tau.brief !== undefined);
   const text = textOf(first as Message);
   assert.ok(text.includes("助手：又做了"));
-  assert.ok(!text.includes("上下文已用"));
-  assert.ok(!text.includes("用户：（"));
+  assert.ok(!text.includes("上下文快满了"));
+
 });
 
 test("11 D92：提醒后模型调用 error 一次，重发成功：段里只有一条提醒", () => {
@@ -180,7 +179,7 @@ test("12 buildContext：提醒在请求里，tau 被去掉", () => {
   const msgs = buildContext(w.p, current(w)).messages;
   const last = msgs.at(-1)!;
   assert.equal(last.role, "user");
-  assert.ok(typeof last.content === "string" && last.content.includes("上下文已用"));
+  assert.ok(typeof last.content === "string" && last.content.includes("上下文快满了"));
   assert.ok(msgs.every((m) => !("tau" in m)));
 });
 

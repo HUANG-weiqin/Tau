@@ -135,7 +135,7 @@ describe("换段", () => {
     const t = tauOf(first)!;
     assert.equal(t.handoff, true);
     assert.equal("after" in t, false);
-    assert.ok(textOfMessage(first).startsWith(HANDOFF_HEADER + "交接说明"));
+    assert.ok(textOfMessage(first).includes(HANDOFF_HEADER + "交接说明"));
     assert.equal(t.letters!.length, 2);
     assert.deepEqual(
       t.letters!.map((l) => cut(first, l.at)),

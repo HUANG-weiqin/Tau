@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { CARRY_HEADER, HANDOFF_HEADER } from "../../src/kernel/context.ts";
 import { clip, handoffThreshold, IMAGES_PER_MESSAGE, MESSAGE_MAX_BYTES, utf8Bytes } from "../../src/kernel/derive.ts";
 import type { Ended, ImageContent, Message } from "../../src/kernel/types.ts";
-import { assistant, call, codeText, current, feed, giveUp, image, letterInput, preset, processLetter, reply, stopInput, stripTau, textOf, toolDone, toolOkContent, userInput, userLetterWith, world } from "./helpers.ts";
+import { assistant, call, codeText, current, feed, giveUp, image, letterInput, plainText, preset, processLetter, reply, stopInput, stripTau, textOf, toolDone, toolOkContent, userInput, userLetterWith, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
 
 const P = preset({ contextWindow: 100_000 });
@@ -231,8 +231,8 @@ describe("换段带全部段末消息", () => {
     const blocks = blocksOf(s.append[0]!);
     assert.deepEqual(blocks.slice(1), imgs.slice(3));
     assert.equal(blocks[0]?.type, "text");
-    assert.ok(textOf(s.append[0]!).startsWith(HANDOFF_HEADER + "交接说明"));
-    assert.ok(textOf(s.append[0]!).endsWith("\n[图片：省略了 3 张较早的图片]"));
+    assert.ok(plainText(s.append[0]!).startsWith(HANDOFF_HEADER + "交接说明"));
+    assert.ok(plainText(s.append[0]!).endsWith("\n[图片：省略了 3 张较早的图片]"));
   });
 
   test("带过去的文本很大加图片：整条文本连省略行不超过上限", () => {

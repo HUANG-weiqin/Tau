@@ -322,6 +322,20 @@ test("messages: 换段后的第一条带 tau.brief：说明不含简略视图，
   assert.deepEqual([item.kind, item.note, item.brief, item.carried], ["handoff", "目标是 X\n\n第二行", BRIEF, "用户又说了\n\n还有一句"]);
 });
 
+test("messages: D116 的第一条按 tau.note 取说明：用户原话块和简略视图在它前面，不混进说明", () => {
+  const USERS = "【用户的原话】……\n[1:0] 用户：开工";
+  const BRIEF = "（简略视图的第一行）\n[1:0] 用户：（原文见上）\n（结束）";
+  const head = USERS + "\n\n" + BRIEF + "\n\n【接着做】这是你换段前写给自己的交接说明。\n\n";
+  const note = "目标是 X\n\n第二行";
+  const mid = head + note + "\n\n" + CARRY_HEADER + "\n\n";
+  const text = mid + "用户又说了\n\n" + "接着做之前，先对照上面用户的原话。";
+  const b0 = USERS.length + 2;
+  const m = { role: "user", content: text, timestamp: 1, tau: { handoff: true, note: [head.length, head.length + note.length], brief: [b0, b0 + BRIEF.length], letters: [{ from: U, hops: 0, at: [mid.length, mid.length + 5] }] } } as any;
+  assert.deepEqual(parseUser(m).handoff, { note, carried: "用户又说了", brief: BRIEF });
+  const none = { role: "user", content: head + note, timestamp: 1, tau: { handoff: true, note: [head.length, head.length + note.length], brief: [b0, b0 + BRIEF.length], letters: [] } } as any;
+  assert.deepEqual(parseUser(none).handoff, { note, carried: null, brief: BRIEF });
+});
+
 test("messages: 后台任务的完成通知认前缀，不当成人的信", () => {
   const body = "[后台任务 build] 完成，退出码 0\n已生成 dist\n完整 log：E:\\x\\a.log";
   const p = parseUser(tauMsg([{ from: U, body }]) as any);

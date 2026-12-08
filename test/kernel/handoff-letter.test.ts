@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { buildContext, HANDOFF_HEADER } from "../../src/kernel/context.ts";
 import { handoffThreshold, STEPS_PER_TURN } from "../../src/kernel/derive.ts";
 import type { Letter } from "../../src/kernel/types.ts";
-import { assistant, call, current, feed, giveUp, letter, letterInput, preset, reply, stopInput, textOf, toolDone, userInput, world } from "./helpers.ts";
+import { assistant, call, current, feed, giveUp, letter, letterInput, plainText, preset, reply, stopInput, textOf, toolDone, userInput, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
 
 const P = preset({ contextWindow: 100_000 });
@@ -42,7 +42,7 @@ describe("换段信：三个时机", () => {
     reply(w, assistant({ usage: LOW, text: "交接说明" }));
     assert.equal(w.p.segment.seq, 2);
     assert.equal(current(w).length, 1);
-    assert.ok(textOf(current(w)[0]!).startsWith(HANDOFF_HEADER + "交接说明"));
+    assert.ok(plainText(current(w)[0]!).startsWith(HANDOFF_HEADER + "交接说明"));
     assert.ok(textOf(current(w)[0]!).includes("请换段后处理这个"));
     assert.equal(purposeOf(w), "turn", "新段里照常调用模型");
     reply(w, assistant({ usage: LOW, text: "处理了" }));

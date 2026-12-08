@@ -1,5 +1,6 @@
 // 内核测试的辅助：把 decide 的结果应用到内存里的状态上，以及预设、消息和输入的构造器。
 import type { AssistantMessage, StopReason, ToolCall, Usage } from "@earendil-works/pi-ai";
+import { HANDOFF_FINAL, HANDOFF_HEADER } from "../../src/kernel/context.ts";
 import { decide, effectOf, start } from "../../src/kernel/decide.ts";
 import { RETRIES_PER_REPLY } from "../../src/kernel/derive.ts";
 import { textContent, unreachable, userLetter } from "../../src/kernel/types.ts";
@@ -210,15 +211,15 @@ export function stripTau<T extends Message>(ms: readonly T[]): Message[] {
   });
 }
 
-/** 去掉新段第一条里简略视图那一块（D103）和它前面的空行：比较交接说明和带过去的信时用。没有这一块的消息原样。 */
+/** 去掉新段第一条里交接说明块前面的用户原话块和简略视图（D116，到 `tau.note` 前面的标题为止）和最后一行：比较交接说明和带过去的信时用。没有 `tau.note` 的消息原样。 */
 export function withoutBrief(m: Message): Message {
-  const brief = m.role === "user" ? m.tau?.brief : undefined;
-  if (m.role !== "user" || brief === undefined) return m;
-  const drop = (s: string) => s.slice(0, brief[0] - 2) + s.slice(brief[1]);
+  const note = m.role === "user" ? m.tau?.note : undefined;
+  if (m.role !== "user" || note === undefined) return m;
+  const drop = (s: string) => s.slice(note[0] - HANDOFF_HEADER.length).replace(`\n\n${HANDOFF_FINAL}`, "");
   if (typeof m.content === "string") return { ...m, content: drop(m.content) };
   let done = false;
   return { ...m, content: m.content.map((c) => (c.type === "text" && !done && (done = true) ? { ...c, text: drop(c.text) } : c)) };
 }
 
-/** 消息的文字，不含简略视图那一块。 */
+/** 消息的文字，不含用户原话块、简略视图和最后一行。 */
 export const plainText = (m: Message): string => textOf(withoutBrief(m));

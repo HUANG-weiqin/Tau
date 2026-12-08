@@ -1,8 +1,9 @@
 // start、decide、effectOf：纯函数（见 .knowledge/kb-kernel.md）。
 import { briefBlock, briefLines, BRIEF_FIXED_BYTES, BRIEF_MAX_BYTES } from "./brief.ts";
-import { CARRY_HEADER, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
+import { CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
 import { BYTES_PER_TOKEN, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
 import { sameStructure, withCallParams } from "./snapshot.ts";
+import { collectUsers, USERS_MAX_BYTES, usersBlock } from "./users.ts";
 import { findTool } from "./tools.ts";
 import { textContent, unreachable } from "./types.ts";
 import type { AssistantMessage, Content, Effect, Ended, Env, ImageContent, Input, Instant, Letter, LetterMeta, Message, Phase, PresetSnapshot, Process, ProcessId, Purpose, ToolCall, ToolResultContent, Turn, Usage, UserTau } from "./types.ts";
@@ -265,17 +266,26 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const users = carriedMessages.flatMap((u) => (u.role === "user" ? [u] : []));
     const tail = users.map((u) => (typeof u.content === "string" ? textContent(u.content) : u.content));
     const carriedText = tail.map(textOf).filter((t) => t !== "").join("\n\n");
-    const carried = tail.length === 0 ? "" : `\n\n${CARRY_HEADER}${carriedText === "" ? "" : `\n\n${carriedText}`}`;
-    // 简略视图（D103）：预算取三项最小，放得下至少一行才写。第一条不被 clip 截，交接以后的检查也不会因它失败。
+    const carried = (tail.length === 0 ? "" : `\n\n${CARRY_HEADER}${carriedText === "" ? "" : `\n\n${carriedText}`}`) + `\n\n${HANDOFF_FINAL}`;
+    // 新段第一条（D116）：用户原话块、简略视图、交接说明块、带过去的信、最后一行。
+    // 预算：说明和带过去的信先算；原话块取 USERS_MAX_BYTES、第一条剩下的字节、离提醒线剩余空间的一半三项里最小的；简略视图同理，剩余空间扣掉原话块以后再取一半。块本身不占第一条的字节上限（clip 的上限加上这两块的长度），所以第一条不被 clip 截，交接以后的检查也不会因它失败。
     const images = tail.flatMap(imagesOf);
     const head = HANDOFF_HEADER + note;
     const imageNote = images.length > IMAGES_PER_MESSAGE ? utf8Bytes(`[图片：省略了 ${images.length - IMAGES_PER_MESSAGE} 张较早的图片]`) + 1 : 0;
+    const cap = nearLine(to);
+    const room = MESSAGE_MAX_BYTES - utf8Bytes(head + carried) - imageNote;
     const { used: usedWithCarried } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(head + carried, images, true, d.env.now), contextView);
-    const budget = Math.min(BRIEF_MAX_BYTES, MESSAGE_MAX_BYTES - utf8Bytes(head + carried) - imageNote, Math.floor((threshold - usedWithCarried) / 2) * BYTES_PER_TOKEN) - BRIEF_FIXED_BYTES;
+    // 原话块的条目不管渲染没渲染，都存进 tau.users，下一段从那里接着带。
+    const { entries, omitted } = collectUsers(d.seg, tail0, d.p.segment.seq);
+    const usersText = usersBlock(entries, omitted, Math.min(USERS_MAX_BYTES, room, Math.floor((cap - usedWithCarried) / 2) * BYTES_PER_TOKEN) - 2);
+    const usersPart = usersText === "" ? "" : `${usersText}\n\n`;
+    const { used: usedWithUsers } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(usersPart + head + carried, images, true, d.env.now), contextView);
+    const budget = Math.min(BRIEF_MAX_BYTES, room, Math.floor((cap - usedWithUsers) / 2) * BYTES_PER_TOKEN) - BRIEF_FIXED_BYTES;
     const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget), budget);
-    const brief = block === "" ? "" : `\n\n${block}`;
+    const prefix = usersPart + (block === "" ? "" : `${block}\n\n`);
+    const noteAt = prefix.length + head.length - note.length;
     // 带过去的信，位置平移到新段第一条的文本里：每条消息的文本在 carriedText 里的起点。没有文本的消息不进 carriedText，它的信没有位置。
-    let offset = (head + brief + `\n\n${CARRY_HEADER}\n\n`).length;
+    let offset = (prefix + head + `\n\n${CARRY_HEADER}\n\n`).length;
     const letters = users.flatMap((u, i) => {
       const text = textOf(tail[i]!);
       const metas = u.tau?.letters ?? [];
@@ -284,9 +294,10 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
       offset += text.length + 2;
       return moved;
     });
+    const tau: UserTau = { letters, handoff: true, note: [noteAt, noteAt + note.length], ...(entries.length === 0 && omitted === 0 ? {} : { users: entries, ...(omitted === 0 ? {} : { usersOmitted: omitted }) }), ...(block === "" ? {} : { brief: [usersPart.length, usersPart.length + block.length] as [number, number] }) };
     d.p = { ...kept, preset: to, segment: { seq: d.p.segment.seq + 1, memoryView, ...(contextView === "" ? {} : { contextView }) } };
     d.seg = [];
-    push(d, userMessage(head + brief + carried, images, true, d.env.now, { letters, handoff: true, ...(block === "" ? {} : { brief: [head.length + 2, head.length + 2 + block.length] as [number, number] }) }));
+    push(d, userMessage(prefix + head + carried, images, true, d.env.now, tau, MESSAGE_MAX_BYTES + utf8Bytes(prefix)));
     // 交接已经做了：交接调用进行中到的信，标记用掉了，合并它们时不再换段。
     const { retry: _, ...clean } = turn;
     return continueTurn(d, { ...clean, queued: clean.queued.map(unmarked) });
@@ -430,14 +441,14 @@ const shifted = (metas: readonly LetterMeta[], n: number): LetterMeta[] => metas
 
 /**
  * 文本和图片成内容块：文本经 clip 成一个文本块（没有文本就不加），图片块原样接在后面。
- * `limit` 时最多留最后 IMAGES_PER_MESSAGE 张，多出的从最早的起省略，文本块末尾加一行说明；连这一行不超过 MESSAGE_MAX_BYTES。
+ * `limit` 时最多留最后 IMAGES_PER_MESSAGE 张，多出的从最早的起省略，文本块末尾加一行说明；连这一行不超过 `max`（默认 MESSAGE_MAX_BYTES）。
  */
-function fit(text: string | undefined, images: readonly ImageContent[], limit: boolean): Content[] {
+function fit(text: string | undefined, images: readonly ImageContent[], limit: boolean, max = MESSAGE_MAX_BYTES): Content[] {
   const omitted = limit ? Math.max(0, images.length - IMAGES_PER_MESSAGE) : 0;
   const kept = images.slice(omitted);
-  if (omitted === 0) return text === undefined ? kept : [{ type: "text", text: clip(text) }, ...kept];
+  if (omitted === 0) return text === undefined ? kept : [{ type: "text", text: clip(text, max) }, ...kept];
   const line = `[图片：省略了 ${omitted} 张较早的图片]`;
-  const body = text === undefined || text === "" ? line : `${clip(text, MESSAGE_MAX_BYTES - utf8Bytes(line) - 1)}\n${line}`;
+  const body = text === undefined || text === "" ? line : `${clip(text, max - utf8Bytes(line) - 1)}\n${line}`;
   return [{ type: "text", text: body }, ...kept];
 }
 
@@ -482,17 +493,17 @@ function endedNote(ended: Ended | undefined): string {
 
 /**
  * decide 写入的每条用户消息都经过这里（工具结果经 `toolResult`）：空闲时的消息、合并的排队消息、新段的第一条。
- * 没有图片时正文是字符串；有图片时是文本块加图片块。`limit`：新段的第一条，图片张数受限。
+ * 没有图片时正文是字符串；有图片时是文本块加图片块。`limit`：新段的第一条，图片张数受限。`max`：文本的字节上限，新段的第一条放宽它，让开头的两个块不被 clip 截（D116）。
  * `tau` 带上结构；文本被截过（消息文本不再以 `text` 开头）就去掉全部 `at`。
  */
-function userMessage(text: string, images: readonly ImageContent[], limit: boolean, now: number, tau?: UserTau): Message {
-  const content = images.length === 0 ? clip(text) : fit(text === "" ? undefined : text, images, limit);
+function userMessage(text: string, images: readonly ImageContent[], limit: boolean, now: number, tau?: UserTau, max = MESSAGE_MAX_BYTES): Message {
+  const content = images.length === 0 ? clip(text, max) : fit(text === "" ? undefined : text, images, limit, max);
   if (tau === undefined) return { role: "user", content, timestamp: now };
   const shown = typeof content === "string" ? content : content.find((c) => c.type === "text")?.text ?? "";
   return { role: "user", content, timestamp: now, tau: shown.startsWith(text) ? tau : { ...omitBrief(tau), letters: tau.letters.map(unlocated) } };
 }
 
-const omitBrief = ({ brief: _, ...rest }: UserTau): UserTau => rest;
+const omitBrief = ({ brief: _, note: __, ...rest }: UserTau): UserTau => rest;
 
 /** 工具结果：文本和图片都经 `fit`，图片张数受限。 */
 function toolResult(call: ToolCall, content: readonly Content[], isError: boolean, now: number, filled?: "interrupted" | "skipped"): Message {

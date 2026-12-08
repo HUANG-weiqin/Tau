@@ -136,19 +136,20 @@ export function parseUser(m) {
   /** @type {Letter[]} */
   const letters = clipped ? (tau.letters[0] ? [letterOf(tau.letters[0], text)] : []) : tau.letters.map((l) => letterOf(l, l.at ? text.slice(l.at[0], l.at[1]) : ""));
   if (tau.handoff !== true) return { note, nearText: null, handoff: null, letters, images };
-  // 换段后的第一条：说明在前，带过来的消息（有正文的信）在后。
-  const from = text.startsWith(HANDOFF_HEADER) ? HANDOFF_HEADER.length : 0;
+  // 换段后的第一条：说明在前，带过来的消息（有正文的信）在后。D116 起的第一条按 `tau.note` 取说明（它前面还有用户原话块和简略视图）；旧的第一条按旧开头切。
+  const nt = tau.note && tau.note[0] <= tau.note[1] && tau.note[1] <= text.length ? tau.note : null;
+  const from = nt ? nt[0] : text.startsWith(HANDOFF_HEADER) ? HANDOFF_HEADER.length : 0;
   // 简略视图：只用 `tau.brief` 找到这一块，原样取出，不解析里面的行。说明到它前面的空行为止。
-  const b = tau.brief && tau.brief[0] >= from && tau.brief[0] <= tau.brief[1] && tau.brief[1] <= text.length ? tau.brief : null;
+  const b = tau.brief && tau.brief[0] >= (nt ? 0 : from) && tau.brief[0] <= tau.brief[1] && tau.brief[1] <= text.length ? tau.brief : null;
   const brief = b ? text.slice(b[0], b[1]) : null;
-  const noteEnd = b ? (b[0] - 2 >= from && text.slice(b[0] - 2, b[0]) === "\n\n" ? b[0] - 2 : b[0]) : -1;
+  const noteEnd = nt ? nt[1] : b ? (b[0] - 2 >= from && text.slice(b[0] - 2, b[0]) === "\n\n" ? b[0] - 2 : b[0]) : -1;
   if (ats.length === 0) {
-    const at = b ? noteEnd : text.indexOf("\n\n" + CARRY_HEADER, from);
+    const at = nt || b ? noteEnd : text.indexOf("\n\n" + CARRY_HEADER, from);
     return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
   }
   const first = Math.min(...ats.map((a) => a[0]));
   const last = Math.max(...ats.map((a) => a[1]));
-  const at = b ? noteEnd : text.lastIndexOf("\n\n" + CARRY_HEADER, first);
+  const at = nt || b ? noteEnd : text.lastIndexOf("\n\n" + CARRY_HEADER, first);
   return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
 }
 

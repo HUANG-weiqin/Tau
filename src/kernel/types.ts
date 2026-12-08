@@ -15,6 +15,9 @@ export interface LetterMeta {
   at?: [number, number];
 }
 
+/** 用户或其他进程说的一句话（D116）。`from` 是发信进程的 ID，用户说的没有它。 */
+export interface UserEntry { seg: number; i: number; from?: string; text: string }
+
 /** `decide` 写的用户消息带的结构。消息文本：`content` 是字符串时就是它，是数组时是第一个文本块。`after` 是上一轮的结束原因（说明在正文里，不在任何 `at` 里）；`handoff` 表示新段的第一条。发给模型前去掉。 */
 export interface UserTau {
   letters: LetterMeta[];
@@ -22,6 +25,12 @@ export interface UserTau {
   handoff?: true;
   /** 新段第一条里简略视图那一块的起止位置，UTF-16，和 `at` 一样（D103）。 */
   brief?: [number, number];
+  /** 新段第一条里交接说明正文的起止位置（不含标题），UTF-16（D116）。旧格式的第一条没有它。 */
+  note?: [number, number];
+  /** 新段第一条里用户原话块的条目；块放不下或没渲染时也存，往下带直接读它（D116）。 */
+  users?: UserEntry[];
+  /** `users` 之外更早被丢掉的条数（D116）。 */
+  usersOmitted?: number;
   /** 快到换段阈值的提醒（D113）：每段最多一条，不是第一条。 */
   near?: true;
 }

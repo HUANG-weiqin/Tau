@@ -1,9 +1,9 @@
 // D103：换段时新段第一条带上旧段的简略视图。规格见 .knowledge/kb-kernel.md 的“旧段的简略视图”。
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "../../src/kernel/context.ts";
+import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, LEGACY_HANDOFF_HEADER, USERS_TITLE } from "../../src/kernel/context.ts";
 import { BRIEF_FIXED_BYTES, briefBlock, briefLines } from "../../src/kernel/brief.ts";
-import { BYTES_PER_TOKEN, handoffThreshold, HANDOFF_REQUEST_MAX_BYTES, MESSAGE_MAX_BYTES, newSegmentUsed, utf8Bytes } from "../../src/kernel/derive.ts";
+import { BYTES_PER_TOKEN, HANDOFF_REQUEST_MAX_BYTES, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, utf8Bytes } from "../../src/kernel/derive.ts";
 import { fork } from "../../src/kernel/decide.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Letter, Message } from "../../src/kernel/types.ts";
@@ -32,41 +32,48 @@ function bash(w: World, command: string, out = "ok"): void {
   toolDone(w, out);
 }
 
-const firstOf = (w: World): { text: string; tau: { letters: { at?: [number, number] }[]; brief?: [number, number] } } => {
-  const m = current(w)[0]! as Message & { tau?: never };
-  return { text: textOf(m), tau: (m as unknown as { tau: { letters: { at?: [number, number] }[]; brief?: [number, number] } }).tau };
+type FirstTau = { letters: { at?: [number, number] }[]; brief?: [number, number]; note?: [number, number] };
+const firstOf = (w: World): { text: string; tau: FirstTau } => {
+  const m = current(w)[0]!;
+  return { text: textOf(m), tau: (m as unknown as { tau: FirstTau }).tau };
 };
 
 /** 第一条里的简略视图那一块的内容行（以 [ 开头）。 */
+/** 第一条里两个块（用户原话块、简略视图）的字节数：它们不占第一条的上限（D116）。 */
+const prefixBytes = (text: string, tau: FirstTau): number => utf8Bytes(text.slice(0, tau.note![0] - HANDOFF_HEADER.length));
 const linesOf = (text: string): string[] => text.split("\n").filter((l) => l.startsWith("["));
 
 describe("D103 简略视图：位置", () => {
-  test("交接说明之后、CARRY_HEADER 之前，tau.brief 框住 BRIEF_HEADER 到 BRIEF_END", () => {
+  test("用户原话块之后、交接说明之前、CARRY_HEADER 之前，tau.brief 框住 BRIEF_HEADER 到 BRIEF_END；tau.note 框住说明正文", () => {
     const w = world(P);
     feed(w, userInput("做重构"));
     reply(w, assistant({ usage: 1000, text: "好" }));
     feed(w, letterInput(marked("稍后处理这个")));
     reply(w, assistant({ usage: 1000, text: "说明一" }));
     const { text, tau } = firstOf(w);
-    assert.ok(text.startsWith(HANDOFF_HEADER + "说明一\n\n" + BRIEF_HEADER));
+    assert.ok(text.startsWith(USERS_TITLE), "第一块是用户的原话");
     const [a, b] = tau.brief!;
-    assert.equal(a, (HANDOFF_HEADER + "说明一\n\n").length);
+    assert.equal(a, text.indexOf(BRIEF_HEADER));
     assert.ok(text.slice(a, b).startsWith(BRIEF_HEADER));
     assert.ok(text.slice(a, b).endsWith(BRIEF_END));
-    assert.equal(text.slice(b, b + 2 + CARRY_HEADER.length), "\n\n" + CARRY_HEADER);
+    assert.equal(text.slice(b, b + 2 + HANDOFF_HEADER.length), "\n\n" + HANDOFF_HEADER);
+    assert.equal(text.slice(...tau.note!), "说明一");
+    assert.equal(text.slice(tau.note![1], tau.note![1] + 2 + CARRY_HEADER.length), "\n\n" + CARRY_HEADER);
+    assert.ok(text.endsWith("\n\n" + HANDOFF_FINAL));
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "稍后处理这个");
-    assert.ok(text.slice(a, b).includes("[1:0] 用户：做重构"));
+    assert.ok(text.slice(a, b).includes("[1:0] 用户：（原文见上）"));
+    assert.ok(text.slice(0, a).includes("[1:0] 用户：做重构"));
     assert.ok(text.slice(a, b).includes("[1:1] 回复：好"));
   });
 
-  test("没有带过去的信时，这一块在说明后面，tau 有 brief", () => {
+  test("没有带过去的信时，这一块在说明前面，tau 有 brief 和 note", () => {
     const w = world(P);
     feed(w, userInput("任务"));
     handoff(w, "说明");
     const { text, tau } = firstOf(w);
-    assert.equal(text.slice(tau.brief![1]), "");
-    assert.ok(text.endsWith(BRIEF_END));
+    assert.equal(text.slice(tau.brief![1]), "\n\n" + HANDOFF_HEADER + "说明\n\n" + HANDOFF_FINAL);
+    assert.equal(text.slice(...tau.note!), "说明");
   });
 });
 
@@ -77,7 +84,7 @@ describe("D103 简略视图：预算", () => {
     const w = world(P);
     feed(w, userInput("你好"));
     reply(w, assistant({ usage: 1000, text: "好" }));
-    const n = total - utf8Bytes(HANDOFF_HEADER + "说明") - carriedOverhead;
+    const n = total - utf8Bytes(HANDOFF_HEADER + "说明") - carriedOverhead - utf8Bytes("\n\n" + HANDOFF_FINAL);
     feed(w, letterInput(marked("x".repeat(n))));
     reply(w, assistant({ usage: 1000, text: "说明" }));
     return w;
@@ -87,7 +94,7 @@ describe("D103 简略视图：预算", () => {
     const w = withCarried(MESSAGE_MAX_BYTES - BRIEF_FIXED_BYTES - 400);
     const { text, tau } = firstOf(w);
     assert.ok(tau.brief, "有这一块");
-    assert.ok(utf8Bytes(text) <= MESSAGE_MAX_BYTES);
+    assert.ok(utf8Bytes(text) <= MESSAGE_MAX_BYTES + prefixBytes(text, tau));
     assert.ok(!text.includes("中间省略"));
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "x".repeat(at[1] - at[0]));
@@ -112,7 +119,7 @@ describe("D103 简略视图：预算", () => {
     feed(w, letterInput(marked("尾")));
     reply(w, assistant({ usage: 1000, text: note }));
     const { text, tau } = firstOf(w);
-    assert.ok(utf8Bytes(text) <= MESSAGE_MAX_BYTES);
+    assert.ok(utf8Bytes(text) <= MESSAGE_MAX_BYTES + prefixBytes(text, tau));
     assert.ok(!text.includes("中间省略"));
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "尾");
@@ -126,9 +133,10 @@ describe("D103 简略视图：预算", () => {
     for (let i = 0; i < 200; i++) bash(w, `echo ${i} ${"y".repeat(90)}`);
     handoff(w, note);
     const { text, tau } = firstOf(w);
-    const probe: Message = { role: "user", content: HANDOFF_HEADER + note, timestamp: 0 };
+    // 除了简略视图，第一条的其余部分（用户原话块、说明、最后一行）先算；简略视图取剩下空间的一半。
+    const probe: Message = { role: "user", content: text.slice(0, tau.brief![0]) + text.slice(tau.brief![1] + 2), timestamp: 0 };
     const { used } = newSegmentUsed(w.p, "", probe);
-    const half = Math.floor((handoffThreshold(small) - used) / 2) * BYTES_PER_TOKEN;
+    const half = Math.floor((nearLine(small) - used) / 2) * BYTES_PER_TOKEN;
     const block = text.slice(tau.brief![0], tau.brief![1]);
     const whole = utf8Bytes("\n\n" + block);
     assert.ok(half < 16 * 1024, "这一项是最小的");
@@ -143,10 +151,10 @@ describe("D103 简略视图：预算", () => {
     feed(w, userInput("任务"));
     for (let i = 0; i < 20; i++) bash(w, `echo ${i}`);
     const proc = w.p;
-    const usedFor = (n: number) => newSegmentUsed(proc, "", { role: "user", content: HANDOFF_HEADER + "说".repeat(n), timestamp: 0 }).used;
+    const usedFor = (n: number) => newSegmentUsed(proc, "", { role: "user", content: HANDOFF_HEADER + "说".repeat(n) + "\n\n" + HANDOFF_FINAL, timestamp: 0 }).used;
     let n = 1;
-    while (usedFor(n + 1) < handoffThreshold(small) - 60) n++;
-    const half = Math.floor((handoffThreshold(small) - usedFor(n)) / 2) * BYTES_PER_TOKEN;
+    while (usedFor(n + 1) < nearLine(small) - 60) n++;
+    const half = Math.floor((nearLine(small) - usedFor(n)) / 2) * BYTES_PER_TOKEN;
     assert.ok(half < BRIEF_FIXED_BYTES + 20, `半数 ${half} 放不下固定文字加一行`);
     handoff(w, "说".repeat(n));
     const { text, tau } = firstOf(w);
@@ -298,13 +306,13 @@ const thinkPart = (line: string): string => /推理：(.*?)(?: 助手：| → |$
 describe("D114 简略视图：助手行", () => {
   test("带调用的消息：思考、助手、调用依次写在一行里", () => {
     const seg = [user("任务"), assistant({ usage: 1, thinking: "先看\n日志", text: "我来看", calls: [call("c", "bash", { command: "ls" })] }), toolRes("bash", "ok")];
-    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] 推理：先看 日志 助手：我来看 → bash ls"]);
+    assert.deepEqual(linesFor(seg), ["[1:0] 用户：（原文见上）", "[1:1] 推理：先看 日志 助手：我来看 → bash ls"]);
   });
 
   test("没有的部分不写；回复写“回复：”，不写思考；没有文字不出行；redacted 的思考不要", () => {
     const redacted = { ...assistant({ usage: 1, calls: [call("c", "bash", { command: "ls" })] }), content: [{ type: "thinking" as const, thinking: "秘密", redacted: true }, call("c", "bash", { command: "ls" })] };
     const seg = [user("任务"), redacted, toolRes("bash", "ok"), assistant({ usage: 1, thinking: "不该出现", text: "做完了" }), assistant({ usage: 1, thinking: "只有思考" })];
-    assert.deepEqual(linesFor(seg), ["[1:0] 用户：任务", "[1:1] → bash ls", "[1:3] 回复：做完了"]);
+    assert.deepEqual(linesFor(seg), ["[1:0] 用户：（原文见上）", "[1:1] → bash ls", "[1:3] 回复：做完了"]);
   });
 
   test("加密的思考：密文只在签名里，不进视图，也不占“最近的”名额", () => {
@@ -384,7 +392,7 @@ describe("D114 简略视图：助手行", () => {
 
   test("D115 往下带：升级前写的“思考：”行来源不明，整行丢掉计进省略的行数；“推理：”行照带，也照截", () => {
     const old = ["[1:1] 思考：先回顾 助手：上一轮说… → bash npm test", "[1:3] 思考：" + "字".repeat(80) + " → 看完… 助手：旁白 → bash ls", `[1:5] 推理：${"字".repeat(200)} → bash ls`, "[1:7] → bash ls"];
-    const text = [HANDOFF_HEADER + "说明", "", BRIEF_HEADER, "（放不下，省略了 2 行。）", ...old, BRIEF_END].join("\n");
+    const text = [LEGACY_HANDOFF_HEADER + "说明", "", BRIEF_HEADER, "（放不下，省略了 2 行。）", ...old, BRIEF_END].join("\n");
     const a = text.indexOf(BRIEF_HEADER);
     const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true, brief: [a, text.length] } };
     const { lines, omitted } = briefLines([first], 1, 2, P, 16_000);
@@ -492,6 +500,30 @@ describe("D114 简略视图：取法", () => {
   });
 });
 
-test("HANDOFF_REQUEST_MAX_BYTES 是 671", () => {
-  assert.equal(HANDOFF_REQUEST_MAX_BYTES, 671);
+test("HANDOFF_REQUEST_MAX_BYTES 是 618", () => {
+  assert.equal(HANDOFF_REQUEST_MAX_BYTES, 618);
+});
+
+describe("D116 往下带：新旧两种第一条", () => {
+  test("新格式：说明按 tau.note 取，简略视图那一块的行往下带，用户原话块不出行；人的话写“原文见上”，后台任务的信照旧", () => {
+    const users = [USERS_TITLE, "[1:0] 用户：原话一"].join("\n");
+    const brief = [BRIEF_HEADER, "（放不下，省略了 1 行。）", "[1:0] 用户：（原文见上）", "[1:2] → bash ls", BRIEF_END].join("\n");
+    const text = [users, "", brief, "", HANDOFF_HEADER + "新说明", "", HANDOFF_FINAL].join("\n");
+    const a = text.indexOf(BRIEF_HEADER);
+    const n = text.indexOf("新说明");
+    const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true, brief: [a, a + brief.length], note: [n, n + 3] } };
+    const bg = "[后台任务 abc123] 退出码 0\nlog：x.txt";
+    const seg = [first, user("二段的话"), user(bg)];
+    const { lines, omitted } = briefLines(seg, seg.length, 2, P, 16_000);
+    assert.deepEqual(lines, ["[1:0] 用户：（原文见上）", "[1:2] → bash ls", "[2:0] 交接说明：新说明", "[2:1] 用户：（原文见上）", "[2:2] [后台任务 abc123] 退出码 0"]);
+    assert.equal(omitted, 1);
+  });
+
+  test("新格式的第一条被 clip 截过、note 和 brief 都丢了：只留开头一行，不把原话块当说明", () => {
+    const text = [USERS_TITLE, "[1:0] 用户：原话一"].join("\n");
+    const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true } };
+    const { lines } = briefLines([first], 1, 2, P, 16_000);
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0]!.startsWith("[2:0] 交接说明：【用户的原话】"));
+  });
 });

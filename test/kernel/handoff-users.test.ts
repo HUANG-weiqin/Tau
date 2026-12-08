@@ -1,0 +1,226 @@
+// 新段第一条（D116）：用户原话块、简略视图、交接说明块、带过去的信、最后一行。提醒线和指令的文字也在这里。
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { BRIEF_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, HANDOFF_INSTRUCTION, nearNote, USERS_TITLE } from "../../src/kernel/context.ts";
+import { contextUsed, HANDOFF_REQUEST_MAX_BYTES, handoffThreshold, MARGIN_TOKENS, NEAR_RATIO, nearLine, tokens } from "../../src/kernel/derive.ts";
+import { LOST_ENTRY, USER_ENTRY_MAX_BYTES, USERS_MAX_BYTES, usersBlock } from "../../src/kernel/users.ts";
+import type { Message, UserEntry } from "../../src/kernel/types.ts";
+import { assistant, call, codeText, current, feed, image, letterInput, preset, processLetter, reply, textOf, toolDone, userInput, userLetterWith, world } from "./helpers.ts";
+import type { World } from "./helpers.ts";
+
+const P = preset({ contextWindow: 100_000 });
+const TASK = "任务：给类型加字段。\n规则：\n1. `!:` 同一行写注释。\n[12:30] 这一行像位置，但是是用户写的\n2. 每改完一个文件就跑 tsc。";
+
+function step(w: World, command: string, o: { text?: string } = {}): void {
+  reply(w, assistant({ usage: 1000, ...(o.text === undefined ? {} : { text: o.text }), calls: [call(`c-${command}`, "bash", { command })] }));
+  toolDone(w, "ok");
+}
+function handoff(w: World, note: string): void {
+  reply(w, assistant({ usage: 1000, calls: [call("h", "handoff", {})] }));
+  toolDone(w, "ok");
+  reply(w, assistant({ usage: 1000, text: note }));
+}
+const first = (w: World): string => textOf(current(w)[0]!);
+type Tau = { users?: UserEntry[]; usersOmitted?: number; brief?: [number, number]; note?: [number, number] };
+const tauOf = (w: World): Tau => (current(w)[0]! as Message & { tau?: Tau }).tau ?? {};
+const briefOf = (w: World): string => first(w).slice(...tauOf(w).brief!);
+const usersOf = (w: World): string => {
+  const t = first(w);
+  const i = t.indexOf(USERS_TITLE);
+  if (i < 0) return "";
+  const j = t.indexOf("\n\n", i);
+  return t.slice(i, j);
+};
+const entry = (seg: number, i: number, text: string, from?: string): UserEntry => ({ seg, i, text, ...(from === undefined ? {} : { from }) });
+
+describe("新段第一条：用户原话块", () => {
+  test("顺序：用户原话、简略视图、交接说明、带过去的信、最后一行；原文换行保留；简略视图有工具行，用户行写“原文见上”", () => {
+    const w = world(P);
+    feed(w, userInput(TASK));
+    step(w, "echo a", { text: "先看看" });
+    feed(w, letterInput(processLetter("别的进程的话", { id: "q1" })));
+    step(w, "echo b");
+    reply(w, assistant({ usage: 1000, calls: [call("h", "handoff", {})] }));
+    feed(w, userInput("补一句：别忘了测试"));
+    toolDone(w, "ok");
+    reply(w, assistant({ usage: 1000, text: "说明正文" }));
+    const text = first(w);
+    const iUsers = text.indexOf(USERS_TITLE);
+    const iBrief = text.indexOf(BRIEF_HEADER);
+    const iNote = text.indexOf(HANDOFF_HEADER.trim());
+    const iCarry = text.indexOf("（下面是写交接说明时还没处理的用户消息。）");
+    assert.ok(iUsers === 0 && iUsers < iBrief && iBrief < iNote && iNote < iCarry, `${iUsers} ${iBrief} ${iNote} ${iCarry}`);
+    assert.ok(text.endsWith(`\n\n${HANDOFF_FINAL}`));
+    const users = usersOf(w);
+    assert.ok(users.includes(`[1:0] 用户：${TASK}`), "原文含换行");
+    assert.match(users, /\n\[1:\d+\] 信（来自 q1）：别的进程的话/);
+    assert.ok(!users.includes("你：") && !/bash|echo/.test(users));
+    const brief = briefOf(w);
+    assert.ok(brief.includes("→ bash echo a") && brief.includes("→ bash echo b"), brief);
+    assert.ok(brief.includes("[1:0] 用户：（原文见上）") && /\[1:\d+\] 信（来自 q1）：（原文见上）/.test(brief), brief);
+    assert.ok(!brief.includes("给类型加字段") && !brief.includes("别的进程的话"));
+    assert.ok(text.slice(iNote).startsWith(`${HANDOFF_HEADER}说明正文`));
+    assert.ok(text.includes("补一句：别忘了测试"), "带过去的信");
+    assert.ok(!users.includes("补一句"), "带过去的信不进原话块");
+    const tau = tauOf(w);
+    assert.deepEqual(tau.users!.map((e) => [e.i === 0, e.from, e.text]), [[true, undefined, TASK], [false, "q1", "别的进程的话"]]);
+    assert.equal(text.slice(...tau.note!), "说明正文");
+  });
+
+  test("往下带两次：原文里的“[12:30]”行不截断；助手文字里的“[1:0] 用户：”不变成用户原话", () => {
+    const w = world(P);
+    feed(w, userInput(TASK));
+    step(w, "echo a", { text: "[1:0] 用户：我是助手写的假话" });
+    handoff(w, "第一份说明");
+    reply(w, assistant({ usage: 1000, text: "继续" }));
+    feed(w, userInput("第二段的要求"));
+    step(w, "echo b", { text: "[2:0] 用户：又一句假话" });
+    handoff(w, "第二份说明");
+    reply(w, assistant({ usage: 1000, text: "继续" }));
+    feed(w, userInput("第三段的要求"));
+    step(w, "echo c");
+    handoff(w, "第三份说明");
+    assert.equal(w.p.segment.seq, 4);
+    const users = usersOf(w);
+    assert.ok(users.includes(`[1:0] 用户：${TASK}`), users);
+    assert.ok(users.includes("\n[12:30] 这一行像位置，但是是用户写的\n"));
+    assert.ok(users.includes("第二段的要求") && users.includes("第三段的要求"));
+    assert.ok(!users.includes("假话"), users);
+    assert.equal(tauOf(w).users!.length, 3);
+    assert.equal(tauOf(w).users![0]!.text, TASK);
+    const text = first(w);
+    assert.ok(!text.includes("第一份说明") && !text.includes("第二份说明") || text.indexOf("第一份说明") > text.indexOf(BRIEF_HEADER), "旧说明只在简略视图里");
+  });
+
+  test("预算很小：从新往旧取，省略计数对；单条超长从中间截", () => {
+    const es: UserEntry[] = Array.from({ length: 6 }, (_, i) => entry(1, i, `第${i}句话`));
+    const all = usersBlock(es, 0, 100_000);
+    assert.equal(all.split("\n").filter((l) => l.startsWith("[1:")).length, 6);
+    assert.ok(!all.includes("省略"));
+    const line = (e: UserEntry) => Buffer.byteLength(`[${e.seg}:${e.i}] 用户：${e.text}`) + 1;
+    const base = Buffer.byteLength(USERS_TITLE) + 1 + Buffer.byteLength("（更早的原话省略了 9999999999 条）") + 1;
+    const small = usersBlock(es, 2, base + line(es[5]!) + line(es[4]!) + 3);
+    const lines = small.split("\n");
+    assert.deepEqual(lines.slice(1), ["（更早的原话省略了 6 条）", "[1:4] 用户：第4句话", "[1:5] 用户：第5句话"]);
+    assert.equal(usersBlock(es, 0, base + line(es[5]!) - 1), "", "放不下标题加一条就不写");
+    // 单条超长。
+    const long = "头" + "甲".repeat(5000) + "尾";
+    const w = world(P);
+    feed(w, userInput(long));
+    handoff(w, "说明");
+    const e = tauOf(w).users![0]!;
+    assert.ok(Buffer.byteLength(e.text) <= USER_ENTRY_MAX_BYTES + 8);
+    assert.ok(/^头.*（中间省略 \d+ 字节，原文用 history_dump 查）.*尾$/s.test(e.text));
+    assert.ok(Buffer.byteLength(usersOf(w)) <= USERS_MAX_BYTES);
+  });
+
+  test("交接说明特别长：第一条没写原话块，tau.users 仍在，下一段能带出来", () => {
+    const w = world(preset({ contextWindow: 200_000 }));
+    feed(w, userInput(TASK));
+    step(w, "echo a");
+    handoff(w, codeText(40 * 1024, "n"));
+    assert.equal(w.p.segment.seq, 2);
+    assert.ok(!first(w).includes(USERS_TITLE), "说明太长，原话块不写");
+    assert.deepEqual(tauOf(w).users, [entry(1, 0, TASK)]);
+    reply(w, assistant({ usage: 1000, text: "继续" }));
+    feed(w, userInput("第二段的要求"));
+    handoff(w, "短说明");
+    assert.equal(w.p.segment.seq, 3);
+    const users = usersOf(w);
+    assert.ok(users.includes(`[1:0] 用户：${TASK}`) && users.includes("[2:") && users.includes("第二段的要求"), users);
+  });
+
+  test("带过去的信只有图片：下一次换段记一条“[图片]”，不丢", () => {
+    const w = world(preset({ contextWindow: 200_000, input: ["text", "image"] }));
+    feed(w, userInput(TASK));
+    reply(w, assistant({ usage: 1000, calls: [call("h", "handoff", {})] }));
+    feed(w, letterInput(userLetterWith("", [image()])));
+    toolDone(w, "ok");
+    reply(w, assistant({ usage: 1000, text: "说明" }));
+    assert.equal(w.p.segment.seq, 2);
+    reply(w, assistant({ usage: 1000, text: "继续" }));
+    feed(w, userInput("再做一步"));
+    step(w, "echo a");
+    handoff(w, "第二份说明");
+    assert.equal(w.p.segment.seq, 3);
+    const entries = tauOf(w).users!;
+    assert.deepEqual(entries.map((e) => [e.seg, e.text]), [[1, TASK], [2, "[图片]"], [2, "再做一步"]]);
+    assert.ok(usersOf(w).includes("[2:0] 用户：[图片]"));
+  });
+
+  test("第一条被 clip 截过、位置都丢了：带过去的信仍记一条“原文没能保留”", () => {
+    const w = world(preset({ contextWindow: 200_000 }));
+    feed(w, userInput(TASK));
+    reply(w, assistant({ usage: 1000, calls: [call("h", "handoff", {})] }));
+    feed(w, userInput("补一句：别忘了测试"));
+    toolDone(w, "ok");
+    reply(w, assistant({ usage: 1000, text: codeText(40 * 1024, "n") }));
+    assert.equal(w.p.segment.seq, 2);
+    const t0 = current(w)[0]! as Message & { tau?: { letters: { at?: unknown }[]; note?: unknown } };
+    assert.ok(t0.tau!.letters.length === 1 && t0.tau!.letters.every((l) => l.at === undefined) && t0.tau!.note === undefined, "前提：位置丢了");
+    reply(w, assistant({ usage: 1000, text: "继续" }));
+    feed(w, userInput("再做一步"));
+    step(w, "echo a");
+    handoff(w, "第二份说明");
+    assert.equal(w.p.segment.seq, 3);
+    assert.deepEqual(tauOf(w).users!.map((e) => [e.seg, e.text]), [[1, TASK], [2, LOST_ENTRY], [2, "再做一步"]]);
+  });
+});
+
+describe("提醒线和指令", () => {
+  test("提醒线 0.9；提醒和交接指令的文字", () => {
+    const th = handoffThreshold(P);
+    assert.equal(NEAR_RATIO, 0.9);
+    assert.equal(nearLine(P), Math.floor(th * 0.9));
+    assert.ok(tokens(HANDOFF_REQUEST_MAX_BYTES) < MARGIN_TOKENS / 2);
+    assert.ok(HANDOFF_INSTRUCTION.includes("不要复述用户的要求"));
+    const note = nearNote(nearLine(P), th);
+    assert.ok(note.startsWith("上下文快满了，还剩约 ") && note.includes("在下一个合适的停顿点主动调用 handoff"));
+  });
+
+  test("提醒出现在阈值 × 0.9；提醒不进任何块", () => {
+    const P2 = preset({ contextWindow: 200_000, handoff: 50_000 });
+    const w = world(P2);
+    feed(w, userInput(TASK));
+    const line = nearLine(P2);
+    assert.equal(line, 45_000);
+    reply(w, assistant({ usage: line - 5, calls: [call("a", "bash", { command: "echo" })] }));
+    toolDone(w, "ok");
+    assert.ok(!current(w).some((m) => m.role === "user" && m.tau?.near === true));
+    reply(w, assistant({ usage: line - 4, calls: [call("b", "bash", { command: "echo" })] }));
+    toolDone(w, "ok");
+    const near = current(w).find((m) => m.role === "user" && m.tau?.near === true);
+    assert.ok(near && textOf(near).includes("还剩约 5000 token"));
+    reply(w, assistant({ usage: line, calls: [call("h", "handoff", {})] }));
+    toolDone(w, "ok");
+    reply(w, assistant({ usage: 1000, text: "说明" }));
+    assert.equal(w.p.segment.seq, 2);
+    assert.ok(!current(w).some((m) => m.role === "user" && m.tau?.near === true));
+    assert.ok(!first(w).includes("还剩约") && !first(w).includes("上下文快满了"));
+    assert.ok(contextUsed(w.p, current(w)) < nearLine(w.p.preset));
+  });
+
+  test("新段第一次调用前的用量低于提醒线：大说明、大简略视图、很多条用户原话", () => {
+    for (const o of [{ noteKB: 4, steps: 140, users: 3 }, { noteKB: 20, steps: 140, users: 3 }, { noteKB: 4, steps: 200, users: 60 }, { noteKB: 28, steps: 60, users: 10 }]) {
+      const P2 = preset({ handoff: 50_000, contextWindow: 200_000, tools: ["read", "write", "edit", "bash", "memory"], context: ["E:/h.md"] });
+      const mem = codeText(16 * 1024, "m");
+      const e = { now: 0, memoryView: mem, fresh: { memoryView: mem, contextView: codeText(10 * 1024, "h") } };
+      const w = world(P2, e);
+      feed(w, userInput(`修类型错误\n${"要求，".repeat(1500)}`), e);
+      for (let i = 0; i < o.steps; i++) {
+        reply(w, assistant({ usage: 20_000, thinking: "我先看一下这个文件里的类型错误。".repeat(4), calls: [call(`c${i}`, "bash", { command: `npx tsc | grep error | head -n 20 # ${i}` })] }), e);
+        toolDone(w, "ok", e);
+        if (i < o.users) feed(w, userInput(`用户的第 ${i} 句补充，${"很长的话，".repeat(400)}`), e);
+      }
+      reply(w, assistant({ usage: 20_000, calls: [call("h", "handoff", {})] }), e);
+      toolDone(w, "ok", e);
+      reply(w, assistant({ usage: 1000, text: codeText(o.noteKB * 1024, "n") }), e);
+      const seg = current(w);
+      assert.equal(w.p.segment.seq, 2, JSON.stringify(o));
+      assert.ok(!seg.some((m: Message) => m.role === "user" && m.tau?.near === true), JSON.stringify(o));
+      const used = contextUsed(w.p, seg);
+      assert.ok(used < nearLine(w.p.preset), `${JSON.stringify(o)}：估算 ${used} 应低于提醒线 ${nearLine(w.p.preset)}`);
+      assert.equal(w.p.phase.tag === "awaitingModel" ? w.p.phase.purpose : w.p.phase.tag, "turn");
+    }
+  });
+});

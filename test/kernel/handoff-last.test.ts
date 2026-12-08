@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HANDOFF_HEADER } from "../../src/kernel/context.ts";
-import { assistant, call, current, feed, preset, reply, textOf, toolDone, userInput, world } from "./helpers.ts";
+import { assistant, call, current, feed, plainText, preset, reply, toolDone, userInput, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
 
 const summary = "目标：重构 X 模块。已完成 a、b。试过把 c 并进 a，循环依赖，放弃。下一步 d。";
@@ -15,7 +15,7 @@ function atHandoff(): World {
   assert.ok(w.p.phase.tag === "awaitingModel" && w.p.phase.purpose === "handoff");
   return w;
 }
-const first = (w: World) => textOf(current(w)[0]!);
+const first = (w: World) => plainText(current(w)[0]!);
 const retryOf = (w: World) => (w.p.phase.tag === "awaitingModel" ? w.p.phase.turn.retry : undefined);
 
 test("说明写在 handoff 的参数里：前两次照旧重发，第三次收下正文加参数", () => {
@@ -75,7 +75,7 @@ test("handoff 的参数是 null 或字符串：第三次不抛错，只收文字
     const w = atHandoff();
     for (let i = 0; i < 3; i++) reply(w, assistant({ usage: 31_500, stopReason: "toolUse", text: "说明", calls: [{ type: "toolCall", id: "h", name: "handoff", arguments: args as never }] }));
     assert.equal(w.p.segment.seq, 2);
-    assert.ok(first(w).startsWith(`${HANDOFF_HEADER}说明\n\n`), JSON.stringify(first(w).slice(0, 60)));
+    assert.equal(first(w), `${HANDOFF_HEADER}说明`);
   }
 });
 

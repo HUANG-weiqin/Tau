@@ -1,5 +1,5 @@
 // 旧段的简略视图（D103、D114）：把刚结束的一段渲染成行：助手消息一行（明文来源的推理、文字、调用；加密来源的思考不写，D115），成功的库外工具结果不出行。纯函数，规格见 .knowledge/kb-kernel.md。
-import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, HANDOFF_HEADER } from "./context.ts";
+import { BRIEF_END, BRIEF_HEADER, CARRY_HEADER, LEGACY_HANDOFF_HEADER } from "./context.ts";
 import { briefOf, utf8Bytes } from "./derive.ts";
 import { findBuiltin, findTool } from "./tools.ts";
 import type { Content, Message, PresetSnapshot, ToolCall } from "./types.ts";
@@ -27,6 +27,10 @@ const PRIORITY = /^\[\d+:\d+\] (用户：|信（|交接说明：)/;
 const REPLY = /^\[\d+:\d+\] 回复：/;
 /** 后台任务的信：第一行是它，第二行是 `log：` 路径。 */
 const BG_DONE = /^\[后台任务 [0-9a-f]{6}\] 退出码 -?\d+$/;
+/** 后台任务的退出通知：不算人的话。 */
+export const isNotice = (body: string): boolean => BG_DONE.test(body.split("\n", 1)[0]!);
+/** 人的话的行不写原文，原文在新段第一条的用户原话块里（D116）。 */
+const SEE_ABOVE = "（原文见上）";
 type Assistant = Extract<Message, { role: "assistant" }>;
 
 /** 超长时取开头一半和结尾一半，中间写 ` … `。 */
@@ -93,7 +97,8 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
     sum += cost;
     recent.add(i);
   }
-  const letterBody = (prefix: string, body: string) => (BG_DONE.test(body.split("\n", 1)[0]!) ? body.replace(/^([^\n]*)\nlog：[^\n]*/, "$1") : prefix + body);
+  // 用户和信的行写“（原文见上）”；后台任务的信照旧，去掉 log 那一行。
+  const human = (i: number, prefix: string, body: string): void => void add(i, isNotice(body) ? body.replace(/^([^\n]*)\nlog：[^\n]*/, "$1") : prefix + SEE_ABOVE);
   for (let i = 0; i < end; i++) {
     const m = seg[i]!;
     if (m.role === "assistant") {
@@ -112,7 +117,11 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
       if (m.tau?.near === true) continue;
       const text = textOf(m);
       const letters = (m.tau?.letters ?? []).filter((l) => l.at !== undefined);
-      if (m.tau?.handoff === true && text.startsWith(HANDOFF_HEADER)) {
+      const note = m.tau?.note;
+      if (m.tau?.handoff === true && note === undefined && !text.startsWith(LEGACY_HANDOFF_HEADER)) {
+        // 新格式的第一条被 clip 截过，位置丢了：只留开头一行。
+        add(i, `交接说明：${text}`);
+      } else if (m.tau?.handoff === true) {
         const brief = m.tau.brief;
         if (brief !== undefined && seq > 1) {
           for (const l of text.slice(brief[0], brief[1]).split("\n")) {
@@ -121,15 +130,19 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
             else omitted += Number(/省略了 (\d+) 行/.exec(l)?.[1] ?? 0);
           }
         }
-        const carry = text.indexOf(`\n\n${CARRY_HEADER}`, HANDOFF_HEADER.length);
-        add(i, `交接说明：${text.slice(HANDOFF_HEADER.length, brief === undefined ? (carry < 0 ? text.length : carry) : brief[0] - 2)}`);
+        if (note !== undefined) add(i, `交接说明：${text.slice(note[0], note[1])}`);
+        else {
+          // D116 以前的第一条：说明在开头之后，到简略视图或带过来的信之前。
+          const carry = text.indexOf(`\n\n${CARRY_HEADER}`, LEGACY_HANDOFF_HEADER.length);
+          add(i, `交接说明：${text.slice(LEGACY_HANDOFF_HEADER.length, brief === undefined ? (carry < 0 ? text.length : carry) : brief[0] - 2)}`);
+        }
       } else if (letters.length === 0) {
-        add(i, letterBody("用户：", blocks(m).map((c) => (c.type === "text" ? c.text : "[图片]")).join(" ")));
+        human(i, "用户：", blocks(m).map((c) => (c.type === "text" ? c.text : "[图片]")).join(" "));
       }
       const image = blocks(m).some((c) => c.type === "image");
       for (const l of letters) {
         const body = text.slice(l.at![0], l.at![1]) || (image ? "[图片]" : "");
-        add(i, letterBody(l.from.kind === "user" ? "用户：" : `信（来自 ${l.from.id}）：`, body));
+        human(i, l.from.kind === "user" ? "用户：" : `信（来自 ${l.from.id}）：`, body);
       }
     }
   }
