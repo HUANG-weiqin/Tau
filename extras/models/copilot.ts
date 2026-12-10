@@ -130,9 +130,11 @@ export function buildEntry(item: Obj, catalog: readonly Model<Api>[]): Obj | und
   const limits = obj(caps.limits);
   const supports = obj(caps.supports);
   const tokenPrices = obj(obj(item.billing).token_prices);
-  // 账号能收的提示词上限：两个来源里有的取小的。窗口比它大，交接请求本身就超限，进程会卡住。都没有才用总窗口。
-  const prompts = [posInt(obj(tokenPrices.default).max_prompt_tokens), posInt(limits.max_prompt_tokens)].filter((n): n is number => n !== undefined);
-  const window = prompts.length > 0 ? Math.min(...prompts) : posInt(limits.max_context_window_tokens);
+  // 账号能收的提示词上限。窗口比它大，交接请求本身就超限，进程会卡住。照官方插件：有长上下文档，取这一档的上限和总窗口里有的取小的；
+  // 便宜档（`default`）的上限只是计价的分界，超过了整次请求按长上下文价算，不报错，不当上限。想留在便宜档，预设写 `handoff`。
+  // 没有长上下文档：`limits.max_prompt_tokens`，没有才用总窗口。
+  const extended = isObj(tokenPrices.long_context) ? [posInt(obj(tokenPrices.long_context).max_prompt_tokens), posInt(limits.max_context_window_tokens)].filter((n): n is number => n !== undefined) : [];
+  const window = extended.length > 0 ? Math.min(...extended) : (posInt(limits.max_prompt_tokens) ?? posInt(limits.max_context_window_tokens));
   const maxTokens = posInt(limits.max_output_tokens);
   const vision = supports.vision === true || isObj(limits.vision) ? true : supports.vision === false ? false : undefined;
 

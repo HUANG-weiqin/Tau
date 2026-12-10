@@ -106,15 +106,23 @@ test("模板：响应没写的字段保留模板的；看图写了才改", () =>
   assert.deepEqual(buildEntry({ id: "gpt-6-sol", capabilities: { supports: { vision: false } } }, catalog)!.input, ["text"]);
 });
 
-test("窗口：分档价格的 max_prompt_tokens 和 limits.max_prompt_tokens 有的取小的，都没有才用 max_context_window_tokens", () => {
+test("窗口：有长上下文档，取这一档的上限和 max_context_window_tokens 里有的取小的；便宜档的上限只是计价分界，不看", () => {
+  const w = (over: Obj, lim: Obj) => buildEntry(item("claude-haiku-5.5", { ...over, ...limits(lim) }), catalog)!.contextWindow;
+  const tiers = (long: Obj) => ({ billing: { token_prices: { default: { max_prompt_tokens: 100_000 }, long_context: long } } });
+  assert.equal(w(tiers({ max_prompt_tokens: 1_000_000 }), { max_prompt_tokens: 100_000, max_context_window_tokens: 1_000_000 }), 1_000_000, "Haiku 5.5：便宜档 100K，长上下文 1M，可以用到 1M");
+  assert.equal(w(tiers({ max_prompt_tokens: 1_000_000 }), { max_context_window_tokens: 900_000 }), 900_000, "总窗口更小：取总窗口");
+  assert.equal(w(tiers({ max_prompt_tokens: 800_000 }), { max_context_window_tokens: 1_000_000 }), 800_000, "长上下文档更小：取它");
+  assert.equal(w(tiers({}), { max_prompt_tokens: 100_000, max_context_window_tokens: 1_000_000 }), 1_000_000, "长上下文档没写上限：用总窗口，不用 limits.max_prompt_tokens");
+  assert.equal(w(tiers({}), { max_prompt_tokens: 100_000 }), 100_000, "长上下文档和总窗口都没有：回到 limits.max_prompt_tokens");
+  assert.equal(w(tiers({ max_prompt_tokens: "x" }), { max_context_window_tokens: 1_000_000 }), 1_000_000, "不是数字的跳过");
+});
+
+test("窗口：没有长上下文档，用 limits.max_prompt_tokens，没有才用 max_context_window_tokens", () => {
   const w = (over: Obj, lim: Obj) => buildEntry(item("claude-sonnet-5.5", { ...over, ...limits(lim) }), catalog)!.contextWindow;
-  const prices = { billing: { token_prices: { default: { max_prompt_tokens: 200_000 }, long_context: { max_prompt_tokens: 1_000_000 } } } };
-  assert.equal(w(prices, { max_prompt_tokens: 128_000, max_context_window_tokens: 1_000_000 }), 128_000, "价格档更大：取 limits 的");
-  assert.equal(w(prices, { max_prompt_tokens: 300_000, max_context_window_tokens: 1_000_000 }), 200_000, "limits 更大：取价格档的");
-  assert.equal(w(prices, { max_context_window_tokens: 1_000_000 }), 200_000, "只有价格档");
   assert.equal(w({}, { max_prompt_tokens: 128_000, max_context_window_tokens: 1_000_000 }), 128_000);
   assert.equal(w({}, { max_context_window_tokens: 300_000 }), 300_000);
-  assert.equal(w({ billing: { token_prices: { default: { max_prompt_tokens: "x" } } } }, { max_prompt_tokens: 128_000 }), 128_000, "不是数字的跳过");
+  assert.equal(w({ billing: { token_prices: { default: { max_prompt_tokens: 50_000 } } } }, { max_prompt_tokens: 128_000 }), 128_000, "只有便宜档：它的上限不看");
+  assert.equal(w({ billing: { token_prices: { long_context: "x" } } }, { max_prompt_tokens: 128_000, max_context_window_tokens: 1_000_000 }), 128_000, "长上下文档不是对象：当没有");
   assert.equal(w({}, { max_prompt_tokens: -1, max_context_window_tokens: 0.5 }), byId("claude-sonnet-5.5").contextWindow, "都不合格：保留模板的");
 });
 

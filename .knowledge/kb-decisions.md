@@ -2733,7 +2733,7 @@ fork 原来在这张表里，已进内核，见 [D49](#d49-fork-进内核)。
 - 状态：已确认（2026-11-24），改契约（第九次）。推导测试见下面“推导测试”一条。
 - 来由：
   - pi-ai 的 Copilot 目录是静态的：从 models.dev 生成，再手工修正，随 pi-ai 发版。登录和刷新令牌时，pi-ai 会拉账号的 `/models`，但只留模型 ID（`availableModelIds`），拿去过滤静态目录。目录里没有的新模型被丢掉，要等 pi-ai 发版、tau 升级（[D84](#d84-pi-ai-升级版本不再写死)）。
-  - 目录里的上下文窗口不一定是账号真正的输入上限。pi-ai 按 GitHub 的“扩展能力”表，把十个 Copilot 模型的窗口强制写成 100 万。Copilot 按账号和计价档限制 `max_prompt_tokens`，超了回 400。tau 按 `contextWindow` 算换段阈值，可能等不到换段就失败。
+  - 目录里的上下文窗口不一定是账号真正的输入上限。pi-ai 按 GitHub 的“扩展能力”表，把十个 Copilot 模型的窗口强制写成 100 万。Copilot 按账号和计价档限制 `max_prompt_tokens`，超了回 400。tau 按 `contextWindow` 算换段阈值，可能等不到换段就失败。（2026-12-10 就地改正：计价档不是上限。便宜档的 `max_prompt_tokens` 只是计价分界，超过了按长上下文价算，不回 400；官方插件有长上下文档时用总窗口。生成脚本原来取便宜档，Haiku 5.5 只剩 100K，选不到 1M。现在的取法见 [kb-extras](kb-extras.md#copilot-的模型列表)。）
   - 用户本人没订阅 Copilot，但 tau 有别的用户在用（用户 2026-11-24：“我harness有其他人用”）。用户要 Copilot 的模型列表自动更新。
 - 调研（2026-11-24，读源码和问题单）：
   - 官方 VS Code 插件（已并进 `microsoft/vscode` 的 `extensions/copilot`）、Zed、opencode 都按 `/models` 的元数据组请求，新模型不用改代码。接口看 `supported_endpoints`；思考看 `adaptive_thinking`、`min_thinking_budget`、`max_thinking_budget`、`reasoning_effort`；输入上限看 `max_prompt_tokens`，输出看 `max_output_tokens`；看图看 `supports.vision`。还写死的只剩怪癖，例如图片张数、个别模型的温度和系统消息。

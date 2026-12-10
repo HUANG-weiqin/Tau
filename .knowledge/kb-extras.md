@@ -448,7 +448,11 @@ schtasks /Create /TN "tau-backup" /SC DAILY /ST 03:30 /TR "node \"<仓库>\extra
     - Anthropic 且 `adaptive_thinking`：`compat.forceAdaptiveThinking = true`；`off: null`（响应不说能不能关，不发 `thinking: disabled`）；列出了级别时，`xhigh`、`max` 写了才算支持，值同名；没列出的 `minimal` 到 `high` 落在最近的一档上，同样近取低的。
     - Anthropic 不自适应：按预算思考，没有映射，不写 `forceAdaptiveThinking`。
     - OpenAI 两种（`openai-responses`、`openai-completions`），列出了级别时：六个级别都写，列出的值同名，没列出的 `xhigh`、`max` 是 `null`，`minimal` 到 `high` 落在最近的一档；`off` 是 `"none"`（列了 `none`）或 `null`。`openai-completions` 再写 `compat.supportsReasoningEffort`（有没有列出级别）。
-  - 上下文窗口取账号能收的提示词上限：`billing.token_prices.default.max_prompt_tokens` 和 `limits.max_prompt_tokens` 里有的取小的；两个都没有才用 `limits.max_context_window_tokens`。窗口比账号能收的大，交接请求本身就超限，进程会卡住。输出上限是 `limits.max_output_tokens`。
+  - 上下文窗口取账号能收的提示词上限。窗口比它大，交接请求本身就超限，进程会卡住。照官方插件（`modelMetadataFetcher.ts` 的 `_getMaxPromptTokensOverride`）：
+    - 有长上下文档（`billing.token_prices.long_context` 是对象）：`long_context.max_prompt_tokens` 和 `limits.max_context_window_tokens` 里有的取小的。两个都没有，按下一条。
+    - 否则取 `limits.max_prompt_tokens`，没有才用 `limits.max_context_window_tokens`。
+    - 便宜档的 `default.max_prompt_tokens` 不看。它只是计价的分界（例如 Haiku 5.5 是 100K）：提示词超过它，整次请求按长上下文价算，不报错。VS Code 让用户在两档之间选，选的只是自己什么时候压缩。tau 里对应的是 `handoff`：窗口给到最大，想留在便宜档，预设或会话写 `handoff`，比分界低一次回复和一个工具结果的量。
+  - 输出上限是 `limits.max_output_tokens`。
 - 这一次没出现、但 7 天内出现过的模型照留：`/models` 每次可能返回不同的一套。状态文件 `~/.tau/extras/models/github-copilot.json`：`lastSuccess`（上次成功刷新的毫秒时间，桥靠它判断列表旧没旧）；`seen.<模型 id>`：`lastSeen`（最后一次出现的毫秒时间）和 `entry`（当时写出的条目）。状态在模型文件之后写，失败不影响文件。
 - 换账号：状态不认账号，换了账号以后旧账号的模型会留 7 天。所以 `login github-copilot` 之后的那次刷新带 `forgetSeen`，忽略旧状态，只留这一次的结果。桥和手动运行不带。
 - 写之前，按内核的条件检查每个条目。整个文件先写临时文件、再改名。顶层另写生成时间和 pi-ai 的版本，内核不看。
