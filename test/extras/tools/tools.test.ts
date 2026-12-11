@@ -32,10 +32,14 @@ let svc: Service;
 let model = "";
 let savedProfile: string | undefined;
 
-/** faux 模型：用户消息带 `slow`（1.5 秒）或 `veryslow`（6 秒）就慢一点；带 `usetool` 就调一次 bash；带 `hold` 就调一次等 30 秒的 bash，进程因此长时间停在等工具。 */
+/**
+ * faux 模型：用户消息带 `slow`（1.5 秒）或 `veryslow`（6 秒）就慢一点；带 `usetool` 就调一次 bash；带 `hold` 就调一次等 30 秒的 bash，进程因此长时间停在等工具。
+ * 带 `pinned` 就调一次工具定义 `pin`（node 睡 30 秒）。要冒充“正在等自己的 wait”、信又要一直排着时，用它，不能用 bash：D104 之后等 bash 时来了信，bash 约 1 秒就转后台，信随即并进段，排队就没了；工具定义不会被催。
+ */
 const reply: FauxResponseFactory = async (context) => {
   const last = context.messages.at(-1);
   const text = last?.role === "user" ? (typeof last.content === "string" ? last.content : last.content.map((b) => (b.type === "text" ? b.text : "")).join("")) : "";
+  if (text.includes("pinned")) return fauxAssistantMessage([fauxText("我等着。"), fauxToolCall("pin", {}, { id: "pin1" })], { stopReason: "toolUse" });
   if (text.includes("hold")) return fauxAssistantMessage([fauxText("我等着。"), fauxToolCall("bash", { command: "sleep 30" }, { id: "hold1" })], { stopReason: "toolUse" });
   if (text.includes("veryslow")) await sleep(6000);
   else if (text.includes("slow")) await sleep(1500);
@@ -61,6 +65,8 @@ before(async () => {
   models.setProvider(faux.provider);
   model = `${faux.getModel().provider}/m`;
   writeFileSync(join(home, ".tau", "presets", "t.md"), `---\nworkdir: ${work}\nmodel: ${model}\ntools: bash\n---\n提示词。\n`);
+  writeFileSync(join(home, ".tau", "presets", "tp.md"), `---\nworkdir: ${work}\nmodel: ${model}\ntools: bash, pin\n---\n提示词。\n`);
+  writeFileSync(join(home, ".tau", "tools", "pin.json"), JSON.stringify({ description: "睡 30 秒，不会被催转后台", parameters: { type: "object", properties: {} }, command: `node -e "setTimeout(()=>{},30000)"`, timeout: 60 }));
   svc = await serve({ pipe, dbPath: join(dir, "tau.db"), presetsDir: join(home, ".tau", "presets"), toolsDir: join(home, ".tau", "tools"), models, memory: sqliteMemory });
 });
 
@@ -93,8 +99,8 @@ async function request(req: Record<string, unknown>): Promise<any[]> {
   return out;
 }
 
-async function start(text: string): Promise<string> {
-  const r = await request({ op: "start", preset: "t", text });
+async function start(text: string, preset = "t"): Promise<string> {
+  const r = await request({ op: "start", preset, text });
   const id = r.find((x) => x.type === "receipt")?.process;
   assert.equal(typeof id, "string", JSON.stringify(r));
   return id;
@@ -300,7 +306,7 @@ describe("wait", () => {
   });
 
   test("等着的时候收到信：提前返回，写明被打断，照常列出每个子进程的状态", async () => {
-    const mine = await start("hold 抱着");
+    const mine = await start("pinned 抱着", "tp");
     const child = await start("hold 也抱着");
     await untilPhase(mine, "awaitingTool");
     await untilPhase(child, "awaitingTool");
@@ -322,7 +328,7 @@ describe("wait", () => {
   });
 
   test("开始等的时候已经有信排队：马上返回，不等 timeout", async () => {
-    const mine = await start("hold 抱着");
+    const mine = await start("pinned 抱着", "tp");
     const child = await start("hold 也抱着");
     await untilPhase(mine, "awaitingTool");
     await request({ op: "send", process: mine, text: "先来的信" });
@@ -339,9 +345,26 @@ describe("wait", () => {
     assert.ok(r.text.includes(`- ${child}：运行中，在等工具`), r.text);
   });
 
+  test("信到了很久以后才开始等：照样马上返回", async () => {
+    const mine = await start("pinned 抱着", "tp");
+    const child = await start("hold 也抱着");
+    await untilPhase(mine, "awaitingTool");
+    await untilPhase(child, "awaitingTool");
+    await request({ op: "send", process: mine, text: "早到的信" });
+    await sleep(2500);
+    const r = await spawnTool("wait.ts", { processes: [child], timeout: 10 }, mine, async () => {});
+    await request({ op: "stop", process: mine });
+    await request({ op: "stop", process: child });
+    await untilIdle(mine);
+    await untilIdle(child);
+    assert.equal(r.status, 0, r.err);
+    assert.ok(r.ms < 5_000, `用了 ${r.ms} 毫秒`);
+    assert.match(r.text, /^被来信打断：有 1 封信排队/);
+  });
+
   test("processes 里写了自己的 ID：只订阅一次，按等待目标那套规则处理", async () => {
     // 自己的 ID 当普通等待目标：进程在跑就到不了“结束”，所以只能靠被打断或者超时。
-    const mine = await start("hold 抱着");
+    const mine = await start("pinned 抱着", "tp");
     const child = await start("hold 也抱着");
     await untilPhase(mine, "awaitingTool");
     await untilPhase(child, "awaitingTool");
