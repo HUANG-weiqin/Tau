@@ -29,7 +29,7 @@
 | 改预设的格式和读取规则 | [设计稿第 2 节](../docs/design/mvp.md#2-预设) |
 | v2 为什么这样设计、冻结了什么、每个原语为什么在内核 | [kb-contract.md](kb-contract.md)、[D47](kb-decisions.md#d47-v2-的来由六个缺口和-v1v2-的对照) |
 | 管理运行环境：重启、查库、备份恢复、清理、排错 | [kb-ops.md](kb-ops.md) |
-| 下一步做什么 | [v2 执行清单](../docs/plan/kernel-v2-checklist.md) |
+| 下一步做什么 | [任务执行清单](../docs/plan/jobs-checklist.md)（进行中，D117：重做后台命令）；[v2 执行清单](../docs/plan/kernel-v2-checklist.md)已完成 |
 
 ## 每类事实由谁负责
 
@@ -43,6 +43,7 @@
 | [界面设计稿](../docs/design/gui.md) | 图形界面（调度台，上层）的定位和前端用什么、布局、各块的规则、弹窗、视觉、交互和动效、每块数据从哪来、界面还没接或内核给不了的数据 |
 | [v2 执行清单](../docs/plan/kernel-v2-checklist.md) | v2 的步骤顺序、每步的任务和验收、当前进度 |
 | [界面执行清单](../docs/plan/gui-checklist.md) | 图形界面的步骤顺序、每步的任务和验收、要用户点头的地方、当前进度 |
+| [任务执行清单](../docs/plan/jobs-checklist.md) | D117（命令从出生就是任务）的步骤顺序、每步的任务和验收、要用户点头的地方、牵连清单、当前进度。设计和理由在 [D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来) |
 | [MVP 执行清单](../docs/plan/mvp-checklist.md) | 已完成，留作记录 |
 | [kb-overview.md](kb-overview.md) | 产品边界、运行循环、状态分层、最小心智模型（含模型知道事情的三个入口）、源码入口 |
 | [kb-kernel.md](kb-kernel.md) | 纯函数层的类型（含段里消息的 `tau`、进程的 `since` 和 `next`）、预设的 `options`、换段信、会话配置（`reconfigure` 的 `decide` 规则、换段时采用待换配置、会话快照的比较 `snapshot.ts`）、换段时的旧段简略视图（D103）、快到阈值的提醒（D113）、上下文文件在纯函数层的部分（系统提示词、启动检查）、`start`、`fork`、`decide`、`effectOf`、`buildContext`、`observe` 和投影的字段（含 `self.pending`）、派生值、常量、工具描述、第 5 节的流程、纯函数层不变量 |
