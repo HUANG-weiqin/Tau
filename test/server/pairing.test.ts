@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Message as AiMessage } from "@earendil-works/pi-ai";
 import { request } from "../../src/cli/main.ts";
-import { INTERRUPTED, SKIPPED } from "../../src/kernel/decide.ts";
+import { interruptedJob, SKIPPED, stoppedJob } from "../../src/kernel/decide.ts";
 import type { Message } from "../../src/kernel/types.ts";
 import { sqliteMemory } from "../../src/memory/kv.ts";
 import type { Reply, Request } from "../../src/protocol.ts";
@@ -219,7 +219,7 @@ test("第 2 个调用运行中停止：第 1 个是真结果，第 2 个被中�
 
   const seg = segmentOf(svc.db, id);
   assert.deepEqual(seg.map(shape), ["user", "assistant c1,c2,c3", "toolResult c1", "toolResult c2", "toolResult c3"]);
-  assert.deepEqual(results(seg), [FIRST, { id: "c2", text: INTERRUPTED, isError: true }, { id: "c3", text: SKIPPED, isError: true }]);
+  assert.deepEqual(results(seg), [FIRST, { id: "c2", text: stoppedJob(3), isError: true }, { id: "c3", text: SKIPPED, isError: true }]);
   assert.deepEqual(loadProcess(svc.db, id)?.phase, { tag: "idle", ended: "stopped" });
   assertQuiet(svc.db);
 
@@ -265,7 +265,7 @@ test("第 2 个调用运行中崩溃：重启后第 2 个被中断、第 3 个�
   assert.match(ended.error, /服务重启/);
   const seg = segmentOf(svc.db, id);
   assert.deepEqual(seg.map(shape), ["user", "assistant c1,c2,c3", "toolResult c1", "toolResult c2", "toolResult c3"]);
-  assert.deepEqual(results(seg), [FIRST, { id: "c2", text: INTERRUPTED, isError: true }, { id: "c3", text: SKIPPED, isError: true }]);
+  assert.deepEqual(results(seg), [FIRST, { id: "c2", text: interruptedJob(3), isError: true }, { id: "c3", text: SKIPPED, isError: true }]);
   assertQuiet(svc.db);
 
   const later = await call(e.pipe, { op: "send", process: id, text: "继续" }).done;

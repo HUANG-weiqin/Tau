@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { HANDOFF_INSTRUCTION } from "../../src/kernel/context.ts";
 import { decide, effectOf } from "../../src/kernel/decide.ts";
 import { contextUsed, endedReason, estimatedUsed, finalReply, handoffRequested, handoffThreshold, MESSAGE_MAX_BYTES, RETRIES_PER_REPLY, tokens, utf8Bytes } from "../../src/kernel/derive.ts";
-import { memoryNs } from "../../src/kernel/tools.ts";
+import { findTool, memoryNs } from "../../src/kernel/tools.ts";
 import { unreachable } from "../../src/kernel/types.ts";
-import type { AssistantMessage, Effect, Ended, Env, ImageContent, Input, Letter, Message, PresetSnapshot, PresetTool, Process } from "../../src/kernel/types.ts";
+import type { AssistantMessage, Effect, Ended, Env, ImageContent, Input, JobOutcome, JobReport, Letter, Message, PresetSnapshot, PresetTool, Process } from "../../src/kernel/types.ts";
 import { res } from "../plain.ts";
 import { assistant, call, current, feed, image, letterInput, preset, processLetter, textOf, usage, userLetterWith, world } from "./helpers.ts";
 import type { ReplySpec, Step } from "./helpers.ts";
@@ -64,7 +64,7 @@ function text(r: Rng, chars: number): string {
   return POOL.slice(at, at + chars);
 }
 
-type Action = "user" | "stop" | "complete" | "deliver" | "duplicate" | "drop" | "forge" | "crash" | "reconfigure";
+type Action = "user" | "stop" | "complete" | "deliver" | "duplicate" | "drop" | "forge" | "crash" | "reconfigure" | "jobEnd" | "jobStop";
 type ReplyKind = "toolUse" | "noCalls" | "stop" | "stopWithCalls" | "length" | "error" | "aborted" | "pending" | "deferred";
 type HandoffKind = "note" | "lengthNote" | "empty" | "toolUse" | "noteCall" | "error" | "aborted";
 
@@ -83,10 +83,10 @@ interface Profile {
 const PROFILES: Profile[] = [
   {
     name: "普通",
-    seeds: [1, 2, 3, 4, 5, 6, 7, 8],
+    seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     steps: 2_500,
     windows: [28_000, 36_000, 80_000, 200_000],
-    actions: { user: 10, stop: 3, complete: 45, deliver: 25, duplicate: 5, drop: 2, forge: 5, crash: 2, reconfigure: 4 },
+    actions: { user: 10, stop: 3, complete: 45, deliver: 25, duplicate: 5, drop: 2, forge: 5, crash: 2, reconfigure: 4, jobEnd: 8, jobStop: 3 },
     replies: { toolUse: 45, noCalls: 4, stop: 25, stopWithCalls: 3, length: 5, error: 5, aborted: 5, pending: 4, deferred: 4 },
     handoffs: { note: 70, lengthNote: 10, empty: 5, toolUse: 5, noteCall: 5, error: 5, aborted: 5 },
     toolInterrupted: 0.03,
@@ -98,7 +98,7 @@ const PROFILES: Profile[] = [
     seeds: [101, 102, 103],
     steps: 4_000,
     windows: [28_500, 48_000],
-    actions: { user: 2, stop: 0, complete: 60, deliver: 35, duplicate: 1, drop: 0, forge: 1, crash: 0, reconfigure: 2 },
+    actions: { user: 2, stop: 0, complete: 60, deliver: 35, duplicate: 1, drop: 0, forge: 1, crash: 0, reconfigure: 2, jobEnd: 6, jobStop: 2 },
     replies: { toolUse: 99, noCalls: 0, stop: 1, stopWithCalls: 0, length: 0, error: 0, aborted: 0, pending: 0, deferred: 0 },
     handoffs: { note: 97, lengthNote: 0, empty: 3, toolUse: 0, noteCall: 0, error: 0, aborted: 0 },
     toolInterrupted: 0,
@@ -110,7 +110,7 @@ const PROFILES: Profile[] = [
     seeds: [301],
     steps: 30_000,
     windows: [400_000],
-    actions: { user: 2, stop: 0, complete: 60, deliver: 35, duplicate: 1, drop: 0, forge: 1, crash: 0, reconfigure: 1 },
+    actions: { user: 2, stop: 0, complete: 60, deliver: 35, duplicate: 1, drop: 0, forge: 1, crash: 0, reconfigure: 1, jobEnd: 3, jobStop: 1 },
     replies: { toolUse: 100, noCalls: 0, stop: 0, stopWithCalls: 0, length: 0, error: 0, aborted: 0, pending: 0, deferred: 0 },
     handoffs: { note: 100, lengthNote: 0, empty: 0, toolUse: 0, noteCall: 0, error: 0, aborted: 0 },
     toolInterrupted: 0,
@@ -119,10 +119,10 @@ const PROFILES: Profile[] = [
   {
     // 结果频繁延迟、重复、丢失、伪造，服务频繁重启。
     name: "不稳定",
-    seeds: [201, 202, 203],
+    seeds: [201, 202, 203, 204, 205, 206],
     steps: 2_500,
     windows: [32_000, 100_000],
-    actions: { user: 15, stop: 8, complete: 30, deliver: 20, duplicate: 12, drop: 5, forge: 12, crash: 8, reconfigure: 8 },
+    actions: { user: 15, stop: 8, complete: 30, deliver: 20, duplicate: 12, drop: 5, forge: 12, crash: 8, reconfigure: 8, jobEnd: 12, jobStop: 5 },
     replies: { toolUse: 45, noCalls: 4, stop: 25, stopWithCalls: 3, length: 5, error: 5, aborted: 5, pending: 4, deferred: 4 },
     handoffs: { note: 40, lengthNote: 10, empty: 15, toolUse: 15, noteCall: 15, error: 10, aborted: 10 },
     toolInterrupted: 0.1,
@@ -130,7 +130,7 @@ const PROFILES: Profile[] = [
   },
 ];
 
-const TOOL_NAMES = ["read", "write", "edit", "bash", "memory_get", "memory_set", "memory_edit", "memory_delete", "self", "handoff", "handoff", "grep"];
+const TOOL_NAMES = ["read", "write", "edit", "bash", "memory_get", "memory_set", "memory_edit", "memory_delete", "self", "handoff", "handoff", "grep", "bash", "bash"];
 
 interface Stats {
   handoffOk: number;
@@ -163,10 +163,16 @@ interface Stats {
   pending: number;
   nextAdopted: number;
   nextDiscarded: number;
+  /** 任务（D117）：记进 jobs 的次数、jobResult 被丢弃、排进 turn.notices、写进段（叫醒或不叫醒）。 */
+  jobsAdded: number;
+  jobDropped: number;
+  jobQueued: number;
+  jobWoke: number;
+  jobLeftIdle: number;
 }
 
 function newStats(): Stats {
-  return { handoffOk: 0, handoffFailed: 0, done: 0, stopped: 0, stepLimit: 0, errors: 0, skipped: 0, interrupted: 0, queuedMerged: 0, dropped: 0, duplicates: 0, usageAdded: 0, processLetters: 0, images: 0, safePoints: 0, handoffByCall: 0, handoffByLetter: 0, handoffLast: 0, replies: 0, emptyReplies: 0, retried: 0, reconfigured: 0, cancelled: 0, adopted: 0, tooBig: 0, pending: 0, nextAdopted: 0, nextDiscarded: 0 };
+  return { handoffOk: 0, handoffFailed: 0, done: 0, stopped: 0, stepLimit: 0, errors: 0, skipped: 0, interrupted: 0, queuedMerged: 0, dropped: 0, duplicates: 0, usageAdded: 0, processLetters: 0, images: 0, safePoints: 0, handoffByCall: 0, handoffByLetter: 0, handoffLast: 0, replies: 0, emptyReplies: 0, retried: 0, reconfigured: 0, cancelled: 0, adopted: 0, tooBig: 0, pending: 0, nextAdopted: 0, nextDiscarded: 0, jobsAdded: 0, jobDropped: 0, jobQueued: 0, jobWoke: 0, jobLeftIdle: 0 };
 }
 
 /**
@@ -193,7 +199,7 @@ function checkReplies(prev: Process, seg: readonly Message[], input: Input, next
   // 合并之前的段：最后追加的那条是合并的信（有排队的信时）。换段时旧段不再算：新段里还没有助手消息。
   const base = next.segment.seq === prev.segment.seq ? seg : [];
   // 新一轮开头合并的信之后，可能紧跟一条快到阈值的提醒（D113）：它不是合并的信，先去掉。
-  const written = s.append.filter((m) => !(m.role === "user" && m.tau?.near === true));
+  const written = s.append.filter((m) => !(m.role === "user" && (m.tau?.near === true || (m.tau?.jobs !== undefined && m.tau.handoff !== true))));
   const appended = turn.queued.length > 0 ? written.slice(0, -1) : written;
   const text = finalReply([...base, ...appended]);
   const hops = Math.max(turn.hops, ...turn.queued.map((l) => l.hops)) + 1;
@@ -209,6 +215,46 @@ function checkReplies(prev: Process, seg: readonly Message[], input: Input, next
     stats.replies++;
     if (expected === "") stats.emptyReplies++;
   }
+}
+
+/**
+ * jobResult（D117 规则 4、5）：n 不在 jobs 里就整个丢弃；在的话拿掉它，进程在运行就排进 turn.notices（别的都不动），
+ * idle 就把通知写进段，上一轮 done（或没跑过）时开新一轮，其余的不叫醒。
+ */
+function checkJobResult(prev: Process, input: Extract<Input, { kind: "jobResult" }>, next: Process, s: Step, stats: Stats): void {
+  const job = prev.jobs?.find((j) => j.n === input.job);
+  if (job === undefined) {
+    assert.deepEqual(next, prev);
+    assert.deepEqual(s.append, []);
+    stats.jobDropped++;
+  } else {
+    assert.deepEqual(next.jobs ?? [], (prev.jobs ?? []).filter((j) => j !== job));
+    assert.ok(!("jobs" in next) || next.jobs!.length > 0, "jobs 空了就删键");
+    const notices = s.append.filter((m) => m.role === "user" && m.tau?.jobs !== undefined);
+    if (prev.phase.tag !== "idle" && next.phase.tag !== "idle") {
+      assert.deepEqual(s.append, []);
+      assert.equal(next.since, prev.since);
+      assert.equal(next.lastEffect, prev.lastEffect);
+      assert.deepEqual(next.phase.turn.notices, [...(prev.phase.turn.notices ?? []), { n: job.n, command: job.command, log: input.log, outcome: input.outcome }]);
+      stats.jobQueued++;
+    } else if (prev.phase.tag === "idle") {
+      assert.equal(notices.length, 1);
+      assert.deepEqual(notices[0]!.role === "user" ? notices[0]!.tau?.jobs?.map((j) => j.n) : [], [input.job]);
+      if (prev.phase.ended === undefined || prev.phase.ended === "done") {
+        assert.equal(next.phase.tag, "awaitingModel");
+        assert.equal(next.lastEffect, prev.lastEffect + 1);
+        stats.jobWoke++;
+      } else {
+        assert.deepEqual(next.phase, prev.phase);
+        assert.equal(next.lastEffect, prev.lastEffect);
+        assert.equal(next.since, prev.since);
+        stats.jobLeftIdle++;
+      }
+    } else {
+      assert.fail("jobResult 不该让运行中的进程变成 idle");
+    }
+  }
+  assert.deepEqual(s.out, []);
 }
 
 /** 结构性字段（D71）的一份摘要：位置固定，所以键的顺序不影响比较。 */
@@ -302,6 +348,11 @@ function simulate(profile: Profile, seed: number, stats: Stats): void {
   /** 已经送进 decide 的结果，用来重放。 */
   const history: Input[] = [];
   let ids = 0;
+  /** 执行器眼里还在跑的任务（可能其实不在 jobs 里：结果被丢了、调用不是 bash）。 */
+  const liveJobs = new Set<number>();
+  /** 已经写进段的通知：每个 n 最多一条。 */
+  const noticed = new Set<number>();
+  const isBash = (c: { name: string }): boolean => findTool(w.p.preset, c.name)?.name === "bash";
 
   const usageFor = (purpose: "turn" | "handoff" | null): AssistantMessage["usage"] => {
     const base = contextUsed(w.p, current(w)) + (purpose === "handoff" ? tokens(utf8Bytes(HANDOFF_INSTRUCTION)) : 0);
@@ -406,11 +457,27 @@ function simulate(profile: Profile, seed: number, stats: Stats): void {
       case "callModel":
         return { kind: "modelResult", n: e.n, outcome: { status: "ok", message: modelReply(e.purpose) } };
       case "runTool": {
-        if (r.chance(profile.toolInterrupted)) return { kind: "toolResult", n: e.n, outcome: { status: "interrupted" } };
+        if (r.chance(profile.toolInterrupted)) {
+          if (isBash(e.call)) liveJobs.add(e.n);
+          return { kind: "toolResult", n: e.n, outcome: { status: "interrupted" } };
+        }
         const size = r.chance(profile.hugeResult) ? MESSAGE_MAX_BYTES + r.int(1, 30_000) : r.chance(0.3) ? r.int(1_000, 8_000) : r.int(0, 300);
         const out = res(text(r, size), r.chance(0.1));
         const images = r.chance(0.15) ? Array.from({ length: r.int(1, 5) }, () => image(`t${r.int(0, 99)}`)) : [];
-        return { kind: "toolResult", n: e.n, outcome: { status: "ok", content: { ...out, content: [...out.content, ...images] } } };
+        // 任务（D117）：bash 放手；或者带别的任务的事实；偶尔是伪造的编号。
+        const roll = r.float();
+        let job: JobReport | undefined;
+        if (roll < (isBash(e.call) ? 0.3 : 0.03)) {
+          liveJobs.add(e.n);
+          job = { n: e.n, state: "running", seen: r.int(0, 999) };
+        } else if (roll < 0.36 && liveJobs.size > 0) {
+          const n = r.pick([...liveJobs]);
+          job = r.chance(0.6) ? { n, state: "ended" } : { n, state: "running", seen: r.int(0, 999) };
+          if (job.state === "ended") liveJobs.delete(n);
+        } else if (roll < 0.38) {
+          job = r.chance(0.5) ? { n: r.int(0, w.p.lastEffect + 2), state: "ended" } : { n: r.int(0, w.p.lastEffect + 2), state: "running", seen: 1 };
+        }
+        return { kind: "toolResult", n: e.n, outcome: { status: "ok", content: { ...out, content: [...out.content, ...images] }, ...(job === undefined ? {} : { job }) } };
       }
       default:
         return unreachable(e);
@@ -490,6 +557,25 @@ ${text(r, r.int(1, 300))}`;
     checkReplies(prev, seg, input, w.p, s, stats);
     if (input.kind === "reconfigure") checkReconfigure(prev, seg, input.preset, e, w.p, s, stats);
     checkNext(prev, input, e, w.p, stats);
+    if (input.kind === "jobResult") checkJobResult(prev, input, w.p, s, stats);
+    if (input.kind === "jobStop") {
+      assert.deepEqual(s.append, []);
+      assert.deepEqual(s.out, []);
+      assert.deepEqual(w.p.phase, prev.phase);
+      assert.equal(w.p.since, prev.since);
+      assert.equal(w.p.lastEffect, prev.lastEffect);
+      assert.deepEqual(w.p.jobs?.map((j) => j.n), prev.jobs?.map((j) => j.n));
+    }
+    // D117：jobs 里新加的任务，来自这条输入。同一个任务最多一条通知写进段。
+    stats.jobsAdded += (w.p.jobs ?? []).filter((j) => !(prev.jobs ?? []).some((q) => q.n === j.n)).length;
+    for (const m of s.append) {
+      if (m.role !== "user") continue;
+      if (m.tau?.handoff === true) continue; // 换段时通知的 jobs 带到新段第一条：不算再写一次
+      for (const j of m.tau?.jobs ?? []) {
+        assert.ok(!noticed.has(j.n), `任务 ${j.n} 的通知写进段两次`);
+        noticed.add(j.n);
+      }
+    }
 
     // 累计用量：只有不丢弃的、正常的模型结果才加。
     const counted = input.kind === "modelResult" && input.outcome.status === "ok" && prev.phase.tag === "awaitingModel" && input.n === prev.lastEffect;
@@ -608,9 +694,28 @@ ${text(r, r.int(1, 300))}`;
       case "reconfigure":
         run({ kind: "reconfigure", preset: randomSnapshot() });
         return true;
+      case "jobEnd": {
+        // 执行器看到任务结束：报一次；偶尔重放、伪造一个编号；结果可能延迟。
+        const known = w.p.phase.tag === "idle" && w.p.jobs !== undefined && r.chance(0.7) ? w.p.jobs.map((j) => j.n) : [...new Set([...liveJobs, ...(w.p.jobs ?? []).map((j) => j.n)])];
+        const n = known.length > 0 && r.chance(0.9) ? r.pick(known) : r.int(0, w.p.lastEffect + 2);
+        if (r.chance(0.85)) liveJobs.delete(n);
+        const outcome: JobOutcome = r.pick<JobOutcome>([{ status: "exited", code: r.int(0, 3), ms: r.int(0, 100_000), tail: text(r, r.int(0, 300)) }, { status: "stopped", ms: r.int(0, 100_000), tail: "" }, { status: "lost" }]);
+        const input: Input = { kind: "jobResult", job: n, log: `L${n}.log`, outcome };
+        if (r.chance(0.6)) run(input);
+        else outbox.push({ n: -1, input });
+        return true;
+      }
+      case "jobStop": {
+        // 有人要结束任务：多半是 jobs 里的，偶尔是别的编号；只标 stopping，不写消息，不改阶段。
+        const mine = w.p.jobs ?? [];
+        const n = mine.length > 0 && r.chance(0.8) ? r.pick(mine).n : r.int(0, w.p.lastEffect + 2);
+        run({ kind: "jobStop", job: n });
+        return true;
+      }
       case "crash": {
         // 重启：执行器里正在跑的结果丢失，副作用作为“被中断”送回。
         if (eff === null) return false;
+        if (eff.kind === "runTool" && isBash(eff.call)) liveJobs.add(eff.n);
         outbox = outbox.filter((o) => o.n !== eff.n);
         produced.add(eff.n);
         run(eff.kind === "callModel" ? { kind: "modelResult", n: eff.n, outcome: { status: "interrupted" } } : { kind: "toolResult", n: eff.n, outcome: { status: "interrupted" } });
@@ -622,7 +727,8 @@ ${text(r, r.int(1, 300))}`;
   };
 
   for (let i = 0; i < profile.steps; i++) {
-    const a = r.weighted(profile.actions);
+    // 空闲时还有任务：执行器常常正好这时报它的结果，不然 idle 的几种结束原因下的 jobResult 太少碰到。
+    const a: Action = w.p.phase.tag === "idle" && w.p.jobs !== undefined && r.chance(0.5) ? "jobEnd" : r.weighted(profile.actions);
     try {
       if (!act(a) && !act("complete")) act("user");
     } catch (err) {
@@ -645,9 +751,11 @@ for (const profile of PROFILES) {
     } else if (profile.name === "长轮") {
       assert.ok(stats.stepLimit > 0, "没有用完步数");
     } else {
-      for (const k of ["handoffFailed", "done", "stopped", "errors", "skipped", "interrupted", "queuedMerged", "duplicates", "usageAdded", "processLetters", "images", "safePoints", "handoffByCall", "handoffByLetter", "handoffLast", "replies", "emptyReplies", "retried", "cancelled", "adopted", "tooBig", "pending", "nextAdopted", "nextDiscarded"] as const) {
+      for (const k of ["jobsAdded", "jobDropped", "jobQueued", "jobLeftIdle", "handoffFailed", "done", "stopped", "errors", "skipped", "interrupted", "queuedMerged", "duplicates", "usageAdded", "processLetters", "images", "safePoints", "handoffByCall", "handoffByLetter", "handoffLast", "replies", "emptyReplies", "retried", "cancelled", "adopted", "tooBig", "pending", "nextAdopted", "nextDiscarded"] as const) {
         assert.ok(stats[k] > 0, `没有覆盖到 ${k}`);
       }
+      // 不稳定的序列里 done 很少，叫醒只在普通序列里要求。
+      if (profile.name === "普通") assert.ok(stats.jobWoke > 0, "没有覆盖到 jobWoke");
     }
   });
 }

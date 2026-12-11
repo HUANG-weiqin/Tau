@@ -20,6 +20,10 @@ export const ENDED_REASON_MAX_BYTES = 1024;
 export const HOPS_MAX = 1024;
 /** 一次回复的可恢复失败（空回复、length、换段没写出说明、流出错）最多重发几次（D92）。 */
 export const RETRIES_PER_REPLY = 2;
+/** 一个进程最多同时有多少个任务（D117）。工具层检查，内核不查。 */
+export const JOBS_MAX = 16;
+/** 记进 `Job.command` 的命令最多多少字节，截了加 `…`（D117）。 */
+export const JOB_COMMAND_MAX_BYTES = 300;
 /** 阈值之上留给交接请求末尾的消息（指令加重试提示）、补的结果、消息框架和估算误差的 token。 */
 export const MARGIN_TOKENS = 4096;
 

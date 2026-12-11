@@ -33,11 +33,14 @@ export interface UserTau {
   usersOmitted?: number;
   /** 快到换段阈值的提醒（D113）：每段最多一条，不是第一条。 */
   near?: true;
+  /** 任务的结果通知（D117）：这条用户消息不是信，`letters` 是空的。`code` 只有 `exited` 才有。 */
+  jobs?: { n: number; outcome: JobOutcome["status"]; code?: number; ms?: number }[];
 }
 
-/** `decide` 补的工具结果：被中断，或者未执行。 */
+/** `decide` 补的工具结果：被中断，或者未执行；`job` 是这个结果和任务有关（D117）。 */
 export interface ToolTau {
-  filled: "interrupted" | "skipped";
+  filled?: "interrupted" | "skipped";
+  job?: { n: number; state: "running" | "ended" };
 }
 
 /** 工作段里只有这三种消息。`tau` 是内核写的可选结构，旧消息没有。 */
@@ -96,6 +99,30 @@ export interface Usage {
   cacheWrite: number;
 }
 
+/** 放手了、结果还没汇报的任务（D117）。`n` 是启动它的那次 `runTool` 的副作用编号；`seen` 是已经给模型看过的输出字节数。 */
+export interface Job {
+  n: number;
+  command: string;
+  startedAt: Instant;
+  seen: number;
+  /** 已经要求结束它，死讯还没到（D117）。 */
+  stopping?: true;
+}
+
+/** 任务的结局：`tail` 是输出的最后几行，执行器读好；`lost` 是服务或机器重启时它已经不在了，没有留下退出码。 */
+export type JobOutcome = { status: "exited"; code: number; ms: number; tail: string } | { status: "stopped"; ms: number; tail: string } | { status: "lost" };
+
+/** 运行中到的任务结果，等安全点或本轮结束时写进段（D117）。`log` 是输出文件的路径。 */
+export interface Notice {
+  n: number;
+  command: string;
+  log: string;
+  outcome: JobOutcome;
+}
+
+/** 执行器随工具结果带来的任务事实（D117），`decide` 核对以后才认。 */
+export type JobReport = { n: number; state: "running"; seen: number } | { n: number; state: "ended" };
+
 export interface Process {
   id: ProcessId;
   preset: PresetSnapshot;
@@ -112,6 +139,8 @@ export interface Process {
   usage: Usage;
   /** 进入当前阶段、或者发出当前副作用的时刻（D64 第 4 组）：`start`、`fork` 写建进程的时刻，`enter`、`endTurn` 写 `env.now`。运行中排队的信不动它。旧记录没有。 */
   since?: Instant;
+  /** 放手了、结果还没汇报的任务（D117）。没有任务时没有这个键。 */
+  jobs?: Job[];
 }
 
 /** 发信的人：用户（人，或者上层程序），或者另一个进程。`reply` 有值表示这是回信。 */
@@ -137,6 +166,8 @@ export interface Turn {
   replyTo: ProcessId[];
   /** 可恢复的模型失败后重发同一个请求（D92）：失败的种类和这一种已经重试了几次。只在重试期间有值，好的回复被接受时去掉。 */
   retry?: { kind: "empty" | "length" | "handoff" | "error"; n: number };
+  /** 运行中到的任务结果（D117），等安全点或本轮结束时写进段。没有就没有这个键。 */
+  notices?: Notice[];
 }
 
 export type Purpose = "turn" | "handoff";
@@ -162,7 +193,11 @@ export interface DeclaredCall {
 export type Input =
   | { kind: "letter"; letter: Letter }
   | { kind: "modelResult"; n: number; outcome: { status: "ok"; message: AssistantMessage } | { status: "interrupted" } }
-  | { kind: "toolResult"; n: number; outcome: { status: "ok"; content: ToolResultContent; calls?: DeclaredCall[] } | { status: "interrupted" } }
+  | { kind: "toolResult"; n: number; outcome: { status: "ok"; content: ToolResultContent; calls?: DeclaredCall[]; job?: JobReport } | { status: "interrupted" } }
+  /** 任务的结果（D117）：执行器看着的任务结束了。`log` 是输出文件的路径。 */
+  | { kind: "jobResult"; job: number; log: string; outcome: JobOutcome }
+  /** 有人要结束任务 `job`（D117）：只在记录里标上 `stopping`，不写消息，不改阶段。 */
+  | { kind: "jobStop"; job: number }
   | { kind: "stop" }
   /** 新的会话快照（D71），由服务算好、已过启动检查。字段名不能叫 `process`：`test/kernel-imports.test.ts` 的扫描把 `.process.` 当成被禁用的全局。 */
   | { kind: "reconfigure"; preset: PresetSnapshot };

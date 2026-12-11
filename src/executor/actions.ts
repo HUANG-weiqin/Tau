@@ -13,7 +13,7 @@ import { bash } from "../tools/bash.ts";
 import type { BashContext } from "../tools/bash.ts";
 import { edit, read, write } from "../tools/files.ts";
 import { runToolDef } from "../tools/tooldef.ts";
-import type { Actions, Job } from "./executor.ts";
+import type { Actions, Claimed } from "./executor.ts";
 
 /** 模型请求在拿到成功的响应之前的重试次数，交给 pi-ai（设计稿 5.7）。 */
 export const MODEL_RETRIES = 5;
@@ -21,7 +21,7 @@ export const MODEL_RETRIES = 5;
 /** `onText` 收到模型的流式文本和产生它的副作用编号；思考和工具调用参数的流带 `kind`，正文不带；它只是预览，不进库。`pipe` 是服务实际监听的管道名，bash 工具把它交给命令（TAU_PIPE）。`readBlob` 读 blobs 表：调用模型之前，请求里的 `blob:<hash>` 换成真数据。 */
 export function createActions(models: Models, onText: (id: ProcessId, n: number, delta: string, kind?: "thinking" | "toolCall") => void, pipe: string, readBlob: (hash: string) => Buffer | undefined, onOutput: (id: ProcessId, n: number, delta: string) => void = () => {}): Actions {
   /** 命令边跑边写出来的输出（D88）：`StringDecoder` 让跨块的半个汉字不会变成替换符。 */
-  const live = (job: Job, hurry?: AbortSignal): BashContext => {
+  const live = (job: Claimed, hurry?: AbortSignal): BashContext => {
     const decoder = new StringDecoder("utf8");
     return {
       process: job.process.id,

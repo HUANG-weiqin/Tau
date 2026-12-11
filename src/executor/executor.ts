@@ -7,7 +7,7 @@ import type { Image } from "../images.ts";
 import { putBlobs } from "../store/blobs.ts";
 import { loadProcess, loadSegment, putMail, tx } from "../store/db.ts";
 
-export interface Job {
+export interface Claimed {
   process: Process;
   segment: Message[];
   effect: Effect;
@@ -21,9 +21,9 @@ export type ToolOutput = ToolResultContent & { images?: readonly Image[]; calls?
 
 /** 真正的动作。抛出或拒绝时，执行器把它上报为失败的结果。 */
 export interface Actions {
-  callModel(job: Job, signal: AbortSignal): Promise<AssistantMessage>;
+  callModel(job: Claimed, signal: AbortSignal): Promise<AssistantMessage>;
   /** `hurry` 被中止就是“有信在排队”（D104）：只有内置 bash 理它，别的工具忽略。 */
-  runTool(job: Job, call: ToolCall, signal: AbortSignal, hurry: AbortSignal): Promise<ToolOutput>;
+  runTool(job: Claimed, call: ToolCall, signal: AbortSignal, hurry: AbortSignal): Promise<ToolOutput>;
 }
 
 export interface Executor {
@@ -92,7 +92,7 @@ function recover(db: DatabaseSync): void {
 }
 
 /** 一个事务：取一个 `pending` 行，读出进程记录和当前段，算出副作用，标记为 `running`。 */
-function claim(db: DatabaseSync): Job | null {
+function claim(db: DatabaseSync): Claimed | null {
   return tx(db, () => {
     const row = db.prepare("SELECT process_id, n FROM effects WHERE status = 'pending' LIMIT 1").get();
     if (!row) return null;
@@ -112,7 +112,7 @@ interface Outcome {
 }
 
 /** 一个事务：这一行还在，就删掉它，把图片存进 `blobs`，把结果放进信箱；已经不在，就丢弃结果和图片。 */
-function complete(db: DatabaseSync, job: Job, { input, images }: Outcome): void {
+function complete(db: DatabaseSync, job: Claimed, { input, images }: Outcome): void {
   tx(db, () => {
     const gone = db.prepare("DELETE FROM effects WHERE process_id = ? AND n = ?").run(job.process.id, job.effect.n);
     if (Number(gone.changes) === 0) return;
@@ -122,7 +122,7 @@ function complete(db: DatabaseSync, job: Job, { input, images }: Outcome): void 
 }
 
 /** 同步开始动作，返回它的结果。失败也是结果。 */
-function act(actions: Actions, job: Job, signal: AbortSignal, hurry: AbortSignal): Promise<Outcome> {
+function act(actions: Actions, job: Claimed, signal: AbortSignal, hurry: AbortSignal): Promise<Outcome> {
   const e = job.effect;
   switch (e.kind) {
     case "callModel":

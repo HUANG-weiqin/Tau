@@ -8,7 +8,7 @@ import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createExecutor } from "../../src/executor/executor.ts";
-import type { Executor, Job, ToolOutput } from "../../src/executor/executor.ts";
+import type { Executor, Claimed, ToolOutput } from "../../src/executor/executor.ts";
 import { textContent, unreachable, userLetter } from "../../src/kernel/types.ts";
 import type { AssistantMessage, DeclaredCall, Input, Message, PresetSnapshot, Process, ToolCall } from "../../src/kernel/types.ts";
 import { BLOB_PREFIX } from "../../src/store/blobs.ts";
@@ -103,7 +103,7 @@ function relaxedIds(run: Run): Set<string> {
 }
 
 /** 假模型：回复只由进程 ID 和副作用编号决定，所以重放时完全一样。 */
-function model(job: Job): AssistantMessage {
+function model(job: Claimed): AssistantMessage {
   const { id } = job.process;
   const e = job.effect;
   const r = rng(hash(`${id}#${e.n}`));
@@ -195,7 +195,7 @@ interface Run {
   did: { pruned: number; removed: number; swept: number; toolImages: number; reconfigured: number; pending: number; adopted: number; nextAdopted: number };
 }
 
-const jobKey = (job: Job) => `${job.process.id}#${job.effect.n}`;
+const jobKey = (job: Claimed) => `${job.process.id}#${job.effect.n}`;
 
 /** 打开库，建执行器（启动恢复在这里做）。 */
 function boot(path: string, dbs: DatabaseSync[]): Life {

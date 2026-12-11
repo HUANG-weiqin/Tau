@@ -39,6 +39,8 @@ export interface Projection {
     usage: Usage;
     /** 有待换配置（`next`）时：它和当前快照结构性字段里不一样的键名（D71）。没有 `next` 就没有这个键。放在 `self` 里，因为 `watch` 的 `update` 只带 `self`。 */
     pending?: { fields: string[] };
+    /** 放手了、结果还没汇报的任务（D117）：编号、命令、已跑多久（毫秒）。没有就没有这个键。 */
+    jobs?: { n: number; command: string; age: number; stopping?: true }[];
     /** 当前段里转入后台、还没收到完成信的 bash 任务（D90 第 2 阶段）。没有就没有这个键。 */
     bgJobs?: { id: string; age: number }[];
   };
@@ -74,6 +76,7 @@ export function observe(p: Process, segment: readonly Message[], siblings: reado
       usage: { ...p.usage },
       ...(p.next === undefined ? {} : { pending: { fields: pendingFields(p.preset, p.next) } }),
       ...(bgJobs.length === 0 ? {} : { bgJobs }),
+      ...(p.jobs === undefined ? {} : { jobs: p.jobs.map((j) => ({ n: j.n, command: j.command, age: Math.max(0, now - j.startedAt), ...(j.stopping === true ? { stopping: true as const } : {}) })) }),
     },
     siblings: siblings.filter(brother).map((s) => view(s, now)),
     children: kids.filter((s) => s.phase.tag !== "idle").map((s) => view(s, now)),

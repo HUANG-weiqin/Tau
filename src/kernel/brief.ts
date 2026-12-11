@@ -25,7 +25,7 @@ const textOf = (m: Message) => blocks(m).find((c) => c.type === "text")?.text ??
 /** 取法三遍认的行：信、用户消息和交接说明；回复；其余。旧行也靠行首认。 */
 const PRIORITY = /^\[\d+:\d+\] (用户：|信（|交接说明：)/;
 const REPLY = /^\[\d+:\d+\] 回复：/;
-/** 后台任务的信：第一行是它，第二行是 `log：` 路径。 */
+/** 后台任务的信：第一行是它，第二行是 `log：` 路径。只为库里的旧段：D117 以后的通知靠 `tau.jobs` 认。 */
 const BG_DONE = /^\[后台任务 [0-9a-f]{6}\] 退出码 -?\d+$/;
 /** 后台任务的退出通知：不算人的话。 */
 export const isNotice = (body: string): boolean => BG_DONE.test(body.split("\n", 1)[0]!);
@@ -116,6 +116,14 @@ export function briefLines(seg: readonly Message[], end: number, seq: number, pr
     } else {
       if (m.tau?.near === true) continue;
       const text = textOf(m);
+      if (m.tau?.jobs !== undefined && m.tau.handoff !== true) {
+        // 任务通知（D117）：不是人的话，每个只写括号那一行。
+        for (const { n } of m.tau.jobs) {
+          const head = text.split("\n").find((l) => l.startsWith(`（任务 ${n} `));
+          if (head !== undefined) add(i, head);
+        }
+        continue;
+      }
       const letters = (m.tau?.letters ?? []).filter((l) => l.at !== undefined);
       const note = m.tau?.note;
       if (m.tau?.handoff === true && note === undefined && !text.startsWith(LEGACY_HANDOFF_HEADER)) {

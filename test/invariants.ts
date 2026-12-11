@@ -30,6 +30,8 @@ export function assertInvariants(p: Process, segment: readonly Message[], relaxe
   if (first !== undefined && first.role !== "user") throw bad(`工作段的第一条是 ${first.role}，应为用户消息`);
 
   checkShapes(segment, p.segment.seq, bad);
+  // D117：jobs 空时没有这个键，编号不重复。
+  if (p.jobs !== undefined && (p.jobs.length === 0 || new Set(p.jobs.map((j) => j.n)).size !== p.jobs.length)) throw bad(`jobs 不合法：${JSON.stringify(p.jobs)}`);
   // D113：换段提醒每段最多一条，也不会是第一条。
   const nearAt = segment.flatMap((m, i) => (m.role === "user" && m.tau?.near === true ? [i] : []));
   if (nearAt.length > 1) throw bad(`带 near 的用户消息有 ${nearAt.length} 条，每段最多一条`);
@@ -171,6 +173,9 @@ function checkTurn(p: Process, turn: Turn, segment: readonly Message[], bad: Bad
   if (!Number.isInteger(turn.hops) || turn.hops < 0) throw bad(`本轮跳数是 ${turn.hops}`);
   if (!Array.isArray(turn.replyTo) || new Set(turn.replyTo).size !== turn.replyTo.length) throw bad("turn.replyTo 应为去重的进程 ID 数组");
   if (segment.length === 0) throw bad("运行中工作段却是空的");
+  // D117：notices 空时没有这个键，编号不重复，也不在 jobs 里（拿掉任务时才做成通知）。
+  const { notices } = turn;
+  if (notices !== undefined && (notices.length === 0 || new Set(notices.map((x) => x.n)).size !== notices.length || notices.some((x) => p.jobs?.some((j) => j.n === x.n)))) throw bad(`turn.notices 不合法：${JSON.stringify(notices)}`);
   // D92：retry 只在重试期间有值；次数从 1 数，不超过上限，每次重试都计过一步。
   const { retry } = turn;
   if (retry !== undefined && (!["empty", "length", "handoff", "error"].includes(retry.kind) || !Number.isInteger(retry.n) || retry.n < 1 || retry.n > RETRIES_PER_REPLY || retry.n >= turn.steps)) throw bad(`turn.retry 不合法：${JSON.stringify(retry)}`);

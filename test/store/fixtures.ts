@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { TestContext } from "node:test";
 import type { JsonObject } from "@earendil-works/pi-ai";
-import type { Actions, Executor, Job, ToolOutput } from "../../src/executor/executor.ts";
+import type { Actions, Executor, Claimed, ToolOutput } from "../../src/executor/executor.ts";
 import type { AssistantMessage, Input, Memory, Message, PresetSnapshot, ToolCall, ToolResultContent, Versioned } from "../../src/kernel/types.ts";
 import { openDb } from "../../src/store/db.ts";
 import { res } from "../plain.ts";
@@ -137,16 +137,16 @@ export function scripted(replies: AssistantMessage[]): Actions & { log: string[]
 }
 
 export interface Gate {
-  job: Job;
+  job: Claimed;
   signal: AbortSignal;
   /** 让动作完成。 */
   finish(): void;
 }
 
 /** 由测试决定何时完成的假动作。中止时拒绝。 */
-export function gated(model: (job: Job) => AssistantMessage, tool: (job: Job, call: ToolCall) => ToolOutput): Actions & { gates: Gate[] } {
+export function gated(model: (job: Claimed) => AssistantMessage, tool: (job: Claimed, call: ToolCall) => ToolOutput): Actions & { gates: Gate[] } {
   const gates: Gate[] = [];
-  const gate = <T>(job: Job, signal: AbortSignal, make: () => T) =>
+  const gate = <T>(job: Claimed, signal: AbortSignal, make: () => T) =>
     new Promise<T>((resolve, reject) => {
       gates.push({ job, signal, finish: () => resolve(make()) });
       signal.addEventListener("abort", () => reject(new Error("aborted")));

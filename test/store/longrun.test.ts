@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createExecutor } from "../../src/executor/executor.ts";
-import type { Job } from "../../src/executor/executor.ts";
+import type { Claimed } from "../../src/executor/executor.ts";
 import { userLetter } from "../../src/kernel/types.ts";
 import { res } from "../plain.ts";
 import { loadProcess, loadSegment } from "../../src/store/db.ts";
@@ -11,7 +11,7 @@ import { countReads, fakeMemory, PRESET, reply, say, settle, tempDb, toolCall } 
 import { assertStoreInvariants } from "./invariants.ts";
 
 /** 每轮先读一个文件再回答；段里每多一条助手消息，用量多 400。大约四轮换一次段。 */
-function model(job: Job) {
+function model(job: Claimed) {
   const e = job.effect;
   if (e.kind === "callModel" && e.purpose === "handoff") return say("交接说明：继续回答下一条消息。");
   const usage = 400 * (job.segment.filter((m) => m.role === "assistant").length + 1);

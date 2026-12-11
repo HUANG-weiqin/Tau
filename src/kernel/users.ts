@@ -37,7 +37,7 @@ export function userEntries(seg: readonly Message[], end: number, seq: number): 
   const out: UserEntry[] = [];
   for (let i = 0; i < end; i++) {
     const m = seg[i]!;
-    if (m.role !== "user" || m.tau?.near === true) continue;
+    if (m.role !== "user" || m.tau?.near === true || (m.tau?.jobs !== undefined && m.tau.handoff !== true)) continue;
     const text = textOf(m);
     const image = blocksOf(m).some((c) => c.type === "image");
     const handoff = m.tau?.handoff === true;

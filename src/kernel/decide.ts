@@ -1,15 +1,20 @@
 // start、decide、effectOf：纯函数（见 .knowledge/kb-kernel.md）。
 import { briefBlock, briefLines, BRIEF_FIXED_BYTES, BRIEF_MAX_BYTES } from "./brief.ts";
 import { CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
-import { BYTES_PER_TOKEN, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
+import { BYTES_PER_TOKEN, briefOf, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, JOB_COMMAND_MAX_BYTES, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
+import { NOTICE_LOG_MAX_BYTES, NOTICE_TAIL_MAX_BYTES, NOTICES_TAIL_BYTES, noticeText, tailOf } from "./notice.ts";
 import { sameStructure, withCallParams } from "./snapshot.ts";
 import { collectUsers, USERS_MAX_BYTES, usersBlock, usersFrom } from "./users.ts";
 import { findTool } from "./tools.ts";
 import { textContent, unreachable } from "./types.ts";
-import type { AssistantMessage, Content, Effect, Ended, Env, ImageContent, Input, Instant, Letter, LetterMeta, Message, Phase, PresetSnapshot, Process, ProcessId, Purpose, ToolCall, ToolResultContent, Turn, Usage, UserTau } from "./types.ts";
+import type { AssistantMessage, Content, Effect, Ended, Env, ImageContent, Input, Instant, Job, JobOutcome, JobReport, Letter, LetterMeta, Message, Notice, Phase, PresetSnapshot, Process, ProcessId, Purpose, ToolCall, ToolResultContent, ToolTau, Turn, Usage, UserTau } from "./types.ts";
 
 export const INTERRUPTED = "被中断，结果未知";
 export const SKIPPED = "未执行";
+/** 等 `bash` 的时候停止了：命令成了任务 `n`，执行器会结束它（D117）。 */
+export const stoppedJob = (n: number): string => `已停止。正在结束这条命令（任务 ${n}），结束以后会通知你。`;
+/** 等 `bash` 的时候服务重启了：命令可能还在跑，它成了任务 `n`（D117）。 */
+export const interruptedJob = (n: number): string => `等待被打断：服务重启了。命令可能还在运行，它现在是任务 ${n}。查明结果以后会通知你。`;
 
 /** 建一个 idle 进程。`contextView` 是调用方读好的上下文视图（D72），空串就不写这个键。 */
 export function start(id: ProcessId, preset: PresetSnapshot, env: Env, contextView = ""): Process {
@@ -124,7 +129,12 @@ function step(d: Draft, input: Input): void {
     case "toolResult":
       if (phase.tag !== "awaitingTool" || input.n !== d.p.lastEffect) return;
       if (input.outcome.status === "interrupted") return endTurn(d, phase.turn, { error: "服务重启，工具被中断" });
-      return onToolResult(d, phase.turn, input.outcome.content);
+      return onToolResult(d, phase.turn, input.n, input.outcome.content, input.outcome.job);
+    case "jobResult":
+      return onJobResult(d, input);
+    case "jobStop":
+      if (d.p.jobs?.some((j) => j.n === input.job && j.stopping !== true)) setJobs(d, d.p.jobs.map((j) => (j.n === input.job ? { ...j, stopping: true } : j)));
+      return;
     case "reconfigure":
       return reconfigure(d, input.preset);
     default:
@@ -298,7 +308,9 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
       offset += text.length + 2;
       return moved;
     });
-    const tau: UserTau = { letters, handoff: true, note: [noteAt, noteAt + note.length], ...(entries.length === 0 && omitted === 0 ? {} : { users: entries, ...(omitted === 0 ? {} : { usersOmitted: omitted }) }), ...(block === "" ? {} : { brief: [usersPart.length, usersPart.length + block.length] as [number, number] }) };
+    // 带过去的通知，`tau.jobs` 跟着走（D117）：上层靠它认任务，第一条不是通知，所以和 `handoff` 并存。
+    const jobs = users.flatMap((u) => u.tau?.jobs ?? []);
+    const tau: UserTau = { letters, handoff: true, ...(jobs.length === 0 ? {} : { jobs }), note: [noteAt, noteAt + note.length], ...(entries.length === 0 && omitted === 0 ? {} : { users: entries, ...(omitted === 0 ? {} : { usersOmitted: omitted }) }), ...(block === "" ? {} : { brief: [usersPart.length, usersPart.length + block.length] as [number, number] }) };
     d.p = { ...kept, preset: to, segment: { seq: d.p.segment.seq + 1, memoryView, ...(contextView === "" ? {} : { contextView }) } };
     d.seg = [];
     push(d, userMessage(prefix + head + carried, images, true, d.env.now, tau, MESSAGE_MAX_BYTES + utf8Bytes(prefix)));
@@ -314,23 +326,107 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
   return fail();
 }
 
+/** 记录里的任务换成 `jobs`；空了就不留这个键。 */
+function setJobs(d: Draft, jobs: Job[]): void {
+  const { jobs: _, ...rest } = d.p;
+  d.p = jobs.length === 0 ? rest : { ...rest, jobs };
+}
+
+/** 调用参数里的命令，截到 `JOB_COMMAND_MAX_BYTES` 字节（含 `…`）；不是字符串就是空串。 */
+function commandOf(call: ToolCall): string {
+  const c = (call.arguments as Record<string, unknown>).command;
+  const s = typeof c === "string" ? c : "";
+  return utf8Bytes(s) <= JOB_COMMAND_MAX_BYTES ? s : `${briefOf(s, JOB_COMMAND_MAX_BYTES - utf8Bytes("…"))}…`;
+}
+
+/** 第一个待执行的调用经 `findTool` 解析成 `bash`。 */
+const isBash = (d: Draft, call: ToolCall): boolean => findTool(d.p.preset, call.name)?.name === "bash";
+
+/**
+ * 工具结果带的任务事实（D117 规则 1、2）：执行器原样带来，这里核对以后才认。返回本轮（`notices` 可能变了）和要写进结果消息的 `tau.job`。
+ * `running`：已在 `jobs` 里只更新 `seen`；否则要 `job.n` 就是这次副作用的编号、调用又是 `bash`，才加进 `jobs`；别的不认。
+ * `ended`：从 `jobs` 和 `turn.notices` 里拿掉；`tau.job` 在它原来在其中任何一处时写。
+ */
+function trackJob(d: Draft, turn: Turn, call: ToolCall, n: number, job: JobReport | undefined): { turn: Turn; tau?: ToolTau } {
+  if (job === undefined) return { turn };
+  const jobs = d.p.jobs ?? [];
+  const known = jobs.some((j) => j.n === job.n);
+  const queued = (turn.notices ?? []).some((x) => x.n === job.n);
+  if (job.state === "running") {
+    if (known) setJobs(d, jobs.map((j) => (j.n === job.n ? { ...j, seen: job.seen } : j)));
+    else if (job.n === n && isBash(d, call)) setJobs(d, [...jobs, { n, command: commandOf(call), startedAt: d.p.since ?? d.env.now, seen: job.seen }]);
+    else return { turn };
+    return { turn, tau: { job: { n: job.n, state: "running" } } };
+  }
+  setJobs(d, jobs.filter((j) => j.n !== job.n));
+  const { notices, ...bare } = turn;
+  const left = (notices ?? []).filter((x) => x.n !== job.n);
+  return { turn: left.length === 0 ? bare : { ...bare, notices: left }, ...(known || queued ? { tau: { job: { n: job.n, state: "ended" as const } } } : {}) };
+}
+
+/**
+ * 任务的结果（D117 规则 4、5）。不在 `jobs` 里的丢弃：每个任务只汇报一次。在的，拿掉它做成通知：
+ * 进程在运行就排到 `turn.notices`；空闲且上一轮正常结束（或没跑过）就写进段、开新一轮；别的结束原因只写进段，不叫醒。
+ */
+function onJobResult(d: Draft, input: Extract<Input, { kind: "jobResult" }>): void {
+  const job = d.p.jobs?.find((j) => j.n === input.job);
+  if (job === undefined) return;
+  // 进状态之前就截：记录每条输入都整行重写，不能存着不受限的输出。
+  const o = input.outcome;
+  const log = utf8Bytes(input.log) <= NOTICE_LOG_MAX_BYTES ? input.log : `${briefOf(input.log, NOTICE_LOG_MAX_BYTES - utf8Bytes("…"))}…`;
+  const outcome: JobOutcome = o.status === "lost" ? o : { ...o, tail: tailOf(o.tail, NOTICE_TAIL_MAX_BYTES) };
+  const notice: Notice = { n: job.n, command: job.command, log, outcome };
+  setJobs(d, (d.p.jobs ?? []).filter((j) => j !== job));
+  const { phase } = d.p;
+  switch (phase.tag) {
+    case "idle":
+      // 叫醒时模型马上读到通知，附输出；只记不醒时不附。
+      if (phase.ended === undefined || phase.ended === "done") {
+        pushNotices(d, [notice], true);
+        continueTurn(d, newTurn([]));
+      } else pushNotices(d, [notice], false);
+      return;
+    case "awaitingModel":
+    case "awaitingTool":
+      d.p = { ...d.p, phase: { ...phase, turn: { ...phase.turn, notices: [...(phase.turn.notices ?? []), notice] } } };
+      return;
+    default:
+      return unreachable(phase);
+  }
+}
+
+/**
+ * 通知写进段：一条用户消息，每个通知一段，不是信（`letters` 是空的）。`read`：写完模型马上会读到。
+ * 会读到才附输出，k 个通知的输出合计不超过 `NOTICES_TAIL_BYTES`；不会读到的（停下的进程）只写结论、命令和文件，免得堆在段末撑大换段。
+ */
+function pushNotices(d: Draft, notices: readonly Notice[], read: boolean): void {
+  const jobs = notices.map((x) => ({ n: x.n, outcome: x.outcome.status, ...(x.outcome.status === "exited" ? { code: x.outcome.code } : {}), ...(x.outcome.status === "lost" ? {} : { ms: x.outcome.ms }) }));
+  const cap = read ? Math.min(NOTICE_TAIL_MAX_BYTES, Math.floor(NOTICES_TAIL_BYTES / notices.length)) : 0;
+  push(d, userMessage(notices.map((x) => noticeText(x, cap)).join("\n\n"), [], false, d.env.now, { letters: [], jobs }));
+}
+
 /** 第 5.2 节，`toolResult` 正常。 */
-function onToolResult(d: Draft, turn: Turn, content: ToolResultContent): void {
+function onToolResult(d: Draft, turn0: Turn, n: number, content: ToolResultContent, job?: JobReport): void {
   const call = pendingCalls(d.seg)[0];
   if (!call) throw new Error("awaitingTool 时没有待执行的工具调用");
-  push(d, toolResult(call, content.content, content.isError, d.env.now));
+  const { turn, tau } = trackJob(d, turn0, call, n, job);
+  push(d, toolResult(call, content.content, content.isError, d.env.now, tau));
   const rest = pendingCalls(d.seg);
   if (rest.length > 0 && !overThreshold(d)) return enter(d, { tag: "awaitingTool", turn });
-  for (const c of rest) push(d, toolResult(c, textContent(SKIPPED), true, d.env.now, "skipped"));
+  for (const c of rest) push(d, toolResult(c, textContent(SKIPPED), true, d.env.now, { filled: "skipped" }));
   return atSafePoint(d, turn);
 }
 
 /**
  * 安全点（设计稿第 5.2 节）：这批工具结果都写完或补完，调用 `continueTurn` 之前。先查步数：步数用完时不合并，
- * 信留在 `queued`，由 `endTurn` 处理。否则排队的信合并成一条用户消息写进段，`replyTo` 和 `hops` 并进本轮。写入不计步。
+ * 信和通知留在本轮里，由 `endTurn` 处理。否则先写通知（D117），再把排队的信合并成一条用户消息写进段，`replyTo` 和 `hops` 并进本轮。写入不计步。
  */
-function atSafePoint(d: Draft, turn: Turn): void {
-  if (turn.steps >= STEPS_PER_TURN || turn.queued.length === 0) return continueTurn(d, turn);
+function atSafePoint(d: Draft, turn0: Turn): void {
+  const notices = turn0.notices ?? [];
+  if (turn0.steps >= STEPS_PER_TURN || (turn0.queued.length === 0 && notices.length === 0)) return continueTurn(d, turn0);
+  const { notices: _, ...turn } = turn0;
+  if (notices.length > 0) pushNotices(d, notices, true);
+  if (turn.queued.length === 0) return continueTurn(d, turn);
   const { text, images, metas } = render(turn.queued);
   push(d, userMessage(text, images, false, d.env.now, { letters: metas }));
   const handoff = wantsHandoff(d, turn.queued);
@@ -372,20 +468,30 @@ function warnNear(d: Draft): void {
   push(d, m);
 }
 
+/**
+ * 在 `awaitingTool` 阶段走到这里的路只有两条：`stop` 和工具结果 `interrupted`（别处调用它时调用都已补完）。
+ * 等的是 `bash` 时，命令可能还在跑：记成任务（`stopped` 时标 `stopping`），补的结果换成固定文字（D117 规则 3）。
+ */
 function endTurn(d: Draft, turn: Turn, ended: Ended): void {
   // 正在等的就是第一个待执行的调用：它可能已经开始。
   const waiting = d.p.phase.tag === "awaitingTool";
   pendingCalls(d.seg).forEach((c, i) => {
     const interrupted = waiting && i === 0;
-    push(d, toolResult(c, textContent(interrupted ? INTERRUPTED : SKIPPED), true, d.env.now, interrupted ? "interrupted" : "skipped"));
+    if (interrupted && isBash(d, c)) {
+      const n = d.p.lastEffect;
+      setJobs(d, [...(d.p.jobs ?? []).filter((j) => j.n !== n), { n, command: commandOf(c), startedAt: d.p.since ?? d.env.now, seen: 0, ...(ended === "stopped" ? { stopping: true as const } : {}) }]);
+      push(d, toolResult(c, textContent(ended === "stopped" ? stoppedJob(n) : interruptedJob(n)), true, d.env.now, { filled: "interrupted", job: { n, state: "running" } }));
+    } else push(d, toolResult(c, textContent(interrupted ? INTERRUPTED : SKIPPED), true, d.env.now, { filled: interrupted ? "interrupted" : "skipped" }));
   });
-  // 最终回复在合并排队的信之前算（设计稿 5.3 规则 3）。
+  // 最终回复在写通知和合并排队的信之前算（设计稿 5.3 规则 3）。
   sendReplies(d, turn, ended, finalReply(d.seg));
+  const notices = turn.notices ?? [];
+  if (notices.length > 0) pushNotices(d, notices, ended === "done");
   if (turn.queued.length > 0) {
     const { text, images, metas } = render(turn.queued);
     push(d, userMessage(text, images, false, d.env.now, { letters: metas }));
   }
-  if (ended === "done" && turn.queued.length > 0) return continueTurn(d, newTurn(turn.queued), wantsHandoff(d, turn.queued));
+  if (ended === "done" && (turn.queued.length > 0 || notices.length > 0)) return continueTurn(d, newTurn(turn.queued), wantsHandoff(d, turn.queued));
   d.p = { ...d.p, phase: { tag: "idle", ended }, since: d.env.now };
 }
 
@@ -510,10 +616,10 @@ function userMessage(text: string, images: readonly ImageContent[], limit: boole
 const omitBrief = ({ brief: _, note: __, ...rest }: UserTau): UserTau => rest;
 
 /** 工具结果：文本和图片都经 `fit`，图片张数受限。 */
-function toolResult(call: ToolCall, content: readonly Content[], isError: boolean, now: number, filled?: "interrupted" | "skipped"): Message {
+function toolResult(call: ToolCall, content: readonly Content[], isError: boolean, now: number, tau?: ToolTau): Message {
   const images = imagesOf(content);
   const text = content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
   // 有图片时，空串和没有文本一样：不加文本块。没有图片时保持从前的做法。
   const only = images.length > 0 && text === "";
-  return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: fit(only || (images.length === 0 && content.length === 0) ? undefined : text, images, true), isError, timestamp: now, ...(filled === undefined ? {} : { tau: { filled } }) };
+  return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: fit(only || (images.length === 0 && content.length === 0) ? undefined : text, images, true), isError, timestamp: now, ...(tau === undefined ? {} : { tau }) };
 }

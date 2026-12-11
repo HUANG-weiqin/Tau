@@ -6,7 +6,7 @@ import os from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createExecutor } from "../../src/executor/executor.ts";
-import type { Actions, Job } from "../../src/executor/executor.ts";
+import type { Actions, Claimed } from "../../src/executor/executor.ts";
 import { start } from "../../src/kernel/decide.ts";
 import { HOPS_MAX } from "../../src/kernel/derive.ts";
 import { textContent } from "../../src/kernel/types.ts";
@@ -199,7 +199,7 @@ test("预设没写 agents：模型调用 post 得到“不存在”的错误结�
 });
 
 /** 按进程 ID（没有就按预设 ID）和这个进程第几次调用模型，查脚本；脚本用完后回 `say("完")`。第几次按副作用编号记，崩溃重放同一个动作得到同一个回复。 */
-function byTurn(script: Record<string, AssistantMessage[] | ((job: Job, k: number) => AssistantMessage)>): Actions {
+function byTurn(script: Record<string, AssistantMessage[] | ((job: Claimed, k: number) => AssistantMessage)>): Actions {
   const seen = new Map<string, number>();
   const count = new Map<string, number>();
   return {
@@ -221,7 +221,7 @@ function byTurn(script: Record<string, AssistantMessage[] | ((job: Job, k: numbe
 }
 
 /** 这是一轮的第一次调用模型：段尾是用户消息。 */
-const startsTurn = (job: Job): boolean => job.segment.at(-1)?.role === "user";
+const startsTurn = (job: Claimed): boolean => job.segment.at(-1)?.role === "user";
 
 const textOf = (content: readonly { type: string; text?: string }[]): string => content.map((c) => c.text ?? "").join("");
 
@@ -258,7 +258,7 @@ test("B 被停止：回信写“被停止”，唤醒等它的 A", async (t) => 
 test("两个互相寄信的进程在 HOPS_MAX 处停住", async (t) => {
   const db = tempDb(t);
   const memory = fakeMemory();
-  const ping = (to: string) => (job: Job) => (startsTurn(job) ? use(toolCall(`c${job.effect.n}`, "post", { to, text: "乒" })) : say("寄了"));
+  const ping = (to: string) => (job: Claimed) => (startsTurn(job) ? use(toolCall(`c${job.effect.n}`, "post", { to, text: "乒" })) : say("寄了"));
   // 从接近上限的跳数起步，免得空跑 1000 多封信：startProcess 的第一封信跳数是 0，所以清空信箱，改放一封带跳数的进程信。
   for (const [id, other] of [["a", "b"], ["b", "a"]] as const) {
     startProcess(db, memory, id, BOSS, "开始", 0);
