@@ -15,7 +15,7 @@ const O_EXLOCK = 0x10000000;
 const EXIT_RE = /^-?\d+\n$/;
 const ID_RE = /^(\d+) (\d+) (\d+)\n$/;
 const ID_WAIT_MS = 8000;
-const winPath = (p: string): string => path.resolve(p).replace(/\//g, "\\");
+export const winPath = (p: string): string => path.resolve(p).replace(/\//g, "\\");
 export const bashPath = (p: string): string => path.resolve(p).replace(/\\/g, "/");
 
 let shell: string | null | undefined;

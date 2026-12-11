@@ -56,7 +56,7 @@ function checkFreeId(db: DatabaseSync, id: ProcessId): void {
  * 带 `from`（只对信）：发送者、跳数、`replyTo` 都从 `from.id` 的记录构造，和它调用 `post` 寄出的信同形，永远不带 `reply`，所以不能伪造回信。
  * 拒绝（什么都不写）：`from.id` 不存在、等于目标、跳数超过 `HOPS_MAX`。
  */
-export function send(db: DatabaseSync, id: ProcessId, input: Extract<Input, { kind: "letter" | "stop" | "reconfigure" }>, images: readonly Image[] = [], from?: { id: ProcessId; reply: boolean }): void {
+export function send(db: DatabaseSync, id: ProcessId, input: Extract<Input, { kind: "letter" | "stop" | "reconfigure" | "jobStop" }>, images: readonly Image[] = [], from?: { id: ProcessId; reply: boolean }): void {
   tx(db, () => {
     const p = loadProcess(db, id);
     if (!p) throw new Error(`没有这个进程：${id}`);
@@ -90,7 +90,7 @@ export function pruneSegments(db: DatabaseSync, id: ProcessId, before: number): 
 
 /**
  * 删一个进程的记录和全部段。不碰记忆、`blobs`、`effects`（空闲的进程没有 `effects` 行）。
- * 拒绝（抛错，什么都不删）：没有这个进程、不是空闲、信箱里有它的输入、有进程的 `parent` 是它、它在任何 `turn.replyTo` 或排队的信的 `replyTo` 里。
+ * 拒绝（抛错，什么都不删）：没有这个进程、不是空闲、还有任务（D117）、信箱里有它的输入、有进程的 `parent` 是它、它在任何 `turn.replyTo` 或排队的信的 `replyTo` 里。
  * 这样被删的进程不再被任何地方引用。执行器里还有它的动作没收尾，这里看不到，由服务在调用之前查。
  */
 export function removeProcess(db: DatabaseSync, id: ProcessId): void {
@@ -99,6 +99,7 @@ export function removeProcess(db: DatabaseSync, id: ProcessId): void {
     const p = all.find((x) => x.id === id);
     if (!p) throw new Error(`没有这个进程：${id}`);
     if (p.phase.tag !== "idle") throw new Error(`进程 ${id} 不是空闲，不能删。`);
+    if (p.jobs?.length) throw new Error(`进程 ${id} 还有 ${p.jobs.length} 个任务（编号 ${p.jobs.map((j) => j.n).join("、")}），先结束它们（job_stop），通知处理完再删。`);
     const mail = db.prepare("SELECT process_id, input_json FROM mailbox").all().map((r) => ({ id: r.process_id as string, input: JSON.parse(r.input_json as string) as Input }));
     if (mail.some((m) => m.id === id)) throw new Error(`信箱里还有进程 ${id} 的输入，不能删。`);
     const child = all.find((x) => x.parent === id);

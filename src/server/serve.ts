@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
 import type { Models } from "@earendil-works/pi-ai";
 import { createActions } from "../executor/actions.ts";
+import { createJobHost } from "../executor/jobhost.ts";
 import { createExecutor } from "../executor/executor.ts";
 import { hurried } from "../kernel/decide.ts";
 import { finalReply, limits, startError } from "../kernel/derive.ts";
@@ -43,6 +44,8 @@ export interface ServeOptions {
   toolsDir: string;
   models: Models;
   memory: (db: DatabaseSync) => Memory;
+  /** 任务文件放在 `<home>\.tau\extras\shell`；不给就是用户目录。 */
+  home?: string;
 }
 
 export interface Service {
@@ -67,7 +70,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     if (kind === undefined) watchers.get(id)?.forEach((s) => reply(s, text));
     push(id, text, kind !== undefined);
   }
-  const exec = createExecutor(db, createActions(opts.models, onText, opts.pipe, (hash) => readBlob(db, hash), (id, n, delta) => onText(id, n, delta, "output")));
+  const exec = createExecutor(db, createActions(opts.models, onText, opts.pipe, (hash) => readBlob(db, hash), (id, n, delta) => onText(id, n, delta, "output")), createJobHost(opts.home), pump);
   const mustLoad = (id: ProcessId): Process => { const p = loadProcess(db, id); if (!p) throw new Error(`没有这个进程：${id}`); return p; };
 
   /** `workdir` 顶掉预设文件里的工作目录，`over` 改记忆库或给工作目录的默认值（`spawn`、`start`、`check`、`fork` 用）。 */
@@ -80,6 +83,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
       if (!h) break;
       if (h.abort !== null) exec.abort(h.process.id, h.abort);
       if (hurried(h.process)) exec.hurry(h.process.id, h.process.lastEffect);
+      exec.watch(h.process);
       if (subscriptions.size > 0) {
         push(h.process.id, update(h, now));
         h.appended.messages.forEach((message, i) => push(h.process.id, { type: "message", process: h.process.id, segment: h.process.segment.seq, seq: h.appended.from + i, message }, true));
@@ -147,6 +151,10 @@ export async function serve(opts: ServeOptions): Promise<Service> {
         return awaitFinal(s, req.process);
       case "stop":
         send(db, req.process, { kind: "stop" });
+        reply(s, { type: "receipt", process: req.process }).end();
+        return pump();
+      case "job_stop":
+        send(db, req.process, { kind: "jobStop", job: req.job });
         reply(s, { type: "receipt", process: req.process }).end();
         return pump();
       case "fork": {
@@ -278,11 +286,15 @@ export async function serve(opts: ServeOptions): Promise<Service> {
   }
 
   pump();
+  // 启动对账：恢复和第一次 pump 之后，看着每个进程记录里的任务；第一轮判定在 ready 里做。
+  for (const p of loadProcesses(db)) exec.watch(p);
+  exec.ready();
   return {
     server,
     db,
     async close() {
       closing = true;
+      exec.stop();
       for (const sub of subscriptions) sub.socket.destroy();
       subscriptions.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -399,6 +411,7 @@ function parseRequest(line: string): Request {
     if (r.op === "history" && str(r, "process") && num("segment") && num("from")) return r as Request;
     if (r.op === "watch" && (!("process" in r) || str(r, "process")) && ((r as Record<string, unknown>).messages === undefined || typeof (r as Record<string, unknown>).messages === "boolean")) return r as Request;
     if (r.op === "stop" && str(r, "process")) return r as Request;
+    if (r.op === "job_stop" && str(r, "process") && Number.isSafeInteger((r as Record<string, unknown>).job) && ((r as Record<string, unknown>).job as number) >= 0) return r as Request;
     if (r.op === "reconfigure" && str(r, "process")) return checkReconfigure(r as Record<string, unknown>) as Request;
     if (r.op === "fork" && str(r, "process") && num("before") && ((r as Record<string, unknown>).preset === undefined || str(r, "preset")) && (!("workdir" in r) || str(r, "workdir")) && memOk(r) && idOk((r as Record<string, unknown>).id)) return r as Request;
     const images = "images" in r ? r.images : [];

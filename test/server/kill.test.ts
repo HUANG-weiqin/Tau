@@ -217,6 +217,12 @@ test("服务运行中被随机硬杀 5 次：每次恢复后没有 running 行�
   const ps = (await exchange(pipe, { op: "ps" }))?.[0];
   assert.ok(ps?.type === "ps");
   assert.deepEqual(ps.processes.map((v) => v.self.phase.tag), procs.map(() => "idle"));
+  // 任务恰好汇报一次（D117）：等到没有任务在看（判定间隔 1 秒，被停止的任务还要先杀），才算静止。
+  for (const end = Date.now() + 60_000; ; await sleep(100)) {
+    const now = (await exchange(pipe, { op: "ps" }))?.[0];
+    if (now?.type === "ps" && now.processes.every((v) => (v.self.jobs?.length ?? 0) === 0 && v.self.phase.tag === "idle")) break;
+    assert.ok(Date.now() < end, "任务没有在 60 秒内汇报完：服务没有对账，或汇报卡住了");
+  }
   await hardKill(child);
 
   const db = openDb(dbPath);
@@ -227,15 +233,33 @@ test("服务运行中被随机硬杀 5 次：每次恢复后没有 running 行�
     assert.deepEqual(all.map((p) => p.id).sort(), procs.map((p) => p.id).sort());
     for (const p of all) assert.equal(p.phase.tag, "idle");
     assertStoreInvariants(db);
+    // 至少一次：被打断、被停止的 bash 补的结果记成了任务，任务号的集合要和通知里的完全相等，按进程分别比。
+    for (const p of all) {
+      assert.equal(p.jobs, undefined, `进程 ${p.id} 还有任务`);
+      const msgs = allMessages(db, p.id);
+      const made = msgs.flatMap((m) => (m.role === "toolResult" && m.tau?.filled === "interrupted" && m.tau.job !== undefined ? [m.tau.job.n] : []));
+      const told = msgs.flatMap((m) => (m.role === "user" && m.tau?.jobs !== undefined && m.tau.handoff !== true ? m.tau.jobs.map((j) => j.n) : []));
+      assert.deepEqual([...new Set(told)].sort((a, b) => a - b), [...new Set(made)].sort((a, b) => a - b), `进程 ${p.id}：记下的任务和通知对不上`);
+    }
 
     // 每条用户消息拆成发出时的原文：排队的几条在本轮结束时用空行连成一条。
     // 上一轮没有正常结束时，decide 在下一条消息前面加一段说明（kb-kernel 的常量）。它不是原文，先去掉。
     const NOTE = /^（(上一轮被停止|上一轮的步数用完了|上一轮出错，没有做完：)/;
     const seen = new Map<string, string[]>();
     let merged = 0;
+    const noticed = new Set<string>();
     for (const p of all) {
       for (const m of allMessages(db, p.id)) {
         if (m.role !== "user") continue;
+        if (m.tau?.jobs !== undefined && m.tau.handoff !== true) {
+          // 内核写的任务通知（D117），和 tau.near 同一类：不是谁发的信。每个任务编号最多出现在一条通知里。
+          for (const j of m.tau.jobs) {
+            const key = `${p.id}#${j.n}`;
+            assert.ok(!noticed.has(key), `任务 ${key} 出现在不止一条通知里`);
+            noticed.add(key);
+          }
+          continue;
+        }
         assert.equal(typeof m.content, "string");
         const texts = String(m.content).split("\n\n");
         if (NOTE.test(texts[0]!)) texts.shift();

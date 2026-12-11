@@ -29,6 +29,8 @@ export type Request =
   /** `handoff` 为真：换段信（D64 第 7 组），这封信写进段时，下一次调用的用途是 handoff。`from` 是进程 ID：以它的名义寄出，发送者、跳数从它的记录构造；`reply` 为真时必须带 `from`，回信寄给它（D64 第 8 组）。 */
   | { op: "send"; process: string; text: string; images?: string[]; handoff?: boolean; from?: string; reply?: boolean }
   | { op: "stop"; process: string }
+  /** 结束进程的一个任务（D117）：把 `jobStop` 放进它的信箱，回执。任务不在记录里就什么都不做。死讯作为 `jobResult` 回来，不叫醒进程。 */
+  | { op: "job_stop"; process: string; job: number }
   | { op: "ps" }
   /**
    * 从进程当前段里一条用户消息（段内序号 `before`）前面分叉出新进程；不带 `before` 复制整个当前段。带 `preset` 是换角色：用这个预设的快照和记忆。

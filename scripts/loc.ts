@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const BUDGET = 5200;
+const BUDGET = 5320;
 const root = join(import.meta.dirname, "..", "src");
 
 let total = 0;

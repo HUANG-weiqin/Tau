@@ -8,7 +8,8 @@ const USAGE = `用法：
   tau start <预设> <消息>
   tau send <进程> <消息>
   tau ps
-  tau stop <进程>`;
+  tau stop <进程>
+  tau job-stop <进程> <任务号>`;
 
 export async function main(argv: readonly string[], pipe: string = process.env.TAU_PIPE || PIPE): Promise<number> {
   const [cmd, target, ...rest] = argv;
@@ -17,6 +18,7 @@ export async function main(argv: readonly string[], pipe: string = process.env.T
     return command(pipe, cmd === "start" ? { op: "start", preset: target, text } : { op: "send", process: target, text });
   }
   if (cmd === "stop" && target) return command(pipe, { op: "stop", process: target });
+  if (cmd === "job-stop" && target && /^\d+$/.test(rest[0] ?? "")) return command(pipe, { op: "job_stop", process: target, job: Number(rest[0]) });
   if (cmd === "ps") return command(pipe, { op: "ps" });
   console.error(USAGE);
   return 2;
@@ -32,7 +34,7 @@ async function command(pipe: string, req: Request): Promise<number> {
       case "receipt":
         receipt = true;
         if (req.op === "start") console.error(`进程 ${r.process}`);
-        if (req.op === "stop") code = 0;
+        if (req.op === "stop" || req.op === "job_stop") code = 0;
         return;
       case "text":
         if (r.delta !== "") streamed = true;
