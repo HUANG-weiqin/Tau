@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcess, ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -6,6 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { bashPath, findShell, groupMembers, killTrees } from "./jobs.ts";
 import { clip, MESSAGE_MAX_BYTES } from "../kernel/derive.ts";
 import { textContent } from "../kernel/types.ts";
 import type { ToolResultContent } from "../kernel/types.ts";
@@ -25,18 +26,6 @@ const DRAIN_MS = 200;
 const WRAPPER = 'echo $$ > "$TAU_PGID" || exit; export -n TAU_PGID TAU_COMMAND; eval "$TAU_COMMAND"';
 
 const fail = (text: string): ToolResultContent => ({ content: textContent(text), isError: true });
-
-let shell: string | null | undefined;
-
-// Git for Windows 的 bin\bash.exe 会把 /mingw64/bin 和 /usr/bin 放进 PATH，所以 `-c` 就够用；`-l` 每次多花约 0.8 秒。
-// git.exe 在 <根>\cmd、<根>\bin 或 <根>\mingw64\bin。不用 System32 或 WindowsApps 里的 bash.exe，那是 WSL。
-function findShell(): string | null {
-  if (shell !== undefined) return shell;
-  const gitDirs = (process.env.PATH ?? "").split(path.delimiter).filter((d) => d !== "" && existsSync(path.join(d, "git.exe")));
-  const roots = gitDirs.flatMap((d) => [d, path.dirname(d), path.dirname(path.dirname(d))]);
-  shell = roots.map((root) => path.join(root, "bin", "bash.exe")).find((p) => existsSync(p)) ?? null;
-  return shell;
-}
 
 const lineEnd = (body: string): string => (body === "" || body.endsWith("\n") ? "" : "\n");
 
@@ -64,10 +53,6 @@ function output() {
   return { push, text, raw };
 }
 
-// 运行辅助程序，返回它的 stdout；出错也不抛出。
-const capture = (file: string, args: string[]): Promise<string> =>
-  new Promise((done) => execFile(file, args, { windowsHide: true }, (_e, stdout) => done(String(stdout))));
-
 // 超时或中止时结束命令启动的进程，哪步失败都不管。只靠 taskkill /T 不够：bash fork 出的子进程再 exec
 // msys 程序时（如 `sleep 30; true` 里的 sleep），中间的 Windows 进程会退出，父进程链断开；但它们还在 bash 的
 // msys 进程组里。所以先用 taskkill /F /T 结束 bash 的进程树，再读 pgid 文件：bash 已经没了，读到的不会再变。
@@ -75,16 +60,11 @@ const capture = (file: string, args: string[]): Promise<string> =>
 // Windows pid 交给 taskkill /F /T；再查一遍，结束其间 exec 出来的。不用 msys 的 kill -9：信号发给 exec 到一半的
 // 进程会卡 5 秒，其间别的组员照常运行。仍会漏掉的进程见 kb-tools 的“结束进程”。
 async function killAll(exe: string, pid: number | undefined, pgidFile: string): Promise<void> {
-  const killTrees = (pids: string[]) => pids.length > 0 && capture("taskkill", ["/F", "/T", ...pids.flatMap((p) => ["/PID", p])]);
   await killTrees([String(pid)]);
   const pgid = (await readFile(pgidFile, "utf8").catch(() => "")).trim();
   if (!/^\d+$/.test(pgid)) return; // bash 没开始执行命令，也不会再开始了
-  const group = async (): Promise<string[]> => {
-    const ps = await capture(path.join(exe, "..", "..", "usr", "bin", "ps.exe"), ["-l"]); // PID PPID PGID WINPID…，行首可有状态字母
-    return [...ps.matchAll(/^[^\d\n]*\d+\s+\d+\s+(\d+)\s+(\d+)/gm)].filter((m) => m[1] === pgid).map((m) => m[2] ?? "");
-  };
-  await killTrees(await group());
-  await killTrees(await group());
+  await killTrees(await groupMembers(exe, pgid));
+  await killTrees(await groupMembers(exe, pgid));
 }
 
 /** 命令的环境：服务的环境，加上进程 ID 和服务实际监听的管道名；去掉 MSYS_NO_PATHCONV。 */
@@ -112,7 +92,6 @@ const POLL_MS = 200;
 // 预览每次轮询最多读这么多：写得快的命令不能让一次推送占住事件循环，剩下的留给下一次。
 const PUSH_MAX = 1024 * 1024;
 const winPath = (p: string): string => path.resolve(p).replace(/\//g, "\\");
-const bashPath = (p: string): string => path.resolve(p).replace(/\\/g, "/");
 // 启动失败的文字：工作目录没了（被删、改名、拔掉的盘）是它自己的毛病，不是模型写错，说清楚；只在 spawn 失败以后才查。
 const noStart = (workdir: string, why: string): string => existsSync(workdir) ? `无法启动 bash（工作目录 ${workdir}）：${why}` : `工作目录 ${bashPath(workdir)} 不存在了（被删了或改了名）。bash 和工具定义都运行不了，换什么命令都一样，不要再试；read、write、edit 带绝对路径照常能用。结束这一轮，告诉用户：恢复这个目录，或者给这个进程换工作目录。用户已经换了（self 的 pending 里有 workdir）时，先调用 handoff 换段，新目录才生效。`;
 const drop = (...files: string[]): void => {
