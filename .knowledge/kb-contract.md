@@ -260,7 +260,6 @@ v2 的原语都按[取舍顺序](kb-extending.md#取舍顺序)第 4 条第 3 支
 | 旧版本不能读新信箱：库里有 `reconfigure` 输入时，换回没有它的旧版本，旧版本不认这种输入，信箱会卡住 | 不降级。真要降级，先停服务，确认 `mailbox` 的 `input_json` 里没有 `reconfigure`（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。D71 到 D73 只加可选键，没升 `SCHEMA_VERSION`，所以旧版本不会因为版本号拒绝打开：库能打开，不代表旧版本认得里面的新输入（[D74](kb-decisions.md#d74-迁移的规矩)） |
 | pi-ai 的重试只覆盖拿到成功的响应之前的错误 | 流式输出中途的错误，由内核重发，连续最多 `RETRIES_PER_REPLY` 次，用完本轮出错结束（D92）。`error` 重发不分原因，鉴权失败这类必然重复的也会多发几次 |
 | 预算路径上回答只剩 1,024 | 算法见 [kb-executor 的调用模型](kb-executor.md#调用模型actionsts)；换模型时先算 |
-| 不发输出上限的 API（openai-codex-responses），总输出可能超过 `outputMax` | 不支持。tau 本来也调不了它 |
 | 工具定义的 schema 内层不合法，进程第一次调用模型就失败 | 改文件，`start` 新进程。上层的中转生成定义时负责规整 schema |
 | 工具定义存在每个 `state_json` 里，`self` 和 `ps` 变慢 | 定义有大小上限；真的变慢时加表达式索引 |
 | 旧版本不认信箱里的 `jobResult`、`jobStop`：换回旧版本，信箱会卡住 | 不降级（同 `reconfigure` 那一行，[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)） |

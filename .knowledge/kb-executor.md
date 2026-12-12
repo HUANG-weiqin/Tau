@@ -141,7 +141,7 @@ hurry(id, n)
 
 - 传 `{ ...model, maxTokens: cap }`，`options.maxTokens` 也传 `cap`。
 - 按预算思考的路径（anthropic-messages 上没有 `forceAdaptiveThinking` 的模型）：pi-ai 先把预算加到 `options.maxTokens` 上，再按模型的 `maxTokens` 截。模型的 `maxTokens` 已经是 `cap`，所以总数不超过 `cap`。预算再被压到“上限减 1,024”以内。
-- 其余路径（自适应思考、openai-completions、openai-responses）：思考和回答共用 `max_tokens`（responses 是 `max_output_tokens`），就是 `cap`。这是 provider 的语义，已用真模型核实（[D34](kb-decisions.md#d34-第-3-步真模型核实)）；muse-spark-1.3-contributor 超过上限，不支持。
+- 其余路径（自适应思考、openai-completions、openai-responses）：思考和回答共用 `max_tokens`（responses 和 codex 是 `max_output_tokens`），就是 `cap`。这是 provider 的语义，已用真模型核实（[D34](kb-decisions.md#d34-第-3-步真模型核实)）；muse-spark-1.3-contributor 超过上限，不支持。
 - `xhigh` 和 `max` 在预算路径上按 `high` 的预算算（pi-ai 的 `clampReasoning`）。
 - 为什么不从 `maxTokens` 里减预算：只有预算路径会把预算加回去。别的路径上，减掉的部分白白少了。窗口小的模型只剩 1,024，回复以 `length` 结束，本轮出错。
 

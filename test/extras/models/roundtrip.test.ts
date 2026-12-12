@@ -65,17 +65,25 @@ function describe(a: Obj, b: Obj): string {
 const TAU_LEVELS: (ThinkingLevel | undefined)[] = [undefined, "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
- * 已知而且接受的差别，每一条写为什么可以接受。没列的差别都算错。
- * 1. `thinking: {type: "disabled"}`：响应里没有“能不能关思考”这一项。目录里有的模型关得掉，有的（fable、opus-5.5）关不掉，
- *    发给关不掉的模型会报错。生成的 Anthropic 自适应条目一律不发 disabled（`off: null`），不思考时走模型的默认，最坏是多想一点。
- * 2. haiku 的 `eager_input_streaming`（请求体 `tools.N`）和请求头 `anthropic-beta` 里的 fine-grained-tool-streaming：
- *    目录里 haiku-4.5 的兼容开关写了 `supportsEagerToolInputStreaming: false`，这是个别模型的怪癖，响应里没有。
- *    生成的条目照同类（haiku）的兼容开关，所以 haiku-4.5 和 haiku-5.5 互相猜错一个；这两处是同一个开关的两面。
+ * 响应里没有、生成不出来的两样，比请求之前对齐成 M 的；别的差别一律算错。
+ * 1. 代际开关：这一代模型才支持的写法，生成的条目照同类里最像的那个抄。真遇到的目录外模型比它的模板新，抄过来是对的；
+ *    这个测试常常拿新一代去猜旧一代（haiku-4.5 照 haiku-5.5、sonnet-5 照 sonnet-5.5），所以对不上。
+ *    不自适应的模型不许带 supportsMidConvoEffort，在下面单独断言。
+ * 2. Anthropic 模型能不能关思考（`thinkingLevelMap.off`）：目录里有的关得掉，有的（fable、opus-5.5）关不掉，发给关不掉的会报错。
+ *    生成的自适应条目一律当关不掉（`off: null`），不思考时走模型的默认，最坏是多想一点。
  */
-const ACCEPTED: { why: string; ok: (id: string, part: string) => boolean }[] = [
-  { why: "不发 disabled", ok: (_id, part) => part === '.body.thinking: {"type":"disabled"} -> undefined' },
-  { why: "haiku 的个别怪癖：eager_input_streaming 和 anthropic-beta", ok: (id, part) => id.startsWith("claude-haiku-") && (/^\.body\.tools\.\d+\.eager_input_streaming: /.test(part) || part.startsWith(".headers.anthropic-beta: ")) },
-];
+const GENERATION = ["supportsMidConvoEffort", "supportsMidConvoSystemMessages", "supportsMidConvoToolChanges", "supportsEagerToolInputStreaming"];
+function aligned(gen: Model<Api>, m: Model<Api>): Model<Api> {
+  const copy = (into: Obj, from: Obj, key: string): void => {
+    if (from[key] === undefined) delete into[key];
+    else into[key] = from[key];
+  };
+  const compat: Obj = { ...(gen.compat as Obj | undefined) };
+  for (const key of GENERATION) copy(compat, (m.compat ?? {}) as Obj, key);
+  const map: Obj = { ...(gen.thinkingLevelMap as Obj | undefined) };
+  if (m.api === "anthropic-messages") copy(map, (m.thinkingLevelMap ?? {}) as Obj, "off");
+  return { ...gen, compat, thinkingLevelMap: map } as Model<Api>;
+}
 
 test("往返：每个 pi-ai 目录里的 Copilot 聊天模型，当作目录外的新模型生成，发出的请求和目录里的它自己一样", async () => {
   const diffs: string[] = [];
@@ -86,6 +94,7 @@ test("往返：每个 pi-ai 目录里的 Copilot 聊天模型，当作目录外�
     assert.equal(e.id, m.id);
     const gen = e as unknown as Model<Api>;
     assert.equal(gen.api, m.api, `${m.id}: 接口`);
+    if (m.api === "anthropic-messages" && (m.compat as Obj | undefined)?.forceAdaptiveThinking !== true) assert.equal((gen.compat as Obj | undefined)?.supportsMidConvoEffort, undefined, `${m.id}: 不自适应`);
     assert.equal(gen.contextWindow, m.contextWindow);
     assert.equal(gen.maxTokens, m.maxTokens);
     assert.deepEqual(gen.input, m.input);
@@ -96,7 +105,7 @@ test("往返：每个 pi-ai 目录里的 Copilot 聊天模型，当作目录外�
     for (const level of TAU_LEVELS) {
       if (level !== undefined && !a.has(level)) continue; // tau 不会对 M 发它不支持的级别
       const ra = await request(m, level);
-      const rb = await request(gen, level);
+      const rb = await request(aligned(gen, m), level);
       try {
         assert.deepEqual(rb, ra);
       } catch {
@@ -104,9 +113,5 @@ test("往返：每个 pi-ai 目录里的 Copilot 聊天模型，当作目录外�
       }
     }
   }
-  const unexpected = diffs.filter((d) => {
-    const id = d.split(" @ ")[0]!;
-    return !d.slice(d.indexOf(": ", d.indexOf(" @ ")) + 2).split("; ").every((part) => ACCEPTED.some((a) => a.ok(id, part)));
-  });
-  assert.deepEqual(unexpected, [], `请求体有差别：\n${unexpected.join("\n")}`);
+  assert.deepEqual(diffs, [], `请求体有差别：\n${diffs.join("\n")}`);
 });

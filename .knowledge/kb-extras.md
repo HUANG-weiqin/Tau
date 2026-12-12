@@ -455,7 +455,7 @@ schtasks /Create /TN "tau-backup" /SC DAILY /ST 03:30 /TR "node \"<仓库>\extra
 - 每个模型生成一个条目：
   - pi-ai 目录里有同 `id` 的：拿它当模板，接口、思考、兼容开关都照它，只用 `/models` 改上下文窗口、输出上限、能不能看图。
   - 没有的：接口按 `supported_endpoints` 选，`/v1/messages`、`/responses`、`/chat/completions` 依次对应 `anthropic-messages`、`openai-responses`、`openai-completions`，排在前面的优先。字段没有或是空列表时走 `/chat/completions`，也就是 `openai-completions`（VS Code、Zed 缺这个字段都这样，不按名字猜：`o5-mini` 这种名字猜出来会每次 400）。写了但一个都认不出：跳过这个模型，别的不受影响。模板是 pi-ai 目录里同一种接口、`id` 前缀相同最长的那个模型，所以缺 endpoints 时模板只在 completions 的条目里找（`gemini-*`、`kimi-*` 等）。价格写 0。
-  - 思考照元数据推，写法照模板那一类条目。`reasoning` 为真：`supports.thinking`、`adaptive_thinking` 为真，或 `reasoning_effort` 非空。`reasoning_effort` 小写后只认 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`compat` 先拷模板的，去掉 `forceAdaptiveThinking`，再按下面改。`thinkingLevelMap` 只在 `reasoning` 为真时才可能有：
+  - 思考照元数据推，写法照模板那一类条目。`reasoning` 为真：`supports.thinking`、`adaptive_thinking` 为真，或 `reasoning_effort` 非空。`reasoning_effort` 小写后只认 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`compat` 先拷模板的，去掉 `forceAdaptiveThinking`（Anthropic 接口上不自适应时，再去掉 `supportsMidConvoEffort`：pi-ai 见了它就发自适应思考），再按下面改。`thinkingLevelMap` 只在 `reasoning` 为真时才可能有：
     - Anthropic 且 `adaptive_thinking`：`compat.forceAdaptiveThinking = true`；`off: null`（响应不说能不能关，不发 `thinking: disabled`）；列出了级别时，`xhigh`、`max` 写了才算支持，值同名；没列出的 `minimal` 到 `high` 落在最近的一档上，同样近取低的。
     - Anthropic 不自适应：按预算思考，没有映射，不写 `forceAdaptiveThinking`。
     - OpenAI 两种（`openai-responses`、`openai-completions`），列出了级别时：六个级别都写，列出的值同名，没列出的 `xhigh`、`max` 是 `null`，`minimal` 到 `high` 落在最近的一档；`off` 是 `"none"`（列了 `none`）或 `null`。`openai-completions` 再写 `compat.supportsReasoningEffort`（有没有列出级别）。
@@ -470,7 +470,7 @@ schtasks /Create /TN "tau-backup" /SC DAILY /ST 03:30 /TR "node \"<仓库>\extra
 - 谁跑：`login github-copilot` 成功以后跑一次；桥启动时跑一次，`/api/models` 发现上次成功已超过 6 小时，也在后台跑（同时只跑一个）；`node extras/models/copilot.ts` 手动跑。
 - 代价：
   - 桥没开、也没手动跑，列表就旧着：新模型晚一点出现，不丢东西。
-  - 目录外的新模型，请求细节是照元数据和模板推的。推错了，调用会报错。等 pi-ai 收录了它，下一次生成就以 pi-ai 的条目为模板。
+  - 目录外的新模型，请求细节是照元数据和模板推的。这一代才有的开关（对话中途改 effort、系统消息、工具）响应里看不出来，照模板抄。推错了，调用会报错。等 pi-ai 收录了它，下一次生成就以 pi-ai 的条目为模板。
   - 没有真账号测过：作者没有 Copilot 订阅。字段和取值照官方插件和别的客户端的源码，测试用自己造的响应。
 
 ### MCP 中转

@@ -148,7 +148,7 @@ test("新模型：supported_endpoints 没写或空列表，走 /chat/completions
   const bare = (id: string) => buildEntry(item(id, { supported_endpoints: undefined, capabilities: { supports: { thinking: false } } }), catalog)!;
   assert.equal(bare("o5-mini").api, "openai-completions", "o5-mini 不会被猜成 anthropic-messages");
   for (const id of ["gemini-3.8-flash", "gemini-4-argon", "kimi-k3"]) assert.equal(bare(id).api, "openai-completions", id);
-  assert.equal((bare("gemini-4-argon").compat as Obj).supportsDeveloperRole, false, "gemini-* 的模板");
+  assert.equal((bare("gemini-4-argon").compat as Obj).supportsStore, false, "gemini-* 的模板");
 });
 
 test("新模型：模板是同一种接口、id 前缀相同最长的那个；同样长取目录里靠前的", () => {
@@ -158,7 +158,7 @@ test("新模型：模板是同一种接口、id 前缀相同最长的那个；�
   assert.equal((e("claude-haiku-4.9", ["/v1/messages"]).compat as Obj | undefined)?.supportsEagerToolInputStreaming, false, "claude-haiku-4.9 → claude-haiku-4.5");
   assert.equal((e("claude-haiku-5.9", ["/v1/messages"]).compat as Obj | undefined)?.supportsEagerToolInputStreaming, undefined, "claude-haiku-5.9 → claude-haiku-5.5");
   assert.deepEqual(e("gpt-6.1-nova", ["/responses"]).headers, headers);
-  assert.equal((e("gemini-9", ["/chat/completions"]).compat as Obj).supportsDeveloperRole, false, "gemini-9 → gemini-*（openai-completions）");
+  assert.equal((e("gemini-9", ["/chat/completions"]).compat as Obj).supportsStore, false, "gemini-9 → gemini-*（openai-completions）");
   // 目录里没有这种接口的模型：不拿别种接口的兼容开关
   const onlyAnthropic = catalog.filter((m) => m.api === "anthropic-messages");
   const bare = buildEntry(item("gpt-9", { supported_endpoints: ["/responses"] }), onlyAnthropic)!;
@@ -204,6 +204,7 @@ test("新模型的思考：Anthropic 不自适应——预算式，没有映射�
   const e = buildEntry(item("claude-haiku-5.9", { capabilities: { supports: { thinking: true, adaptive_thinking: false, reasoning_effort: ["low", "high"] } } }), catalog)!;
   assert.equal(e.reasoning, true);
   assert.equal((e.compat as Obj | undefined)?.forceAdaptiveThinking, undefined);
+  assert.equal((e.compat as Obj | undefined)?.supportsMidConvoEffort, undefined, "不自适应的模型带着它，pi-ai 会发自适应思考");
   assert.equal(e.thinkingLevelMap, undefined);
 });
 
@@ -212,13 +213,14 @@ test("新模型的思考：没有任何思考字段的不是推理模型，没�
   assert.equal(e.reasoning, false);
   assert.equal(e.thinkingLevelMap, undefined);
   assert.equal((e.compat as Obj | undefined)?.forceAdaptiveThinking, undefined, "模板的自适应不带过来");
+  assert.equal((e.compat as Obj | undefined)?.supportsMidConvoEffort, undefined);
 });
 
 test("新模型的思考：OpenAI 两种——列出的级别原样，没列的 xhigh 和 max 是 null，minimal 到 high 落到最近一档，none 才能关", () => {
   const eps = ["/responses"];
-  const e = buildEntry(item("gpt-6.2-sol", { supported_endpoints: eps, capabilities: { supports: { thinking: true, reasoning_effort: ["low", "medium", "high", "xhigh"] } } }), catalog)!;
+  const e = buildEntry(item("gpt-6.9-sol", { supported_endpoints: eps, capabilities: { supports: { thinking: true, reasoning_effort: ["low", "medium", "high", "xhigh"] } } }), catalog)!;
   assert.deepEqual(e.thinkingLevelMap, { minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null, off: null });
-  const none = buildEntry(item("gpt-6.2-sol", { supported_endpoints: eps, capabilities: { supports: { thinking: true, reasoning_effort: ["none", "low", "medium", "high"] } } }), catalog)!;
+  const none = buildEntry(item("gpt-6.9-sol", { supported_endpoints: eps, capabilities: { supports: { thinking: true, reasoning_effort: ["none", "low", "medium", "high"] } } }), catalog)!;
   assert.equal((none.thinkingLevelMap as Obj).off, "none");
   const c = buildEntry(item("gemini-9", { supported_endpoints: ["/chat/completions"], capabilities: { supports: { thinking: true, reasoning_effort: ["low", "high"] } } }), catalog)!;
   assert.equal((c.compat as Obj).supportsReasoningEffort, true);

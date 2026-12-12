@@ -94,9 +94,11 @@ function deriveThinking(api: string, tpl: Model<Api> | undefined, supports: Obj)
   const reasoning = supports.thinking === true || adaptive || efforts.length > 0;
   const compat: Obj = structuredClone((tpl?.compat ?? {}) as Obj);
   delete compat.forceAdaptiveThinking;
+  const anthropic = api === "anthropic-messages";
+  // Anthropic 的“中途改 effort”也意味着自适应：pi-ai 见了它就发 `thinking: adaptive`。不自适应的模型不能从模板带过来。
+  if (anthropic && !adaptive) delete compat.supportsMidConvoEffort;
   if (!reasoning) return { reasoning, compat, map: undefined };
   const map: Obj = {};
-  const anthropic = api === "anthropic-messages";
   if (anthropic && adaptive) {
     compat.forceAdaptiveThinking = true;
     // 自适应的模型能不能关思考，响应里没写。不发 `thinking: disabled`：关不掉的模型收到会报错，能关的模型不发也只是走默认。
