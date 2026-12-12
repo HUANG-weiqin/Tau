@@ -1,6 +1,7 @@
 // 第 5 步验收：用 CLI 同时运行两个进程，一个带记忆、一个不带；`self` 显示的内容和 `tau ps` 一致。
 // 另外两条路径：流式文本到达连接，CLI 只打印一次；模型在启动之后从目录里消失，本轮出错，进程照常可用。
 // 走真的服务、管道和库；模型是 pi-ai 的 faux。
+import "../home.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";

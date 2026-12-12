@@ -1,4 +1,5 @@
 // D117 第 3 步：执行器看任务、汇报、结束，和崩溃窗口。假的 JobHost、假的 Actions，不碰磁盘。
+import "../home.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";

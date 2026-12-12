@@ -42,7 +42,7 @@ const reply: FauxResponseFactory = async (context) => {
   const firstText0 = typeof first0?.content === "string" ? first0.content : (first0?.content ?? []).map((b: any) => (b.type === "text" ? b.text : "")).join("");
   // bgjob：先调一个转后台的 bash，回“等信”结束这一轮；后台跑完的信来了，才回真结果。spawnkid：派一个慢的子进程，回“派出去了”；子进程的回信来了，才回真结果。
   if (firstText0.includes("bgjob")) {
-    if (text.includes("[后台任务")) return fauxAssistantMessage(fauxText("后台好了：真结果"));
+    if (/任务 \d+ 结束：退出码 0/.test(text)) return fauxAssistantMessage(fauxText("后台好了：真结果"));
     if (lastMsg?.role === "toolResult") return fauxAssistantMessage(fauxText("等信"));
     return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 4", timeout: 0 }, { id: `bg${loopId++}` })], { stopReason: "toolUse" });
   }
@@ -195,7 +195,7 @@ describe("最终回复和 ps 行", () => {
       id: "ab", preset: "t", model: "faux/m", parent: "pp", age: 5_400_000, segment: 2, context: { used: 1500, window: 200_000, threshold: 1 },
       phase: { tag: "awaitingTool", steps: 3, queued: 2 }, usage: { input: 1200, output: 30, cacheRead: 5, cacheWrite: 0 },
     };
-    const line = psLine({ ...self, bgJobs: [{ id: "a1b2c3", age: 1 }, { id: "d4e5f6", age: 2 }] } as any, 1);
+    const line = psLine({ ...self, jobs: [{ n: 3, command: "a", age: 1 }, { n: 4, command: "b", age: 2 }] } as any, 1);
     for (const s of ["ab", "t", "等工具 第3步", "1.5k/200.0k", "段2", "1.5时", "父 pp", "模型 faux/m", "排队 2", "后台 2", "子进程 1"]) assert.ok(line.includes(s), `${s} 不在：${line}`);
     assert.ok(!line.includes("用量"), line);
     const idle = psLine({ ...self, parent: undefined, phase: { tag: "idle", ended: "done" } } as any);

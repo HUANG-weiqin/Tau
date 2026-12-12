@@ -347,6 +347,15 @@ test("messages: 后台任务的完成通知认前缀，不当成人的信", () =
   assert.equal((parseUser(tauMsg([{ from: P("ab", "w"), body }]) as any).letters[0] as any).from, "process");
 });
 
+test("messages: 任务的结束通知（D117）靠 tau.jobs 认，不解析文字，显示成后台任务", () => {
+  const text = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:\\x\\7.log";
+  const m = { role: "user", content: text, timestamp: 1, tau: { letters: [], jobs: [{ n: 7, outcome: "exited", code: 0, ms: 3000 }] } } as any;
+  assert.deepEqual(parseUser(m).letters, [{ from: "bg", name: "任务 7", text, hops: 0 }]);
+  // 同样的文字没有 tau.jobs 就是普通的用户消息。
+  assert.deepEqual(parseUser({ ...m, tau: undefined }).letters, [{ from: "user", text }]);
+  assert.equal(describeStart(m), "由后台任务的完成通知开始");
+});
+
 test("messages: describeStart 看开头那封信的发送者", () => {
   assert.equal(describeStart(tauMsg([{ from: P("ab", "worker"), body: "x" }]) as any), "由 worker 的来信开始");
   assert.equal(describeStart(tauMsg([{ from: U, body: "x" }]) as any), "由你的来信开始");

@@ -1,5 +1,6 @@
 // 跨模型 fork 的请求体（D53）：别的模型产生的历史（含思考、工具调用）fork 成 claude-opus-5-5 的预设以后，请求体的形状。
 // opus 不真调用（Anthropic 的凭据只许配 Haiku 用），只断言请求体：走执行器和真的 pi-ai 适配器，onPayload 截下来；假 fetch 回 400，不联网；凭据是假的。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";

@@ -1,5 +1,5 @@
-// D117 第 3 步：服务认识任务。真的服务、真的 JobHost、真的命令；任务文件放在临时的 home 里，不碰 ~/.tau，不连真的管道。
-// 库里的“有任务的进程”由存储层的函数和假动作造出来（和第 1 步之前的 bash 没有关系：旧的 bash 还不放手出任务）。
+// D117：服务认识任务。真的服务、真的 JobHost、真的命令；任务文件放在临时的 home 里，不碰 ~/.tau，不连真的管道。
+// 前半部分（第 3 步）：库里的“有任务的进程”由存储层的函数和假动作造出来；后半部分（第 4 步）：真的 bash、job_wait 经执行器和服务跑起来。
 import { after, describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import type { FauxResponseFactory } from "@earendil-works/pi-ai";
 import { request } from "../../src/cli/main.ts";
 import { createExecutor } from "../../src/executor/executor.ts";
 import type { Actions } from "../../src/executor/executor.ts";
@@ -223,5 +224,174 @@ describe("服务和任务", { skip, timeout: 240_000 }, () => {
     assert.match(JSON.stringify(msgs[at + 1]), /任务 2 结束：退出码 0/); // 下一个安全点
     assert.equal(record(svc.db).jobs, undefined);
     assert.ok(existsSync(flag));
+  });
+});
+
+// D117 第 4 步：真的 bash、job_wait 经执行器和服务跑起来。模型是 faux，按上下文里的消息决定下一步，所以几个进程可以共用一份回复队列。
+type Ctx = Parameters<FauxResponseFactory>[0];
+const textOfMsg = (m: Ctx["messages"][number] | undefined): string => {
+  const c = (m as { content?: unknown } | undefined)?.content;
+  return typeof c === "string" ? c : Array.isArray(c) ? c.map((b: { type: string; text?: string }) => (b.type === "text" ? (b.text ?? "") : "")).join("") : "";
+};
+/** 最后一条用户消息之后的工具结果数，和最后一条工具结果的文字。 */
+function afterUser(c: Ctx): { results: number; last: string } {
+  const at = c.messages.findLastIndex((m) => m.role === "user");
+  const rs = c.messages.slice(at + 1).filter((m) => m.role === "toolResult");
+  return { results: rs.length, last: textOfMsg(rs.at(-1)) };
+}
+const lastUser = (c: Ctx): string => textOfMsg(c.messages.findLast((m) => m.role === "user"));
+const call = (name: string, args: Record<string, string | number>) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const say2 = (text: string) => fauxAssistantMessage(fauxText(text));
+const jobNo = (text: string): number => Number(/job 填 (\d+)/.exec(text)?.[1]);
+const messagesOf = (db: DatabaseSync, id: string) => allMessages(db, id);
+const roles = (db: DatabaseSync, id: string): string[] => messagesOf(db, id).map((m) => (m.role === "assistant" ? (m.content.some((c) => c.type === "toolCall") ? "assistant+call" : "assistant") : m.role === "user" && m.tau?.jobs !== undefined ? "notice" : m.role));
+
+describe("bash 放手、job_wait、停止（真的工具）", { skip, timeout: 240_000 }, () => {
+  test("14. 完整的一圈：放手、这一轮结束、命令跑完，通知叫醒进程；self.jobs 在放手后有它、通知后没有", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
+      const { results } = afterUser(c);
+      if (lastUser(c).includes("任务 ")) return say2("收到通知");
+      return results === 0 ? call("bash", { command: "sleep 3; echo hi", timeout: 1 }) : say2("放手了，等通知");
+    }));
+    const svc = await boot(env, t);
+    const replies = await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑一个慢命令" });
+    assert.deepEqual(replies.at(-1), { type: "final", reply: "放手了，等通知", ended: "done" });
+    const [job] = record(svc.db).jobs ?? [];
+    assert.ok(job && job.command === "sleep 3; echo hi", JSON.stringify(record(svc.db).jobs));
+    const ps = (await ask(env.pipe, { op: "ps" }))[0];
+    const self = ps?.type === "ps" ? ps.processes.find((p) => p.self.id === "p1")?.self : undefined;
+    assert.deepEqual(self?.jobs?.map((j) => [j.n, j.command]), [[job.n, "sleep 3; echo hi"]], "放手以后 self.jobs 有它");
+    await until("通知叫醒进程、回到 idle", () => record(svc.db).jobs === undefined && record(svc.db).phase.tag === "idle" && mailboxEmpty(svc.db) && roles(svc.db, "p1").length === 6);
+    assert.deepEqual(roles(svc.db, "p1"), ["user", "assistant+call", "toolResult", "assistant", "notice", "assistant"]);
+    const msgs = messagesOf(svc.db, "p1");
+    const result = msgs[2]!;
+    assert.deepEqual(result.role === "toolResult" ? result.tau?.job : undefined, { n: job.n, state: "running" });
+    assert.match(textOfMsg(result as never), new RegExp(`\\[任务 ${job.n} 还在运行\\] 已经等了 1 秒。\\n输出文件：`));
+    const note = msgs[4]!;
+    assert.deepEqual(note.role === "user" ? note.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: job.n, outcome: "exited", code: 0 }]);
+    assert.match(textOfMsg(note as never), new RegExp(`^（任务 ${job.n} 结束：退出码 0，用时 .*\\n命令：sleep 3; echo hi\\n输出文件：.*\\nhi\\n$`, "s"));
+    assert.match(JSON.stringify(msgs[5]), /收到通知/);
+    const after = (await ask(env.pipe, { op: "ps" }))[0];
+    assert.ok(after?.type === "ps" && !("jobs" in after.processes.find((p) => p.self.id === "p1")!.self), "通知以后 self.jobs 没有这个键");
+  });
+
+  test("15. job_wait 让这一轮不结束：等回信的发信人在命令结束以后才收到回信，没有通知", async (t) => {
+    const env = setup(t);
+    writeFileSync(join(env.presets, "asker.md"), `---\nworkdir: ${env.work}\nmodel: ${env.faux.getModel().provider}/m\ntools: read\n---\n你是提问者。\n`);
+    const done = join(env.work, "flag.txt");
+    env.faux.setResponses(Array.from({ length: 30 }, () => (c: Ctx) => {
+      if (textOfMsg(c.messages[0]).includes("提问者")) return say2("收到");
+      if (!lastUser(c).includes("跑慢命令")) return say2("待命");
+      const { results, last } = afterUser(c);
+      if (results === 0) return call("bash", { command: "sleep 4; echo hi; echo x > flag.txt", timeout: 1 });
+      if (results === 1) return call("job_wait", { job: jobNo(last), timeout: 60 });
+      return say2(`命令做完了，${last.includes("hi") ? "输出是 hi" : "没有输出"}`);
+    }));
+    const svc = await boot(env, t);
+    await ask(env.pipe, { op: "start", preset: "asker", id: "a", text: "你好" });
+    await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "待命" });
+    const finalReply = ask(env.pipe, { op: "send", process: "p1", text: "跑慢命令", from: "a", reply: true });
+    await until("p1 在等 job_wait", () => roles(svc.db, "p1").filter((r) => r === "assistant+call").length === 2 && record(svc.db).phase.tag === "awaitingTool");
+    assert.equal(existsSync(done), false, "命令还没跑完");
+    await sleep(500);
+    assert.ok(!JSON.stringify(messagesOf(svc.db, "a")).includes("命令做完了"), "命令没跑完，回信不能先到");
+    await finalReply;
+    assert.equal(existsSync(done), true);
+    await until("回信到了提问者", () => JSON.stringify(messagesOf(svc.db, "a")).includes("命令做完了"));
+    assert.match(JSON.stringify(messagesOf(svc.db, "a")), /命令做完了，输出是 hi/);
+    assert.deepEqual(notices(svc.db), [], "job_wait 接住了结果，没有通知");
+    assert.equal(record(svc.db).jobs, undefined);
+    const wait = messagesOf(svc.db, "p1").findLast((m) => m.role === "toolResult")!;
+    assert.deepEqual(wait.role === "toolResult" ? wait.tau?.job : undefined, { n: wait.role === "toolResult" ? wait.tau?.job?.n : 0, state: "ended" });
+    assert.match(textOfMsg(wait as never), /^hi\n\[任务 \d+ 已结束，退出码 0\]$/);
+  });
+
+  test("16. 连锁的回归：第二条命令等的时候第一条结束，第二条没有被催，通知在安全点写进段", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
+      const results = c.messages.filter((m) => m.role === "toolResult").length; // 通知也是用户消息，这里数整个上下文
+      if (results === 0) return call("bash", { command: "sleep 2; echo first", timeout: 0 });
+      if (results === 1) return call("bash", { command: "sleep 5; echo second", timeout: 60 });
+      return say2("都好了");
+    }));
+    const svc = await boot(env, t);
+    const replies = await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "连着跑两条" });
+    assert.deepEqual(replies.at(-1), { type: "final", reply: "都好了", ended: "done" });
+    assert.deepEqual(roles(svc.db, "p1"), ["user", "assistant+call", "toolResult", "assistant+call", "toolResult", "notice", "assistant"]);
+    const msgs = messagesOf(svc.db, "p1");
+    assert.equal(textOfMsg(msgs[4] as never), "second\n[退出码 0]", "第二条没有被催：没有“有新的信在排队”，也没有放手");
+    assert.match(textOfMsg(msgs[5] as never), /^（任务 \d+ 结束：退出码 0/);
+    assert.equal(record(svc.db).jobs, undefined);
+    assert.deepEqual(notices(svc.db).length, 1);
+  });
+
+  test("17. 人的信照旧催（D104）：等 bash 时来信，约 1 秒放手，信在安全点并进段；命令照跑", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
+      const { results } = afterUser(c);
+      if (lastUser(c).includes("插话")) return say2("看到插话了");
+      return results === 0 ? call("bash", { command: "echo go; sleep 6", timeout: 60 }) : say2("放手后继续");
+    }));
+    const svc = await boot(env, t);
+    const first = ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑" });
+    await until("在等 bash", () => loadProcess(svc.db, "p1")?.phase.tag === "awaitingTool");
+    await sleep(300);
+    const sent = Date.now();
+    void ask(env.pipe, { op: "send", process: "p1", text: "插话" });
+    await until("放手的结果", () => messagesOf(svc.db, "p1").some((m) => m.role === "toolResult"), 8_000);
+    assert.ok(Date.now() - sent < 4_000, `用了 ${Date.now() - sent} 毫秒`);
+    const result = messagesOf(svc.db, "p1").find((m) => m.role === "toolResult")!;
+    assert.match(textOfMsg(result as never), /^(go\n)?有新的信在排队，没等满 timeout 就先返回了。\n\[任务 \d+ 还在运行\]/);
+    assert.equal(messagesOf(svc.db, "p1")[messagesOf(svc.db, "p1").indexOf(result) + 1]?.role, "user", "信紧跟工具结果");
+    await first;
+    await until("命令结束的通知也到了", () => notices(svc.db).length === 1, 30_000);
+  });
+
+  test("18. 停止：等 bash 时 stop，命令被杀干净，段尾是“任务 n 被结束”的通知，进程停在 idle(stopped)", async (t) => {
+    const env = setup(t);
+    const mark = newMark();
+    env.faux.setResponses(Array.from({ length: 10 }, () => () => call("bash", { command: `echo s > s.txt; sleep ${mark}`, timeout: 60 })));
+    const svc = await boot(env, t);
+    const first = ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑" });
+    await until("命令开始执行", () => existsSync(join(env.work, "s.txt")));
+    await until("命令的进程在", () => pidsOf(mark).length > 0);
+    await ask(env.pipe, { op: "stop", process: "p1" });
+    assert.deepEqual((await first).at(-1), { type: "final", reply: "", ended: "stopped" });
+    await until("命令被杀干净", () => pidsOf(mark).length === 0, 60_000);
+    await until("通知写进段", () => record(svc.db).jobs === undefined && notices(svc.db).length === 1 && mailboxEmpty(svc.db));
+    assert.match(JSON.stringify(notices(svc.db)[0]), /任务 \d+ 被结束/);
+    assert.deepEqual(record(svc.db).phase, { tag: "idle", ended: "stopped" });
+    assert.equal(messagesOf(svc.db, "p1").at(-1)?.role, "user", "进程没有被叫醒");
+  });
+  test("19. 任务在模型调用期间结束、通知已排进本轮，模型这次回复正好 job_wait 它：结果只出现一处，之后没有这个任务的通知", async (t) => {
+    const env = setup(t);
+    const gate = Promise.withResolvers<void>();
+    env.faux.setResponses(Array.from({ length: 20 }, () => async (c: Ctx) => {
+      const results = c.messages.filter((m) => m.role === "toolResult").length;
+      if (results === 0) return call("bash", { command: "sleep 1; echo hi", timeout: 0 });
+      if (results === 1) {
+        await gate.promise; // 拖住这次模型调用，让命令在它期间结束
+        return call("job_wait", { job: jobNo(afterUser(c).last), timeout: 30 });
+      }
+      return say2("看过了");
+    }));
+    const svc = await boot(env, t);
+    const finished = ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑" });
+    t.after(() => gate.resolve()); // 失败时也放开，免得挂住
+    await until("放手以后在等模型", () => (loadProcess(svc.db, "p1")?.jobs?.length ?? 0) === 1 && loadProcess(svc.db, "p1")?.phase.tag === "awaitingModel");
+    await until("命令结束的通知排进本轮", () => {
+      const p = record(svc.db);
+      return p.jobs === undefined && p.phase.tag === "awaitingModel" && p.phase.turn.notices?.length === 1;
+    });
+    gate.resolve();
+    assert.deepEqual((await finished).at(-1), { type: "final", reply: "看过了", ended: "done" });
+    assert.deepEqual(roles(svc.db, "p1"), ["user", "assistant+call", "toolResult", "assistant+call", "toolResult", "assistant"], "没有通知消息");
+    const msgs = messagesOf(svc.db, "p1");
+    const wait = msgs[4]!;
+    assert.deepEqual(wait.role === "toolResult" ? wait.tau?.job : undefined, { n: wait.role === "toolResult" ? wait.tau?.job?.n : 0, state: "ended" });
+    assert.match(textOfMsg(wait as never), /^hi\n\[任务 \d+ 已结束，退出码 0\]$/);
+    assert.deepEqual(notices(svc.db), []);
+    assert.equal(record(svc.db).jobs, undefined);
   });
 });

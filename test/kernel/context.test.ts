@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildContext, CONTEXT_HEADING, HANDOFF_INSTRUCTION, MEMORY_HEADING, tailStart, toolDescriptions } from "../../src/kernel/context.ts";
 import { start } from "../../src/kernel/decide.ts";
+import { BYTES_PER_TOKEN, startError } from "../../src/kernel/derive.ts";
 import { findTool, MEMORY_BRIEF_MAX_BYTES, MEMORY_KEY_MAX_BYTES, MEMORY_VALUE_MAX_BYTES, MEMORY_VIEW_MAX_BYTES, toolsFor } from "../../src/kernel/tools.ts";
 import type { Message, Phase, PresetTool, Process, ToolDef } from "../../src/kernel/types.ts";
 import { assistant, call, deepFreeze, env, preset } from "./helpers.ts";
@@ -36,9 +37,9 @@ test("系统提示词 = 预设提示词 + 开段时的记忆视图", () => {
 test("工具按预设的 tools 选出，self 和 handoff 总在", () => {
   assert.deepEqual(names(proc([])), ["handoff", "self"]);
   assert.deepEqual(names(proc(["read"])), ["handoff", "read", "self"]);
-  assert.deepEqual(names(proc(["bash", "edit", "read", "write"])), ["bash", "edit", "handoff", "read", "self", "write"]);
+  assert.deepEqual(names(proc(["bash", "edit", "read", "write"])), ["bash", "edit", "handoff", "job_stop", "job_wait", "read", "self", "write"]);
   assert.deepEqual(names(proc(["memory"])), ["handoff", "memory_delete", "memory_edit", "memory_get", "memory_set", "self"]);
-  assert.deepEqual(names(proc(["read", "write", "edit", "bash", "memory"])), ["bash", "edit", "handoff", "memory_delete", "memory_edit", "memory_get", "memory_set", "read", "self", "write"]);
+  assert.deepEqual(names(proc(["read", "write", "edit", "bash", "memory"])), ["bash", "edit", "handoff", "job_stop", "job_wait", "memory_delete", "memory_edit", "memory_get", "memory_set", "read", "self", "write"]);
   for (const t of buildContext(proc(["read", "memory"]), seg).tools ?? []) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters"], "请求里只放 pi-ai 的工具定义");
   }
@@ -51,6 +52,8 @@ test("工具描述标明库内还是库外：记忆工具、self 和 handoff 在
     write: false,
     edit: false,
     bash: false,
+    job_wait: false,
+    job_stop: false,
     memory_get: true,
     memory_set: true,
     memory_edit: true,
@@ -167,4 +170,14 @@ test("请求里的工具描述只放名称、说明、参数；command、timeout
   assert.deepEqual(tools.at(-1), { name: "notes", description: "写笔记", parameters: DEF("notes").parameters });
   assert.deepEqual(toolDescriptions(p.preset), tools);
   assert.equal(JSON.stringify(tools).includes("echo notes"), false);
+});
+
+// D117 加了 job_wait、job_stop，改了 bash 的描述：工具描述算进固定部分，参与启动检查（kb-contract）。
+// 启动检查只在启动、fork、reconfigure 时用现取的描述算；已经在跑的进程的阈值不看它（阈值只看快照里的窗口）。
+// 所以影响只有一处：窗口恰好卡在边上的预设，下次启动可能被拒。这条守住总量：以后再改描述，先重算启动检查。
+test("内置工具描述的总量：全部内置工具不超过 4600 token（D117 以后 4519），固定部分只多出来这些", () => {
+  const all = toolsFor(preset({ tools: ["read", "write", "edit", "bash", "memory", "agents"] }));
+  const bytes = Buffer.byteLength(JSON.stringify(all.map(({ name, description, parameters }) => ({ name, description, parameters }))));
+  assert.ok(Math.ceil(bytes / BYTES_PER_TOKEN) <= 4600, `${bytes} 字节`);
+  assert.equal(startError(preset({ tools: ["read", "write", "edit", "bash", "memory", "agents"], contextWindow: 64_000 })), null, "64K 窗口、全部工具加记忆，启动检查照样过");
 });

@@ -1,5 +1,6 @@
 // extras/backup.ts（D73）：脚本在真的服务上跑。服务和测试在同一个进程里，所以脚本必须用异步的子进程，不能 spawnSync。
 // 数据目录靠 USERPROFILE 指到临时目录，不碰真的 ~/.tau。要固定时间的用 test/extras/fake-now.ts 预加载。
+import "../home.ts";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

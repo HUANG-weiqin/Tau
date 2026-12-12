@@ -1,5 +1,4 @@
 // 弱模型填参数常出错。库内和库外的内置工具共用这一处整理；意图唯一就照做，说明交给调用方接在结果后面（见 .knowledge/kb-tools.md「参数从哪来」）。
-import { BG_START } from "../kernel/observe.ts";
 import type { ToolCall, ToolResultContent } from "../kernel/types.ts";
 
 type Schema = { properties?: Record<string, { type?: string }>; required?: readonly string[] };
@@ -38,11 +37,11 @@ export function usage({ name, parameters }: Spec): string {
   return `${name} 的参数：${list.join("、") || "无"}。照这样调用：${name}({${required.map((k) => `"${k}": …`).join(", ")}})`;
 }
 
-/** 兜底照做的说明：另起一行“注：…。”接在最后一个文本块后面，几处用分号连成一行；没有文本块就加一块。isError 不动。转后台的 bash 结果不加：固定的一段必须留在末尾（observe.ts 的 BG_START）。 */
+/** 兜底照做的说明：另起一行“注：…。”接在最后一个文本块后面，几处用分号连成一行；没有文本块就加一块。isError 不动。 */
 export function noted<T extends ToolResultContent>(r: T, notes: readonly string[]): T {
   const i = r.content.findLastIndex((b) => b.type === "text");
   const last = r.content[i];
-  if (notes.length === 0 || (last?.type === "text" && BG_START.test(last.text))) return r;
+  if (notes.length === 0) return r;
   const line = `注：${notes.join("；")}。`;
   const content = [...r.content];
   const old = last;

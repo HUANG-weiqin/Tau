@@ -2,6 +2,7 @@
 // 新建勾选写 `context: AGENTS.md` 而不拼块、转成上下文文件、`context` 的写法检查。
 // 纯函数直接测；接口对着“假的服务”（只回 `check`，按文件现在的样子造快照，不依赖内核有没有 `context`），
 // 对着真的服务的几条在最后，要内核认 `context` 才能跑（D72）。全部用临时目录，不碰真的 ~/.tau。
+import "../../home.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TestContext } from "node:test";

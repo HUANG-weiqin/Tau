@@ -1,5 +1,6 @@
 // 拉起中转时脱离调用者的进程树：用真的服务、真的工具定义跑一次 call.ts。
 // 工具 1 秒超时，内核按进程树和 msys 进程组结束命令；relay 和 MCP 服务器必须还活着，之后还能用。
+import "../../home.ts";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

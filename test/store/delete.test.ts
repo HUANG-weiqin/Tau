@@ -1,4 +1,5 @@
 // 三个删除事务（D59）：pruneSegments、removeProcess、sweepBlobs。拒绝什么都不留；每个事务之后存储层不变量成立。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";

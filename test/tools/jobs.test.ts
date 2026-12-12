@@ -1,7 +1,8 @@
+import "../home.ts";
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -29,11 +30,14 @@ function start(dir: string, n: number, command: string, env: NodeJS.ProcessEnv =
   return startJob(dir, n, command, { shell: shell ?? "", cwd: os.tmpdir(), env });
 }
 
-/** 命令行里带 `mark` 的进程。 */
+/**
+ * 命令行里带 `mark`、还活着的进程。
+ * 列得出不算活着：被结束的进程，Windows 有时还会再列一阵（量到过 1.5 秒以上），这时它的进程号已经打不开。
+ */
 function pidsOf(mark: string): number[] {
   const script = `Get-CimInstance Win32_Process -Filter "CommandLine like '%${mark}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $_.ProcessId }`;
   const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
-  return out.split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number);
+  return out.split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number).filter(alive);
 }
 const killPids = (pids: number[]): void => {
   if (pids.length > 0) spawn("taskkill", ["/F", "/T", ...pids.flatMap((p) => ["/PID", String(p)])], { windowsHide: true, stdio: "ignore" });
@@ -86,7 +90,8 @@ describe("jobs", { skip, timeout: 180_000 }, () => {
       assert.deepEqual(probe(dir, 1), { state: "running" });
       if (mode === "kill") spawn("taskkill", ["/F", "/PID", String(helper.pid)], { windowsHide: true, stdio: "ignore" });
       await gone;
-      assert.deepEqual(probe(dir, 1).state, "running", "父进程死了，任务还在跑");
+      // 机器忙时杀帮手要好几秒，3 秒的命令可能已经跑完：只要求不是“没留下退出码”。它活过了父进程，由下面的退出码 7 证明。
+      assert.notEqual(probe(dir, 1).state, "lost", "父进程死了，任务不能跟着死");
       const done = await untilState(dir, 1, "exited");
       assert.equal(done.state === "exited" && done.code, 7);
     });
@@ -155,6 +160,89 @@ describe("jobs", { skip, timeout: 180_000 }, () => {
     assert.ok(pidsOf(m).length > 0, "孤儿还活着，所以这个测试测的是“孤儿不占锁”");
     assert.deepEqual(probe(dir, 1), { state: "lost" });
     killPids(pidsOf(m));
+  });
+
+  // 整棵树被杀、正好落在包装脚本 fork 子 shell 的那一刻：包装脚本死了，半生的子 shell 攥着继承来的锁不放。
+  // 这里用测试自己独占打开锁文件来冒充它（和 startJob 同样的 O_EXLOCK 打开方式）。
+  async function stuckHolder(n: number) {
+    const dir = freshDir();
+    const m = newMark();
+    start(dir, n, `sleep ${m}`);
+    const id = await idOf(dir, n);
+    spawn("taskkill", ["/F", "/T", "/PID", id[2] ?? ""], { windowsHide: true, stdio: "ignore" });
+    await until("锁放开", () => {
+      try {
+        closeSync(openSync(jobFiles(dir, n).lock, "r"));
+        return true;
+      } catch {
+        return false;
+      }
+    }, 30_000);
+    const fd = openSync(jobFiles(dir, n).lock, constants.O_RDWR | constants.O_CREAT | 0x10000000);
+    return { dir, fd, m };
+  }
+
+  test("11. 包装脚本确定不在了、锁被别的东西攥着：判定是没留下退出码，不是在跑", async () => {
+    const { dir, fd } = await stuckHolder(7);
+    try {
+      assert.throws(() => openSync(jobFiles(dir, 7).lock, "r"), "冒充的持锁者确实占着锁");
+      assert.deepEqual(probe(dir, 7), { state: "lost" });
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  test("12. 同样的局面，退出码文件有效：判定是已退出，码对", async () => {
+    const { dir, fd } = await stuckHolder(8);
+    try {
+      writeFileSync(jobFiles(dir, 8).exit, "5\n");
+      const s = probe(dir, 8);
+      assert.equal(s.state === "exited" && s.code, 5);
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  test("13. 同样的局面，killJob 很快返回：不等身份，不扫进程组", async () => {
+    const { dir, fd } = await stuckHolder(9);
+    try {
+      const t0 = Date.now();
+      await killJob(dir, 9);
+      assert.ok(Date.now() - t0 < 2000, `用了 ${Date.now() - t0} 毫秒`);
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  test("14. 身份还没写、锁占着：仍是在跑（不能因为读不出身份就下结论）", () => {
+    const dir = freshDir();
+    mkdirSync(dir, { recursive: true });
+    const fd = openSync(jobFiles(dir, 10).lock, constants.O_RDWR | constants.O_CREAT | 0x10000000);
+    try {
+      assert.deepEqual(probe(dir, 10), { state: "running" });
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  // 包装脚本死了、进程号被别的进程复用、锁又被半生的子 shell 占着：只有 Windows 进程号对得上，msys 进程号对不上，
+  // 那不是它。killJob 不能对这棵无关的进程树 taskkill /T。
+  test("15. 身份里的 Windows 进程号是无关的活进程、msys 进程号对不上：killJob 不杀它", async () => {
+    const dir = freshDir();
+    mkdirSync(dir, { recursive: true });
+    const m = newMark();
+    const other = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)", m], { stdio: "ignore", windowsHide: true });
+    const f = jobFiles(dir, 15);
+    writeFileSync(f.id, `999999 ${other.pid} 1\n`);
+    const fd = openSync(f.lock, constants.O_RDWR | constants.O_CREAT | 0x10000000);
+    try {
+      await killJob(dir, 15);
+      await sleep(500);
+      assert.ok(alive(other.pid ?? 0), "无关的进程还活着");
+    } finally {
+      closeSync(fd);
+      other.kill();
+    }
   });
 
   test("6. 锁没被占着时不乱杀：身份里的进程号是无关的活进程", async () => {

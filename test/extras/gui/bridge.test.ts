@@ -1,5 +1,6 @@
 // HTTP 桥（extras/gui/bridge）：每条检查的反例；转发对着真的测试服务；预设、git、后台命令、界面数据。
 // 全部用临时目录和测试管道，不碰真的 ~/.tau。
+import "../../home.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -799,17 +800,25 @@ test("后台命令：按进程 ID 前缀列出，tail 取末尾，exit 取最后
   assert.equal(parseExit("[后台任务 a] 完成，退出码 1\n"), null);
 });
 
-test("后台命令：bash 转入后台的 log（旁边有 .claim）也列出，名字是任务号", async (t) => {
+test("后台命令：bash 的任务（D117）按进程目录列出，名字是任务号，退出码取自 .exit 文件，只列最近 20 个", async (t) => {
   const e = await setupBridge(t);
-  const dir = join(e.home, "extras", "shell", "p1");
+  const dir = join(e.home, "extras", "shell", "p1.1700000000000");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "1700000000000-ab12cd.log"), "跑着\n");
-  writeFileSync(join(dir, "1700000000000-ab12cd.log.claim"), "");
-  writeFileSync(join(dir, "1700000001000-ef34ab.log"), "没转后台的，只是还在等\n");
-  writeFileSync(join(dir, "1700000002000-0a0b0c.log"), "完了\n\n[后台任务 0a0b0c] 退出码 2\n");
-  writeFileSync(join(dir, "1700000002000-0a0b0c.log.claim"), "");
+  writeFileSync(join(dir, "3.log"), "跑着\n");
+  writeFileSync(join(dir, "3.lock"), "");
+  writeFileSync(join(dir, "10.log"), "完了\n");
+  writeFileSync(join(dir, "10.exit"), "2\n");
+  writeFileSync(join(dir, "11.log"), "半截的退出码\n");
+  writeFileSync(join(dir, "11.exit"), "2");
+  // 别的进程、进程 ID 只是前缀相同的目录不算。
+  mkdirSync(join(e.home, "extras", "shell", "p10.1700000000000"), { recursive: true });
+  writeFileSync(join(e.home, "extras", "shell", "p10.1700000000000", "1.log"), "别人的\n");
   const r = (await post(e.port, "/api/bg", { processes: ["p1"] })).json.logs as any[];
-  assert.deepEqual(r.map((l) => [l.name, l.file, l.exit]), [["ab12cd", "shell/p1/1700000000000-ab12cd.log", null], ["0a0b0c", "shell/p1/1700000002000-0a0b0c.log", 2]]);
+  assert.deepEqual(r.map((l) => [l.name, l.file, l.exit]), [["3", "shell/p1.1700000000000/3.log", null], ["10", "shell/p1.1700000000000/10.log", 2], ["11", "shell/p1.1700000000000/11.log", null]]);
+  for (let i = 20; i < 50; i++) writeFileSync(join(dir, `${i}.log`), "x\n");
+  const many = (await post(e.port, "/api/bg", { processes: ["p1"] })).json.logs as any[];
+  assert.equal(many.length, 20);
+  assert.equal(many.at(-1).name, "49");
 });
 
 test("后台命令：没有 extras/bg 目录时是空列表", async (t) => {

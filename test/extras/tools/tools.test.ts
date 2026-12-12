@@ -71,6 +71,11 @@ before(async () => {
 });
 
 after(async () => {
+  // 被停止的 hold 命令是任务，执行器在后台结束它（D117）；没结束完就删目录，命令还占着工作目录。
+  for (const end = Date.now() + 30_000; Date.now() < end; await sleep(100)) {
+    const [ps] = await request({ op: "ps" });
+    if (ps.processes.every((p: any) => p.self.jobs === undefined)) break;
+  }
   await svc.close();
   if (savedProfile === undefined) delete process.env.USERPROFILE;
   else process.env.USERPROFILE = savedProfile;

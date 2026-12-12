@@ -1,6 +1,7 @@
 // 服务：把库、执行器和管道装配起来（见 .knowledge/kb-service.md）。只有一个同步的 pump 推进状态，所以没有并发。
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
+import { homedir } from "node:os";
 import type { Server, Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
@@ -70,7 +71,8 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     if (kind === undefined) watchers.get(id)?.forEach((s) => reply(s, text));
     push(id, text, kind !== undefined);
   }
-  const exec = createExecutor(db, createActions(opts.models, onText, opts.pipe, (hash) => readBlob(db, hash), (id, n, delta) => onText(id, n, delta, "output")), createJobHost(opts.home), pump);
+  const home = opts.home ?? homedir();
+  const exec = createExecutor(db, createActions(opts.models, onText, opts.pipe, (hash) => readBlob(db, hash), (id, n, delta) => onText(id, n, delta, "output"), home), createJobHost(home), pump);
   const mustLoad = (id: ProcessId): Process => { const p = loadProcess(db, id); if (!p) throw new Error(`没有这个进程：${id}`); return p; };
 
   /** `workdir` 顶掉预设文件里的工作目录，`over` 改记忆库或给工作目录的默认值（`spawn`、`start`、`check`、`fork` 用）。 */

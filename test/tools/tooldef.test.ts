@@ -58,7 +58,7 @@ describe("text 输出：和 bash 一样", () => {
   });
 
   test("bash 工具不给标准输入：是空设备，cat 马上读到结尾", async () => {
-    assert.deepEqual(plain(await bash({ command: "cat; echo done" }, dir, signal(), CTX)), { text: "done\n[退出码 0]", isError: false });
+    assert.deepEqual(plain(await bash({ command: "cat; echo done" }, dir, signal(), { ...CTX, home, createdAt: 1, n: 1, jobs: [] })), { text: "done\n[退出码 0]", isError: false });
   });
 
   test("退出码不是 0 就是错误；stderr 合在输出里", async () => {

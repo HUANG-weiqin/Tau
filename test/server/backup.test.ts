@@ -1,4 +1,5 @@
 // backup 请求（D73）：真的服务、管道和库；模型是 pi-ai 的 faux。备份是同步的读请求：不是输入，不开写事务，不调 pump。
+import "../home.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";

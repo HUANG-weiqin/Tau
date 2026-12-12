@@ -1,4 +1,5 @@
 // 记忆页的纯函数（extras/gui/web/lib/memory.js），读回复的部分对着真的测试服务。
+import "../../home.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";

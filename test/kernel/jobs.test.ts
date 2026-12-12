@@ -489,7 +489,7 @@ describe("通知的文字", () => {
   });
 
   test("lost：没有用时，没有 tail", () => {
-    assert.equal(text({ status: "lost" }), "（任务 7 没有留下退出码：服务或机器重启时它已经不在了，结果未知）\n命令：make test\n输出文件：C:/x/7.log");
+    assert.equal(text({ status: "lost" }), "（任务 7 没有留下退出码：运行它的 shell 在命令结束前就没了（被结束，或者机器重启），结果不明）\n命令：make test\n输出文件：C:/x/7.log");
   });
 
   test("时长：负数当 0，不足 1 秒是 0 秒，整分钟", () => {
@@ -583,7 +583,7 @@ describe("别处认通知", () => {
     const { w, n } = idleWithJob();
     const v = observe(w.p, current(w), [], 11_000);
     assert.deepEqual(v.self.jobs, [{ n, command: "sleep 100", age: 10_000 }]);
-    assert.equal(v.self.bgJobs, undefined);
+    assert.ok(!("bgJobs" in v.self));
     assert.deepEqual(observe(w.p, current(w), [], 0).self.jobs, [{ n, command: "sleep 100", age: 0 }]);
     const none = world(P, env(0));
     assert.ok(!("jobs" in observe(none.p, current(none), [], 5).self));

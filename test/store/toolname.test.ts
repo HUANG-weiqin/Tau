@@ -1,4 +1,5 @@
 // 工具名解析在存储层和执行器两处用同一个函数（D109）：规范名执行，段里的调用名不改，结果末尾说明改了什么。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -40,7 +41,7 @@ test("库内：别家的名字回能照抄的话；预设有 bash 时点名用 b
   await settle(db, memory, exec);
   const [r] = loadSegment(db, loadProcess(db, "p1")!).filter((m) => m.role === "toolResult");
   assert.equal(r?.isError, true);
-  assert.equal(r?.content[0]?.type === "text" && r.content[0].text, '工具 "Grep" 不存在，或者预设里没有它。可用的工具：read、bash、self、handoff。工具名要从这里照抄，一字不差。列表外的工具都调不通，不要再调用它。grep、ls、find、python、curl 这类命令，用 bash 运行。要结束这一轮或者提问，直接写回复，不调用工具。');
+  assert.equal(r?.content[0]?.type === "text" && r.content[0].text, '工具 "Grep" 不存在，或者预设里没有它。可用的工具：read、bash、job_wait、job_stop、self、handoff。工具名要从这里照抄，一字不差。列表外的工具都调不通，不要再调用它。grep、ls、find、python、curl 这类命令，用 bash 运行。要结束这一轮或者提问，直接写回复，不调用工具。');
 });
 
 test("库内：名字和参数都不规范，说明合成一行，名字那项在前", async (t) => {
@@ -60,9 +61,11 @@ const world = (t: Parameters<typeof tempDir>[0], over: Partial<PresetSnapshot> =
   const preset: PresetSnapshot = { ...PRESET, workdir, tools: ["read", "write", "edit", "bash"], ...over };
   const process: Process = start("p1", preset, { now: 0, memoryView: "" });
   const actions = createActions(createModels(), () => {}, "test-pipe", () => undefined);
+  // 每次调用一个新编号，和真的一样：副作用的编号不重复，bash 的任务文件按它命名。
+  let n = 0;
   const run = async (name: string, args: JsonObject) => {
     const call = toolCall("c1", name, args);
-    return plain(await actions.runTool({ process, segment: [], effect: { kind: "runTool", n: 1, call } }, call, new AbortController().signal, new AbortController().signal));
+    return plain(await actions.runTool({ process, segment: [], effect: { kind: "runTool", n: ++n, call } }, call, new AbortController().signal, new AbortController().signal));
   };
   return { workdir, run };
 };
@@ -125,7 +128,7 @@ test("执行器：bash 的说明接在最后一行；cwd 变成命令前的 cd",
   assert.deepEqual(await run("bash", { command: "echo hi", description: "x" }), { text: "hi\n[退出码 0]\n注：没用上参数 description。", isError: false });
   assert.deepEqual(await run("Bash", { cmd: "echo hi" }), { text: 'hi\n[退出码 0]\n注：工具名 "Bash" 当作 bash；参数 cmd 当作 command。', isError: false });
   const there = await run("bash", { command: "pwd", cwd: workdir });
-  assert.equal(there.isError, false);
+  assert.equal(there.isError, false, there.text);
   assert.match(there.text, /\n注：参数 cwd 当作命令前的 cd -- /);
   const gone = await run("bash", { command: "echo should-not-run", cwd: join(workdir, "nope") });
   assert.doesNotMatch(gone.text, /should-not-run\n/, "cd 失败就不跑原命令");

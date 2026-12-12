@@ -489,7 +489,15 @@ describe("简略视图", () => {
     assert.ok(lines[2]!.endsWith("回复：结论"), lines[2]);
   });
 
-  test("后台任务的信：不写“用户：”，没有 log： 行", () => {
+  test("任务通知（D117）：靠 tau.jobs 认，每个任务只写括号那一行，不写“用户：”，没有命令和输出文件行", () => {
+    const body = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:/x/7.log\n最后一行\n\n（任务 8 被结束，用时 1 秒）\n命令：sleep 9\n输出文件：C:/x/8.log";
+    const rows = rowsOf(user(body, { tau: { letters: [], jobs: [{ n: 7, outcome: "exited", code: 0, ms: 3000 }, { n: 8, outcome: "stopped", ms: 1000 }] } }));
+    const lines = briefOf(1, rows).slice(1);
+    assert.ok(lines.some((x) => x.endsWith("（任务 7 结束：退出码 0，用时 3 秒）")) && lines.some((x) => x.endsWith("（任务 8 被结束，用时 1 秒）")), lines.join("\n"));
+    assert.ok(!lines.join("\n").includes("用户：") && !lines.join("\n").includes("输出文件"), lines.join("\n"));
+  });
+
+  test("后台任务的信（库里的旧段）：不写“用户：”，没有 log： 行", () => {
     const body = "[后台任务 ab12cd] 退出码 0\nlog：C:/x/y.log\n最后一行";
     const rows = rowsOf(user(body, { tau: { letters: [letterOf({ kind: "user" }, [0, body.length])] } }), user("[后台任务 ab12cd] 退出码 x\nlog：C:/z"));
     const lines = briefOf(1, rows).slice(1);

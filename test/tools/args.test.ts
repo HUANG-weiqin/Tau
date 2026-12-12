@@ -147,9 +147,10 @@ test("write 带 append：拒绝，给出 bash 的两种写法", () => {
   assert.match(err("write", { path: "a", content: "x", append: true }), /不认识参数 append（write 总是整份覆盖。要追加，用 bash：cat >> 文件 <<'EOF'；文件已存在就不写，用 bash：set -C; cat > 文件 <<'EOF'）。write 的参数/);
 });
 
-test("注：转后台的 bash 结果不加：固定的一段必须留在末尾", () => {
-  const bg = "[转入后台 abcdef] 命令还在运行，没有被结束。\n输出文件：C:/x.log（还在增长，用 read 读，可带 offset 和 limit）\n跑完会给你寄一封信，内容是退出码和最后几行；你可以接着做别的事，也可以结束这一轮等信。";
-  const r = { content: textContent(bg), isError: false };
-  assert.equal(noted(r, ["没用上参数 description"]), r);
-  assert.equal(noted({ content: textContent("hi\n[退出码 0]"), isError: false }, ["没用上参数 description"]).content[0]?.type === "text" && "ok", "ok");
+test("注：放手的 bash 结果和别的结果一样，加在末尾（D117 以后没有程序认固定文字）", () => {
+  const bg = "[任务 7 还在运行] 已经等了 60 秒。\n输出文件：C:/x.log\n结束时会通知你。要现在等它：job_wait，job 填 7。要结束它：job_stop。";
+  const r = noted({ content: textContent(bg), isError: false, job: { n: 7, state: "running" as const, seen: 0 } }, ["没用上参数 description"]);
+  assert.equal(r.content[0]?.type === "text" && r.content[0].text, `${bg}\n注：没用上参数 description。`);
+  assert.deepEqual(r.job, { n: 7, state: "running", seen: 0 }, "job 原样保留");
+  assert.equal(noted({ content: textContent("hi\n[退出码 0]"), isError: false }, []).content[0]?.type === "text" && "ok", "ok");
 });

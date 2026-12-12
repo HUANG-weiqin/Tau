@@ -90,6 +90,18 @@ async function untilIdle(id: string): Promise<void> {
   throw new Error(`等不到 ${id} idle`);
 }
 
+/** 停止以后：被结束的命令是任务，执行器在后台结束它，死讯写进段、记录里的任务才消失。测试收尾要删目录，命令没死透就删不掉（D117）。 */
+async function untilNoJobs(id: string): Promise<void> {
+  const end = Date.now() + 30_000;
+  while (Date.now() < end) {
+    const [ps] = await req({ op: "ps" });
+    const row = ps.processes.find((p: any) => p.self.id === id);
+    if (row && row.self.jobs === undefined) return;
+    await sleep(100);
+  }
+  throw new Error(`等不到 ${id} 的任务结束`);
+}
+
 describe("parseCreateArgs 与 formatPresetMarkdown", () => {
   test("拒绝不合法的 ID、workdir、model、tools、可选字段", () => {
     const base = { id: "ok", workdir: work, model: "a/b", tools: ["read"], prompt: "你是助手" };
@@ -242,6 +254,7 @@ describe("createPreset 与 deletePreset（对真实 tau 服务）", () => {
 
     await req({ op: "stop", process: pid });
     await untilIdle(pid);
+    await untilNoJobs(pid);
 
     // 大小写不一致不许误删。
     await assert.rejects(deletePreset({ id: "Temp.Worker" }, { tauHome, pipe }), /区分大小写/);
@@ -428,5 +441,6 @@ describe("createPreset / deletePreset 的兜底（对真实 tau 服务）", () =
     await assert.rejects(deletePreset({ id: "busy" }, { tauHome, pipe, proc: pid }), /你自己.*不能删自己正在用的预设/);
     await req({ op: "stop", process: pid });
     await untilIdle(pid);
+    await untilNoJobs(pid);
   });
 });

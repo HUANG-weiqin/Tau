@@ -1,6 +1,6 @@
 // @ts-check
 // 把一段的 pi-ai 消息变成界面要显示的条目。信的来历读消息的 `tau`（内核写的结构），不解析文字。
-// 例外：后台任务的完成通知不是进程寄的信，是带前缀的用户的信，靠 `bgName` 认那一个前缀（kb-gui 的“信的来历”）。
+// 任务（D117）的结束通知是内核写的用户消息，靠 `tau.jobs` 认；库里旧段的完成通知是带前缀的用户的信，靠 `bgName` 认那一个前缀（kb-gui 的“信的来历”）。
 /** @typedef {import("./types.js").Message} Message */
 /** @typedef {import("./types.js").Ended} Ended */
 /** @typedef {import("./types.js").PhaseView} PhaseView */
@@ -88,8 +88,7 @@ function tauText(m) {
 }
 
 /**
- * 后台任务的完成通知的名字；不是这种信返回 null。
- * 内核里它不是进程寄的信，是带前缀的用户的信（kb-kernel 的“信的头和合并”），前缀由 `src/tools/notify.ts` 写（老的 bg_run 也是这个格式）。
+ * 旧段里后台任务的完成通知的名字；不是这种信返回 null。只为库里的旧段：它不是进程寄的信，是带前缀的用户的信（老的 bash 通知脚本、老的 bg_run 写的）。新的通知靠 `tau.jobs`。
  * @param {string} text
  */
 export function bgName(text) {
@@ -129,6 +128,8 @@ export function parseUser(m) {
   if (!tau) return { note: null, nearText: null, handoff: null, letters: [{ from: "user", text }], images };
   // 内核在快到换段阈值时写进段的提醒：不是信，只认 `tau.near`，不看文字。
   if (tau.near === true) return { note: null, nearText: text, handoff: null, letters: [], images };
+  // 任务的结束通知（D117）：内核写的用户消息，不是信（`letters` 是空的），只认 `tau.jobs`。界面上和旧的完成通知一样显示成后台任务。
+  if (tau.jobs && tau.handoff !== true) return { note: null, nearText: null, handoff: null, letters: [{ from: "bg", name: tau.jobs.map((j) => `任务 ${j.n}`).join("、"), text, hops: 0 }], images };
   const note = tau.after === undefined ? null : `上一轮${endedLabel(tau.after)}`;
   const ats = tau.letters.flatMap((l) => (l.at ? [l.at] : []));
   // 没有文字的信（只有图片）没有 `at`；有文字却一封都没有 `at`，是文字被截过。

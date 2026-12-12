@@ -30,6 +30,9 @@ export function tailOf(tail: string, max = NOTICE_TAIL_MAX_BYTES): string {
   return mark + (nl < 0 ? kept : kept.slice(nl + 1));
 }
 
+/** “没留下退出码”的统一说法：通知、bash、job_wait、job_stop 都用它。`lost` 随时会报，不一定有过重启，所以两种原因都写。 */
+export const LOST_TEXT = "没有留下退出码：运行它的 shell 在命令结束前就没了（被结束，或者机器重启），结果不明";
+
 /** 通知里输出文件路径最多多少字节，超了截掉加 `…`。 */
 export const NOTICE_LOG_MAX_BYTES = 400;
 /** 一条消息里全部通知的输出合计最多多少字节：k 个通知，每个最多 `min(NOTICE_TAIL_MAX_BYTES, 这个 / k)`。 */
@@ -50,7 +53,7 @@ export function noticeText(x: Notice, tailMax = NOTICE_TAIL_MAX_BYTES): string {
       tail = o.tail;
       break;
     case "lost":
-      head = `（任务 ${x.n} 没有留下退出码：服务或机器重启时它已经不在了，结果未知）`;
+      head = `（任务 ${x.n} ${LOST_TEXT}）`;
       break;
     default:
       return unreachable(o);

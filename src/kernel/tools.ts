@@ -25,9 +25,15 @@ const EDIT = tool("edit", "把文件里的一段原文精确替换成新文本�
   { path: str("文件路径"), old: str("要替换的原文"), new: str("新文本"), replaceAll: { type: "boolean", description: "替换所有出现的位置" } }, ["path", "old", "new"], false);
 
 const BASH = tool("bash",
-  "在工作目录里运行一条 bash 命令（Git for Windows）。先等 timeout 秒（默认 60，最长 600，0 表示不等）：这么久里跑完了，结果就是输出和退出码；没跑完，命令继续在后台运行，不会被结束，工具立刻返回输出文件的路径，跑完给你寄一封信。输出太长时只回头尾，完整输出存在文件里，用 read 读。等的时候来了新的信，最多再等 1 秒就转后台。没有标准输入。" +
+  "在工作目录里运行一条 bash 命令（Git for Windows）。先等 timeout 秒（默认 60，最长 600，0 表示不等）：这么久里跑完了，结果就是输出和退出码；没跑完，工具先返回，命令照常运行，它成了一个任务，结果里写着任务号。任务结束时你会收到通知，不用自己查。想现在就等它，用 job_wait；想结束它，用 job_stop。不要用 sleep 等任务。输出太长时只回头尾，完整输出在输出文件里，用 read 读。等的时候来了新的信，最多再等 1 秒就先返回。没有标准输入。" +
     "命令从工作目录开始运行，不用先 cd 过去。路径用正斜杠，写 /c/Users/x 或 C:/Users/x，二选一，不要混成 /c/C:/Users/x；不要用反斜杠（bash 里它是转义）。read、write、edit 两种写法都认。PowerShell 的命令（Get-ChildItem、Get-Process 这类）bash 里没有，用 powershell -NoProfile -Command '…' 调用。",
-  { command: str("要运行的命令"), timeout: int("最多等几秒，没跑完就转后台，0 是不等") }, ["command"], false);
+  { command: str("要运行的命令"), timeout: int("最多等几秒，没跑完就先返回（命令照常运行），0 是不等") }, ["command"], false);
+
+const JOB_WAIT = tool("job_wait",
+  "等一个任务，也就是 bash 没等完的命令。先等 timeout 秒（默认 60，最长 600，0 表示只看一眼）。结果是上次看过以后新写出的输出，加退出码；还没跑完就写“还在运行”。已经结束的任务也能问，答的是退出码和最后的输出。等的时候来了新的信，最多再等 1 秒就先返回。",
+  { job: int("任务号，bash 放手时结果里写着"), timeout: int("最多等几秒，0 是只看一眼") }, ["job"], false);
+
+const JOB_STOP = tool("job_stop", "结束一个任务：它和它启动的所有进程都被结束。结果是上次看过以后新写出的输出。已经结束的任务，答的是退出码。", { job: int("任务号") }, ["job"], false);
 
 /** 记忆的上限，按 UTF-8 字节算。由记忆的实现检查；视图按渲染后的文本算。 */
 export const MEMORY_KEY_MAX_BYTES = 128;
@@ -86,10 +92,11 @@ export function memoryNs(preset: Pick<PresetSnapshot, "id" | "tools" | "memory">
   return preset.tools.includes("memory") ? preset.id : undefined;
 }
 
-/** 预设能用的工具，按固定顺序：read、write、edit、bash，memory 组，agents 组；`self` 和 `handoff` 总在；最后是工具定义，按预设里的顺序，都是库外工具。 */
+/** 预设能用的工具，按固定顺序：read、write、edit、bash（连同 job_wait、job_stop，D117），memory 组，agents 组；`self` 和 `handoff` 总在；最后是工具定义，按预设里的顺序，都是库外工具。 */
 export function toolsFor(preset: Tools): ToolSpec[] {
   const out: ToolSpec[] = [];
-  for (const t of [READ, WRITE, EDIT, BASH]) if (preset.tools.includes(t.name as PresetTool)) out.push(t);
+  for (const t of [READ, WRITE, EDIT]) if (preset.tools.includes(t.name as PresetTool)) out.push(t);
+  if (preset.tools.includes("bash")) out.push(BASH, JOB_WAIT, JOB_STOP);
   // 和 `memoryNs` 同一判据：有空串的 memory 键等于没有记忆库。
   if ((preset.memory !== undefined && preset.memory !== "") || preset.tools.includes("memory")) out.push(...MEMORY);
   if (preset.tools.includes("agents")) out.push(...AGENTS);

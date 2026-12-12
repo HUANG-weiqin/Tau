@@ -268,7 +268,7 @@ function formatSelf(v: Projection): string {
     `上下文：已用约 ${s.context.used} token，窗口 ${s.context.window} token`,
     `换段阈值：${s.context.threshold} token`,
     ...(s.pending === undefined ? [] : [`待换配置：${s.pending.fields.join("、")}（换段时生效）`]),
-    ...(s.bgJobs === undefined ? [] : ["当前段仍在运行的后台命令：", ...s.bgJobs.map((j) => `- ${j.id}（已转后台 ${duration(j.age)}）`)]),
+    ...(s.jobs === undefined ? [] : ["还没收到结束通知的任务：", ...s.jobs.map((j) => `- 任务 ${j.n}：${j.command.replace(/\s*\n\s*/g, " ⏎ ")}（已运行 ${duration(j.age)}${j.stopping ? "，要结束它" : ""}）`)]),
     `累计用量：输入 ${s.usage.input}，输出 ${s.usage.output}，缓存读 ${s.usage.cacheRead}，缓存写 ${s.usage.cacheWrite}（token）`,
     `${s.memory === undefined ? "同一个预设（无记忆）" : `同一个记忆库（${s.memory}）`}下${v.siblings.length === 0 ? "没有其他运行中的进程。" : "运行中的其他进程："}`,
     ...v.siblings.map((x) => `- ${x.id}：${x.preset === s.preset ? "" : `预设 ${x.preset}，`}${phaseText(x.phase)}，已运行 ${duration(x.age)}`),

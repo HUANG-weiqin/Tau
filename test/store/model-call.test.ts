@@ -1,5 +1,6 @@
 // 设计稿 5.7：执行器传给 pi-ai 的参数，和每个在用的模型请求体里的输出上限、思考预算、重试。
 // 不联网：假凭据、假 fetch。不读真凭据。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Api, Model, Models, SimpleStreamOptions, ThinkingLevel } from "@earendil-works/pi-ai";

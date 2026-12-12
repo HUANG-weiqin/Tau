@@ -3,7 +3,8 @@ import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
-// 任务 = 磁盘上的四个文件（D117）。死活看锁，不看进程号；结束只凭磁盘。
+// 任务 = 磁盘上的四个文件（D117）。死活主要看锁；进程号只用来判死，不用来判活：进程号会被复用，“在”不可信，
+// 但系统说“没有这个进程号”（ESRCH）是确定的。包装脚本确定不在了，锁就不再算数（可能是半生的子 shell 攥着继承来的锁）。结束只凭磁盘。
 //   <n>.log   输出（标准输出、标准错误共用一个句柄）
 //   <n>.lock  锁：独占打开，当包装脚本的标准输入传进去；包装脚本活着，别人就打不开（EBUSY）
 //   <n>.id    身份：包装脚本在命令开始前写 "<msys 进程号=进程组号> <Windows 进程号> <启动毫秒>\n"
@@ -75,6 +76,18 @@ function readExit(file: string): { code: number; at: number } | null {
   }
 }
 
+/** 包装脚本确定不在了：身份文件读得出，而且系统说没有这个进程号（ESRCH）。读不出身份、EPERM、进程号还在，都是 false。 */
+export function wrapperGone(idFile: string): boolean {
+  const id = readId(idFile);
+  if (id === null) return false;
+  try {
+    process.kill(Number(id.winpid), 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
 function readId(file: string): { pgid: string; winpid: string } | null {
   try {
     const m = ID_RE.exec(readFileSync(file, "utf8"));
@@ -85,14 +98,16 @@ function readId(file: string): { pgid: string; winpid: string } | null {
 }
 
 /**
- * 判定，顺序固定：锁被占着是在跑；否则退出码文件完整有效是已退出；否则是没留下退出码。不抛错。
+ * 判定，顺序固定：锁被占着（而且包装脚本没有确定不在）是在跑；否则退出码文件完整有效是已退出；否则是没留下退出码。不抛错。
  * 先看锁：启动时服务占着锁清旧文件，别人看不到清到一半的样子；同编号的旧退出码也读不到。
- * 包装脚本先写退出码、后退出，所以锁一空闲，退出码一定写完了。
+ * 包装脚本先写退出码、后退出，所以锁一空闲，退出码一定写完了。包装脚本确定不在了（wrapperGone）时不看锁：
+ * 它死时退出码要么已写完，要么永远不会有；锁这时还占着，只可能是半生的子 shell 攥着，或者读不出来。
  */
 export function probe(dir: string, n: number): JobState {
   const f = jobFiles(dir, n);
+  // 说不清也当在跑：不下结论，下次判定自己纠正。锁不空闲时才用进程号：包装脚本已确定不在，就不再信这把锁。
   const lock = lockState(f.lock);
-  if (lock !== "free") return { state: "running" }; // 说不清也当在跑：不下结论，下次判定自己纠正
+  if (lock !== "free" && !wrapperGone(f.id)) return { state: "running" };
   const exit = readExit(f.exit);
   return exit ? { state: "exited", ...exit } : { state: "lost" };
 }
@@ -173,8 +188,10 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /**
  * 结束任务 n，只凭磁盘。锁没被占着就什么都不做：任务本来就死了，身份里的进程号可能已是别人的。
- * 占着但身份还没写好，等它（启动最多卡约 5 秒）。然后 taskkill /F /T 包装脚本的 Windows 进程号，
- * 再按进程组扫两遍（bash fork 出的子进程再 exec msys 程序时，进程链会断，但还在组里）。可以重复调。
+ * 占着但身份还没写好，等它（启动最多卡约 5 秒）。包装脚本确定不在了也什么都不做。
+ * 杀谁只听 msys 的进程表：这个进程组现在的成员，连它们的进程树一起 taskkill /F /T，扫三遍
+ * （bash fork 出的子进程再 exec msys 程序时，进程链会断，但还在组里）。包装脚本是组长，自己也在表里。
+ * 不直接杀身份里的 Windows 进程号：只有这个号对得上，可能是复用了它的别人，杀错别人的进程树是最坏的结局。可以重复调。
  */
 export async function killJob(dir: string, n: number): Promise<void> {
   const f = jobFiles(dir, n);
@@ -183,11 +200,10 @@ export async function killJob(dir: string, n: number): Promise<void> {
     await sleep(50);
     id = readId(f.id);
   }
-  if (id === null || lockState(f.lock) !== "held") return; // 只有确定占着才杀
-  await killTrees([id.winpid]);
+  if (id === null || lockState(f.lock) !== "held" || wrapperGone(f.id)) return; // 只有锁确定占着、包装脚本没有确定不在才杀
   const exe = findShell();
   if (exe === null) return;
-  for (let i = 0; i < 2; i++) await killTrees(await groupMembers(exe, id.pgid));
+  for (let i = 0; i < 3; i++) await killTrees(await groupMembers(exe, id.pgid));
 }
 
 /** 清理 `root`（<home>\.tau\extras\shell）：删掉所有文件都比 `before` 旧、而且锁没被占着的任务的文件；目录空了就删。出错不抛。 */

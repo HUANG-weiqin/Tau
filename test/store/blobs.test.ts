@@ -1,4 +1,5 @@
 // blobs 表和图片引用（设计稿 5.6）：和信同一个事务、只增、引用完整，不收图片的模型换成说明，执行器调用模型之前换成真数据。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Models } from "@earendil-works/pi-ai";

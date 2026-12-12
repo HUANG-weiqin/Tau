@@ -1,3 +1,4 @@
+import os from "node:os";
 import { StringDecoder } from "node:string_decoder";
 // 真正的动作：调用模型、运行库外工具（见 .knowledge/kb-executor.md、.knowledge/kb-tools.md）。
 import { validateToolArguments } from "@earendil-works/pi-ai";
@@ -9,8 +10,8 @@ import { textContent } from "../kernel/types.ts";
 import type { ProcessId } from "../kernel/types.ts";
 import { resolveImages } from "../store/blobs.ts";
 import { fixArgs, noted } from "../tools/args.ts";
-import { bash } from "../tools/bash.ts";
-import type { BashContext } from "../tools/bash.ts";
+import { bash, jobStop, jobWait } from "../tools/bash.ts";
+import type { BashContext, JobContext } from "../tools/bash.ts";
 import { edit, read, write } from "../tools/files.ts";
 import { runToolDef } from "../tools/tooldef.ts";
 import type { Actions, Claimed } from "./executor.ts";
@@ -18,8 +19,8 @@ import type { Actions, Claimed } from "./executor.ts";
 /** 模型请求在拿到成功的响应之前的重试次数，交给 pi-ai（设计稿 5.7）。 */
 export const MODEL_RETRIES = 5;
 
-/** `onText` 收到模型的流式文本和产生它的副作用编号；思考和工具调用参数的流带 `kind`，正文不带；它只是预览，不进库。`pipe` 是服务实际监听的管道名，bash 工具把它交给命令（TAU_PIPE）。`readBlob` 读 blobs 表：调用模型之前，请求里的 `blob:<hash>` 换成真数据。 */
-export function createActions(models: Models, onText: (id: ProcessId, n: number, delta: string, kind?: "thinking" | "toolCall") => void, pipe: string, readBlob: (hash: string) => Buffer | undefined, onOutput: (id: ProcessId, n: number, delta: string) => void = () => {}): Actions {
+/** `onText` 收到模型的流式文本和产生它的副作用编号；思考和工具调用参数的流带 `kind`，正文不带；它只是预览，不进库。`pipe` 是服务实际监听的管道名，bash 工具把它交给命令（TAU_PIPE）。`readBlob` 读 blobs 表：调用模型之前，请求里的 `blob:<hash>` 换成真数据。`home` 是任务文件的根（`<home>\.tau\extras\shell`），和 JobHost 同一个来源。 */
+export function createActions(models: Models, onText: (id: ProcessId, n: number, delta: string, kind?: "thinking" | "toolCall") => void, pipe: string, readBlob: (hash: string) => Buffer | undefined, onOutput: (id: ProcessId, n: number, delta: string) => void = () => {}, home: string = os.homedir()): Actions {
   /** 命令边跑边写出来的输出（D88）：`StringDecoder` 让跨块的半个汉字不会变成替换符。 */
   const live = (job: Claimed, hurry?: AbortSignal): BashContext => {
     const decoder = new StringDecoder("utf8");
@@ -33,6 +34,8 @@ export function createActions(models: Models, onText: (id: ProcessId, n: number,
       },
     };
   };
+  /** 三个任务工具要的：进程的 createdAt 定任务目录，这次副作用的编号是新任务的编号，记录里的 jobs 是现有的任务。 */
+  const jobCtx = (job: Claimed, hurry?: AbortSignal): JobContext => ({ ...live(job, hurry), home, createdAt: job.process.createdAt, n: job.effect.n, jobs: job.process.jobs ?? [] });
   return {
     async callModel(job, signal) {
       const name = job.process.preset.model;
@@ -81,7 +84,11 @@ export function createActions(models: Models, onText: (id: ProcessId, n: number,
         case "edit":
           return noted(await edit(args, workdir, notes), notes);
         case "bash":
-          return noted(await bash(args, workdir, signal, live(job, hurry)), notes);
+          return noted(await bash(args, workdir, signal, jobCtx(job, hurry)), notes);
+        case "job_wait":
+          return noted(await jobWait(args, signal, jobCtx(job, hurry)), notes);
+        case "job_stop":
+          return noted(await jobStop(args, signal, jobCtx(job)), notes);
         default: {
           if (!def) return { content: textContent(`工具 ${tool.name} 不由执行器运行。`), isError: true };
           return noted(await runToolDef(def, args, workdir, signal, live(job), accepts), notes);

@@ -5,16 +5,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "../../src/cli/main.ts";
 import { createExecutor } from "../../src/executor/executor.ts";
 import type { Actions } from "../../src/executor/executor.ts";
-import { effectOf } from "../../src/kernel/decide.ts";
+import { effectOf, interruptedJob } from "../../src/kernel/decide.ts";
 import type { Reply, Request } from "../../src/protocol.ts";
 import { loadProcess, loadProcesses, loadSegment, openDb } from "../../src/store/db.ts";
+import { jobDir, killJob, probe } from "../../src/tools/jobs.ts";
 import { allMessages, effectRows, mailbox, rng } from "../store/fixtures.ts";
 import "../home.ts";
 import { assertStoreInvariants } from "../store/invariants.ts";
@@ -23,6 +24,7 @@ const SEED = 20261115;
 const KILLS = 5;
 const PROCESSES = 3;
 const CHILD = join(import.meta.dirname, "child.ts");
+const CHILD_BASH = join(import.meta.dirname, "child-bash.ts");
 
 interface Child {
   proc: ChildProcess;
@@ -57,8 +59,8 @@ const refuse: Actions = {
 // 子进程的临时目录：硬杀留下的 bash pgid 文件跟着测试目录一起删。
 let childTemp = tmpdir();
 
-function launch(args: string[]): Child {
-  const proc = spawn(process.execPath, [CHILD, ...args], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: { ...process.env, TEMP: childTemp, TMP: childTemp } });
+function launch(args: string[], script = CHILD, env: NodeJS.ProcessEnv = {}): Child {
+  const proc = spawn(process.execPath, [script, ...args], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: { ...process.env, TEMP: childTemp, TMP: childTemp, ...env } });
   const stderr: string[] = [];
   proc.stderr?.setEncoding("utf8").on("data", (d: string) => stderr.push(d));
   return { proc, stderr, exit: new Promise((resolve) => proc.once("exit", () => resolve())) };
@@ -218,11 +220,13 @@ test("服务运行中被随机硬杀 5 次：每次恢复后没有 running 行�
   assert.ok(ps?.type === "ps");
   assert.deepEqual(ps.processes.map((v) => v.self.phase.tag), procs.map(() => "idle"));
   // 任务恰好汇报一次（D117）：等到没有任务在看（判定间隔 1 秒，被停止的任务还要先杀），才算静止。
+  const quiet0 = Date.now();
   for (const end = Date.now() + 60_000; ; await sleep(100)) {
     const now = (await exchange(pipe, { op: "ps" }))?.[0];
     if (now?.type === "ps" && now.processes.every((v) => (v.self.jobs?.length ?? 0) === 0 && v.self.phase.tag === "idle")) break;
     assert.ok(Date.now() < end, "任务没有在 60 秒内汇报完：服务没有对账，或汇报卡住了");
   }
+  t.diagnostic(`静止等待 ${Date.now() - quiet0} 毫秒`);
   await hardKill(child);
 
   const db = openDb(dbPath);
@@ -233,11 +237,12 @@ test("服务运行中被随机硬杀 5 次：每次恢复后没有 running 行�
     assert.deepEqual(all.map((p) => p.id).sort(), procs.map((p) => p.id).sort());
     for (const p of all) assert.equal(p.phase.tag, "idle");
     assertStoreInvariants(db);
-    // 至少一次：被打断、被停止的 bash 补的结果记成了任务，任务号的集合要和通知里的完全相等，按进程分别比。
+    // 被打断、被停止、被催放手的 bash 都记成了任务，任务号的集合要和通知里的完全相等，按进程分别比。
     for (const p of all) {
       assert.equal(p.jobs, undefined, `进程 ${p.id} 还有任务`);
       const msgs = allMessages(db, p.id);
-      const made = msgs.flatMap((m) => (m.role === "toolResult" && m.tau?.filled === "interrupted" && m.tau.job !== undefined ? [m.tau.job.n] : []));
+      // 记成任务的两种来路：被打断、被停止的 bash（补的结果带 job），和被催放手的 bash（真结果带 job.state running；服务忙时 bash 起得慢，催一次就放手）。
+      const made = msgs.flatMap((m) => (m.role === "toolResult" && m.tau?.job?.state === "running" ? [m.tau.job.n] : []));
       const told = msgs.flatMap((m) => (m.role === "user" && m.tau?.jobs !== undefined && m.tau.handoff !== true ? m.tau.jobs.map((j) => j.n) : []));
       assert.deepEqual([...new Set(told)].sort((a, b) => a - b), [...new Set(made)].sort((a, b) => a - b), `进程 ${p.id}：记下的任务和通知对不上`);
     }
@@ -279,4 +284,86 @@ test("服务运行中被随机硬杀 5 次：每次恢复后没有 running 行�
   } finally {
     db.close();
   }
+});
+
+// D117：bash 等到一半硬杀服务。服务死了，启动器跟着死（libuv 的作业对象），真正的 bash 脱离作业对象，还占着锁，命令照常跑。
+// 重启以后：等待报“被中断”，命令成了任务，启动对账接着看它，跑完按退出码作为通知回来，恰好一次。
+test("bash 等到一半硬杀服务：命令活过服务，重启以后成了任务，跑完作为通知回来，退出码对", { timeout: 180_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tau-kill-bash-"));
+  const work = join(dir, "work");
+  const presets = join(dir, "presets");
+  mkdirSync(work);
+  mkdirSync(presets);
+  childTemp = join(dir, "tmp");
+  mkdirSync(childTemp);
+  writeFileSync(join(presets, "k.md"), `---\nworkdir: ${work}\nmodel: faux/m\ntools: bash\n---\n你是测试助手。\n`);
+  const pipe = `\\\\.\\pipe\\tau-test-killbash-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  const dbPath = join(dir, "tau.db");
+  // sleep 的参数带随机的小数部分：既是合法的参数，又是命令行里的标记，收尾时按它找。
+  const mark = `8.${Math.floor(1e8 + Math.random() * 9e8)}`;
+  const command = `echo started > started.txt; sleep ${mark}; echo finished > finished.txt; exit 3`;
+  const kids: Child[] = [];
+  let jobs: { dir: string; n: number } | undefined;
+  t.after(async () => {
+    for (const c of kids) if (alive(c)) spawnSync("taskkill", ["/PID", String(c.proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    if (jobs) await killJob(jobs.dir, jobs.n).catch(() => {});
+    const script = `Get-CimInstance Win32_Process -Filter "CommandLine like '%${mark}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $_.ProcessId }`;
+    const pids = (spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true }).stdout ?? "").split(/\s+/).filter((s) => /^\d+$/.test(s));
+    if (pids.length > 0) spawnSync("taskkill", ["/F", "/T", ...pids.flatMap((p) => ["/PID", p])], { stdio: "ignore", windowsHide: true });
+    await sleep(500);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  const boot = async (): Promise<Child> => {
+    const c = launch([pipe, dbPath, presets], CHILD_BASH, { CHILD_COMMAND: command });
+    kids.push(c);
+    await ready(c, pipe);
+    return c;
+  };
+  const until = async (what: string, ok: () => boolean | Promise<boolean>, ms = 60_000): Promise<void> => {
+    for (const end = Date.now() + ms; !(await ok()); await sleep(50)) assert.ok(Date.now() < end, `等了 ${ms} 毫秒，仍然没有：${what}`);
+  };
+  const historyOf = async (id: string) => ((await exchange(pipe, { op: "history", process: id })) ?? []).flatMap((r) => (r.type === "message" ? [r.message] : []));
+
+  const first = await boot();
+  let id = "";
+  const sent = exchange(pipe, { op: "start", preset: "k", text: "跑一个命令" }, (p) => (id = p));
+  await until("命令开始执行", () => existsSync(join(work, "started.txt")), 30_000).catch(async (e: Error) => {
+    throw new Error(`${e.message}\n服务的标准错误：${first.stderr.join("")}\n进程的消息：${JSON.stringify(id === "" ? [] : await historyOf(id))}`);
+  });
+  assert.ok(id);
+  // 和部署时 extras/gui/restart.ps1 的 Stop-Process -Force 一样：只结束服务进程，不连带它的进程树。
+  // （上面那条随机测试用 taskkill /T，连命令一起结束，那是另一回事：命令成了没留下退出码的任务。）
+  assert.ok(alive(first));
+  await new Promise((resolve) => spawn("taskkill", ["/PID", String(first.proc.pid), "/F"], { stdio: "ignore", windowsHide: true }).on("close", resolve));
+  await first.exit;
+  await sent;
+
+  // 服务死了。命令的任务文件在 <home>\.tau\extras\shell\<进程 ID>.<createdAt>，锁还被真正的 bash 占着。
+  const db = openDb(dbPath);
+  const p = loadProcess(db, id)!;
+  db.close();
+  assert.equal(p.phase.tag, "awaitingTool");
+  jobs = { dir: jobDir(homedir(), id, p.createdAt), n: p.lastEffect };
+  assert.deepEqual(probe(jobs.dir, jobs.n), { state: "running" }, "服务被硬杀以后命令还活着，锁还占着");
+  await sleep(1000);
+  assert.deepEqual(probe(jobs.dir, jobs.n), { state: "running" }, "不是一闪而过：一秒以后还是在跑");
+  assert.equal(existsSync(join(work, "finished.txt")), false);
+
+  // 重启：恢复把等待报成“被中断”，命令成了任务 n，对账接着看它。
+  await boot();
+  const notice = async () => (await historyOf(id)).filter((m) => m.role === "user" && m.tau?.jobs !== undefined);
+  await until("任务结束的通知", async () => (await notice()).length > 0);
+  const msgs = await historyOf(id);
+  const text = (m: (typeof msgs)[number]): string => (typeof m.content === "string" ? m.content : m.content.map((c) => (c.type === "text" ? c.text : "")).join(""));
+  const result = msgs.find((m) => m.role === "toolResult")!;
+  assert.equal(text(result), interruptedJob(jobs.n));
+  const notes = await notice();
+  assert.equal(notes.length, 1, "每个任务恰好汇报一次");
+  assert.deepEqual(notes[0]!.role === "user" ? notes[0]!.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: jobs.n, outcome: "exited", code: 3 }]);
+  assert.match(text(notes[0]!), new RegExp(`^（任务 ${jobs.n} 结束：退出码 3，`));
+  assert.equal(existsSync(join(work, "finished.txt")), true, "命令是跑完的，不是被杀的");
+  const inspected = (await exchange(pipe, { op: "inspect", process: id }))!.find((r) => r.type === "process");
+  assert.equal(inspected?.type === "process" ? inspected.process.jobs : "没有 process 回复", undefined, "通知以后进程记录里没有任务");
+  await sleep(1500);
+  assert.equal((await notice()).length, 1, "之后也没有重复的通知");
 });

@@ -52,7 +52,7 @@ export interface Executor {
   watch(p: Process): void;
   /** 对每个看着的、还没汇报的任务判定一次，结束了的在一个事务里汇报，有汇报就调 `wake`。定时器每 `tickMs` 调一次；测试直接调。 */
   tick(): void;
-  /** 启动对账做完以后调：先判定一轮，再做 7 天清理，之后每小时清一次。清理不能早于第一轮判定：还没汇报的任务的文件不能先被清掉。 */
+  /** 启动对账做完以后调：先判定一轮，再做 7 天清理，之后每天清一次。清理不能早于第一轮判定：还没汇报的任务的文件不能先被清掉。 */
   ready(): void;
   /** 停掉定时器。服务关库之前调。 */
   stop(): void;
@@ -70,7 +70,8 @@ interface Watched {
   reported: boolean;
 }
 
-const SWEEP_EVERY_MS = 3600 * 1000;
+/** 文件多了以后清一遍要读几万个文件，不能太勤。 */
+const SWEEP_EVERY_MS = 24 * 3600 * 1000;
 /** 标着 `stopping` 的任务还在跑时，隔这么久再结束一次（`killJob` 有时什么都没杀就返回）。 */
 export const KILL_RETRY_MS = 10_000;
 

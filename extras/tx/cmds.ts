@@ -108,7 +108,7 @@ export function psLine(p: any, kids = 0): string {
   const phase = ph.tag === "idle" ? `idle${ph.ended === undefined ? "" : `(${typeof ph.ended === "string" ? ph.ended : "error"})`}` : ph.tag === "awaitingModel" ? `${ph.purpose === "handoff" ? "换段中" : "等模型"} 第${ph.steps}步` : `等工具 第${ph.steps}步`;
   return [
     p.id, p.preset, ...(p.memory === undefined ? [] : [`记忆 ${p.memory}`]), phase, `${k(p.context.used)}/${k(p.context.window)}`, `段${p.segment}`, ago(p.age),
-    `父 ${p.parent ?? "-"}`, `模型 ${p.model}`, `排队 ${ph.tag === "idle" ? 0 : ph.queued}`, `后台 ${p.bgJobs?.length ?? 0}`, `子进程 ${kids}`,
+    `父 ${p.parent ?? "-"}`, `模型 ${p.model}`, `排队 ${ph.tag === "idle" ? 0 : ph.queued}`, `后台 ${p.jobs?.length ?? 0}`, `子进程 ${kids}`,
   ].join("  ");
 }
 
@@ -260,7 +260,7 @@ interface Seen {
   preset?: string;
   phase?: any;
   gone?: boolean;
-  /** 后台命令数（`self.bgJobs`）。 */
+  /** 后台命令数（`self.jobs`）。 */
   bg: number;
   /** 在跑的子进程数；还没查到是 undefined。只在这一轮停了、没有后台命令时才查。 */
   kids?: number;
@@ -327,7 +327,7 @@ async function wait(argv: string[], c: Ctx): Promise<number> {
     if (r.type === "update") {
       s.phase = r.self?.phase;
       s.preset = r.self?.preset;
-      s.bg = r.self?.bgJobs?.length ?? 0;
+      s.bg = r.self?.jobs?.length ?? 0;
       s.kids = undefined;
       if (stopped(s)) refreshKids(id);
     } else if (r.type === "removed") s.gone = true;
@@ -374,7 +374,7 @@ async function result(argv: string[], c: Ctx): Promise<number> {
   const seg = await readSegment(c.pipe, id);
   const reply = finalOf(seg.rows.map((r) => r.message));
   if (reply !== "") out(`${reply}\n`);
-  const bg = self.bgJobs?.length ?? 0;
+  const bg = self.jobs?.length ?? 0;
   if (bg > 0 || kids > 0) {
     err(`回复可能还会变：这一轮停了，但还有 ${pendingText(bg, kids)}在跑，跑完会唤醒它。用 tx wait ${id} 等。\n`);
     return 4;

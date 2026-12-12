@@ -141,13 +141,13 @@ function assertSecondRunning(db: DatabaseSync, id: string): void {
 
 /** 静止：副作用表和信箱都空，不变量成立。 */
 /** 内核写的任务通知（D117）：用户消息，`tau.jobs` 恰好是这个任务；`ms` 只断言非负；正文整段符合 `text`（没有附输出）。 */
-function assertNotice(m: Message, n: number, outcome: "stopped" | "lost", text: RegExp): void {
+function assertNotice(m: Message, n: number, outcome: "stopped" | "lost" | "exited", text: RegExp): void {
   assert.equal(m.role, "user");
   const jobs = m.role === "user" ? m.tau?.jobs : undefined;
   assert.equal(jobs?.length, 1);
   const { ms, ...rest } = jobs![0]!;
-  assert.deepEqual(rest, { n, outcome });
-  if (outcome === "stopped") assert.ok(typeof ms === "number" && ms >= 0, `ms：${String(ms)}`);
+  assert.deepEqual(rest, outcome === "exited" ? { n, outcome, code: 0 } : { n, outcome });
+  if (outcome !== "lost") assert.ok(typeof ms === "number" && ms >= 0, `ms：${String(ms)}`);
   else assert.equal(ms, undefined);
   assert.match(m.role === "user" ? String(m.content) : "", text);
 }
@@ -279,11 +279,12 @@ test("第 2 个调用运行中崩溃：重启后第 2 个被中断、第 3 个�
   const ended = p.phase.tag === "idle" ? p.phase.ended : undefined;
   assert.ok(typeof ended === "object", `本轮应以错误结束，实际是 ${JSON.stringify(ended)}`);
   assert.match(ended.error, /服务重启/);
-  // D117：被打断的 bash 成了任务 3，磁盘上没有它，启动对账报 lost；通知在进程因出错结束以后到，只记不醒。
+  // D117：被打断的 bash 成了任务 3。命令真的还活着（锁占着），启动对账接着看它，跑完按退出码报；通知在进程因出错结束以后到，只记不醒。
+  await until(() => segmentOf(svc.db, id).length === 6 && mailbox(svc.db).length === 0, 30_000, "任务 3 的通知");
   const all = segmentOf(svc.db, id);
   const seg = all.slice(0, 5);
   assert.deepEqual(all.map(shape), ["user", "assistant c1,c2,c3", "toolResult c1", "toolResult c2", "toolResult c3", "user"]);
-  assertNotice(all[5]!, 3, "lost", /^（任务 3 没有留下退出码[^\n]*\n命令：[^\n]*\n输出文件：[^\n]*$/);
+  assertNotice(all[5]!, 3, "exited", /^（任务 3 结束：退出码 0，用时 [^）]*）\n命令：[^\n]*\n输出文件：[^\n]*$/);
   assert.deepEqual(results(seg), [FIRST, { id: "c2", text: interruptedJob(3), isError: true }, { id: "c3", text: SKIPPED, isError: true }]);
   assertQuiet(svc.db);
 

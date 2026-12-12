@@ -1,4 +1,5 @@
 // `read` 读图片经过执行器：accepts 取自会话快照的 input（D76）。工具本身的行为见 test/tools/files.test.ts。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";

@@ -1,5 +1,6 @@
 // 带图的工具结果的请求体（设计稿第 9 节第 7 步的核实，D45）：claude-opus-5-5 不真调用，只断言请求体。
 // 走执行器和真的 pi-ai 适配器，onPayload 截下来；假 fetch 回 400，不联网；凭据是假的。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";

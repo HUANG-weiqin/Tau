@@ -62,7 +62,7 @@ test("renamed：名字不同才有说明，名字用 JSON 引号写，空白看�
 
 test("找不到时的话：列出可用的工具，要求照抄，有 bash 时点名用 bash，最后说怎样结束一轮", () => {
   const text = unknownTool(preset({ tools: ["read", "bash"] }), "Grep");
-  assert.equal(text, '工具 "Grep" 不存在，或者预设里没有它。可用的工具：read、bash、self、handoff。工具名要从这里照抄，一字不差。列表外的工具都调不通，不要再调用它。grep、ls、find、python、curl 这类命令，用 bash 运行。要结束这一轮或者提问，直接写回复，不调用工具。');
+  assert.equal(text, '工具 "Grep" 不存在，或者预设里没有它。可用的工具：read、bash、job_wait、job_stop、self、handoff。工具名要从这里照抄，一字不差。列表外的工具都调不通，不要再调用它。grep、ls、find、python、curl 这类命令，用 bash 运行。要结束这一轮或者提问，直接写回复，不调用工具。');
   assert.doesNotMatch(unknownTool(preset({ tools: ["read"] }), "Grep"), /用 bash 运行/, "预设没开 bash 就不提 bash");
 });
 

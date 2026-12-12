@@ -263,9 +263,11 @@ test("库内工具的参数先修正再检查：可选的 null 当没填、数�
   assert.deepEqual(run(toolCall("c", "handoff", { summary: "总结" })), { text: "将在这批工具结果之后换段。\n注：没用上参数 summary。", isError: false });
   assert.match(run(toolCall("c", "self", { extra: 1 })).text, /\n注：没用上参数 extra。$/);
   assert.match(run(toolCall("c", "memory_edit", { key: "k", old: "1", new: "2", version: 2, replaceAll: true })).text, /^参数错误：不认识参数 replaceAll。memory_edit 的参数：key（字符串，必填）、old（字符串，必填）、new（字符串，必填）、version（整数，必填）、brief（字符串，可选）。/);
-  // self 格式化当前段仍在运行的 bash 后台任务（D90 第 2 阶段）。
-  const withBg = runInStore(db, memory, p, [{ role: "toolResult", toolCallId: "b1", toolName: "bash", isError: false, timestamp: 1_000, content: [{ type: "text", text: "[转入后台 abcdef] 命令还在运行，没有被结束。\n输出文件：C:\\x.log（还在增长，用 read 读，可带 offset 和 limit）\n跑完会给你寄一封信，内容是退出码和最后几行；你可以接着做别的事，也可以结束这一轮等信。" }] }], toolCall("c", "self", {}), 6_000);
-  assert.match(plain(withBg).text, /当前段仍在运行的后台命令：\n- abcdef（已转后台 5 秒）/);
+  // self 列出进程记录里的任务（D117）：编号、命令（换行压成一行）、已跑多久，要结束的标出来。
+  const jobs = [{ n: 7, command: "npm test", startedAt: 1_000, seen: 0 }, { n: 9, command: "echo a\nsleep 100", startedAt: 2_000, seen: 0, stopping: true as const }];
+  const withJobs = runInStore(db, memory, { ...p, jobs }, [], toolCall("c", "self", {}), 6_000);
+  assert.match(plain(withJobs).text, /还没收到结束通知的任务：\n- 任务 7：npm test（已运行 5 秒）\n- 任务 9：echo a ⏎ sleep 100（已运行 4 秒，要结束它）/);
+  assert.ok(!plain(runInStore(db, memory, p, [], toolCall("c", "self", {}), 6_000)).text.includes("任务"));
 });
 
 test("处理一条输入只读当前段：旧段不加载，查询走 (process_id, segment_seq)", async (t) => {

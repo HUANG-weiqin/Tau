@@ -1959,7 +1959,7 @@ test("reconfigure：空闲、段里没有助手消息、但段放不进新窗口
   assert.equal("next" in q, false);
 });
 
-test("等 bash 的时候来了信（D104）：前台的 bash 约 1 秒后转后台，结果多一行说明，信在安全点并进段，完成信照常寄到", async (t) => {
+test("等 bash 的时候来了信（D104）：等的 bash 约 1 秒后放手，结果多一行说明，信在安全点并进段，结束时通知叫醒进程", async (t) => {
   const e = await setup(t);
   writeFileSync(join(e.presetsDir, "sh.md"), `---
 workdir: ${e.work}
@@ -1984,13 +1984,13 @@ tools: read, bash
   assert.ok(Date.now() - sent < 4_000, `用了 ${Date.now() - sent} 毫秒`);
   const text = (m: Message | undefined): string => (m?.role === "toolResult" ? m.content.map((c) => (c.type === "text" ? c.text : "")).join("") : "");
   const at = segmentOf(e, id).findIndex((m) => m.role === "toolResult");
-  assert.match(text(segmentOf(e, id)[at]), /^(开始\n)?有新的信在排队，没等满 timeout 就转了后台。\n\[转入后台 [0-9a-f]{6}\] 命令还在运行，没有被结束。\n/);
-  // 完成信（约 5 秒后）把进程再唤醒一次，回复完才算收尾：不留 notify.ts 在跑。
-  await until(() => segmentOf(e, id).some((m) => m.role === "assistant" && JSON.stringify(m.content).includes("收到完成信")), "完成信的回复", 15_000);
+  assert.match(text(segmentOf(e, id)[at]), /^(开始\n)?有新的信在排队，没等满 timeout 就先返回了。\n\[任务 \d+ 还在运行\] 已经等了 \d+ 秒。\n/);
+  // 结束的通知（约 5 秒后）把进程再唤醒一次，回复完才算收尾。
+  await until(() => segmentOf(e, id).some((m) => m.role === "assistant" && JSON.stringify(m.content).includes("收到完成信")), "通知的回复", 15_000);
   const seg = segmentOf(e, id);
   assert.equal(seg[at + 1]?.role, "user", "信在安全点紧跟工具结果");
   assert.match(JSON.stringify(seg[at + 1]?.content), /插话/);
-  assert.match(JSON.stringify(seg.at(-2)?.content), /\[后台任务 [0-9a-f]{6}\] 退出码 0/);
+  assert.match(JSON.stringify(seg.at(-2)?.content), /任务 \d+ 结束：退出码 0/);
   starter.socket.destroy();
   letter.socket.destroy();
 });

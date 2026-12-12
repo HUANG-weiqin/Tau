@@ -1,4 +1,5 @@
 // 设计稿第 6 节：执行器的开始、完成、中止、失败上报、启动恢复，以及执行清单第 2 步的竞态。
+import "../home.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
