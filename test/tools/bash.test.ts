@@ -399,7 +399,8 @@ describe("bash：放手", () => {
   test("PYTHONUNBUFFERED：边睡边打印的 python 脚本，放手时已有的输出不是空的", async (t) => {
     const probeRun = await go('python -c "print(1)"', 30);
     if (!/^1\r?\n\[退出码 0\]$/.test(probeRun.text)) return t.skip("这台机器上没有可用的 python");
-    const g = await go(`python -c "import time; print('early'); time.sleep(6)"`, 3);
+    // 等 8 秒再放手：机器忙时 python 起来就要好几秒。
+    const g = await go(`python -c "import time; print('early'); time.sleep(30)"`, 8);
     assert.equal(g.job?.state, "running", g.text);
     assert.ok(g.text.startsWith("early"), g.text);
   });

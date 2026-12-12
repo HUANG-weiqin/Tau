@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { findShell, jobDir, jobFiles, killJob, probe, startJob, sweepJobs } from "../../src/tools/jobs.ts";
+import { findShell, jobDir, jobFiles, killClosure, killJob, probe, startJob, sweepJobs } from "../../src/tools/jobs.ts";
 import type { JobState } from "../../src/tools/jobs.ts";
 
 // 只用临时目录，不碰真的 ~/.tau，不连命名管道。命令行带随机标记的进程由测试按标记找出来，收尾时结束。
@@ -288,7 +288,53 @@ describe("jobs", { skip, timeout: 180_000 }, () => {
   describe("7. 杀干净", () => {
     const command = (m: string): string => `sleep ${m} & sleep ${m} & node -e "setInterval(()=>{},1000)" ${m} & wait`;
     // 正好在结束那一刻创建的原生进程会漏掉（kb-tools 的“结束进程”，bash 工具也一样）。启动途中结束的测试只用 msys 程序。
-    const msysOnly = (m: string): string => `sleep ${m} & sleep ${m} & sh -c 'sleep ${m}; true' & wait`;
+    // 命令不停地起原生进程，像 npm 那样中间套一层 cmd：结束的那一刻总有新进程正在出生。
+    const spawner = (dir: string, m: string): string => {
+      const file = path.join(dir, `spawner-${m}.js`);
+      const worker = bashPathOf(path.join(dir, `worker-${m}.js`));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(worker, "setTimeout(() => {}, 60000);\n");
+      writeFileSync(file, `const { spawn } = require("node:child_process");
+let n = 0;
+const t = setInterval(() => {
+  spawn("cmd.exe", ["/d", "/s", "/c", "node ${worker} " + process.argv[2]], { stdio: "ignore", windowsHide: true });
+  if (++n >= 50) clearInterval(t);
+}, 20);
+`);
+      return `node ${bashPathOf(file)} ${m}`;
+    };
+    const bashPathOf = (p: string): string => p.replace(/\\/g, "/");
+
+    // 系统记的创建时间比 Node 的时钟快十几毫秒：刚起的进程，创建时间看上去比“现在”还晚。起点不能因此被当成别人的进程。
+    test("killClosure：刚起的进程马上当起点，照样杀掉；它的子孙也一个不剩", async () => {
+      for (let round = 0; round < 3; round++) {
+        const m = newMark();
+        const kids = `const {spawn}=require('node:child_process');for(let i=0;i<3;i++)spawn(process.execPath,['-e','setInterval(()=>{},1000)','${m}'],{stdio:'ignore'});setInterval(()=>{},1000)`;
+        const parent = spawn(process.execPath, ["-e", kids, m], { stdio: "ignore", windowsHide: true });
+        if (round > 0) await until("子进程都起来", () => pidsOf(m).length >= 4);
+        await killClosure([String(parent.pid)], Date.now());
+        assert.equal(alive(parent.pid ?? 0), false, `第 ${round} 轮：起点还活着`);
+        await sleep(1000);
+        const left = pidsOf(m);
+        killPids(left);
+        assert.deepEqual(left, [], `第 ${round} 轮漏网`);
+      }
+    });
+
+    test("命令不停地起新的原生进程，随机时刻结束：一个不剩", async () => {
+      // 四轮：实现时在草稿目录里另外量过四种真实命令各 30 轮，都是 0（D117 的“漏网的测量”）。
+      for (let round = 0; round < 4; round++) {
+        const dir = freshDir();
+        const m = newMark();
+        start(dir, 1, spawner(dir, m));
+        await sleep(200 + Math.random() * 800);
+        await killJob(dir, 1);
+        await sleep(2000);
+        const left = pidsOf(m);
+        killPids(left);
+        assert.deepEqual(left, [], `第 ${round} 轮漏网`);
+      }
+    });
 
     test("等命令的进程都起来以后结束", async () => {
       const dir = freshDir();
@@ -302,14 +348,12 @@ describe("jobs", { skip, timeout: 180_000 }, () => {
     });
 
     test("刚启动就结束，不等身份写好", async () => {
-      // 正好在结束那一刻创建的进程拦不住（taskkill 和 ps 都看不到它，kb-tools 的“结束进程”）；机器忙时每次约四分之一会漏。
-      // 所以这里每个延迟试三次：任务一定结束、包装脚本一定死；至少有一次连命令启动的进程也一个不剩。
+      // 命令里有原生 node，每一次都必须一个不剩：杀到不再有子孙为止。
       for (const delay of [0, 30, 120]) {
-        let clean = false;
         for (let attempt = 0; attempt < 3; attempt++) {
           const dir = freshDir();
           const m = newMark();
-          start(dir, 1, msysOnly(m));
+          start(dir, 1, command(m));
           await sleep(delay);
           await killJob(dir, 1);
           await untilState(dir, 1, "lost", 10_000);
@@ -318,9 +362,8 @@ describe("jobs", { skip, timeout: 180_000 }, () => {
           await sleep(1500); // 命令要是后起来，这时早该起来了
           const left = pidsOf(m);
           killPids(left);
-          clean ||= left.length === 0;
+          assert.deepEqual(left, [], `延迟 ${delay} 毫秒，第 ${attempt} 次：漏网`);
         }
-        assert.ok(clean, `延迟 ${delay} 毫秒：三次都有漏网的进程`);
       }
     });
   });

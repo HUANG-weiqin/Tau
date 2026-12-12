@@ -7,7 +7,7 @@ import { readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { bashPath, findShell, groupMembers, jobDir, jobFiles, killJob, killTrees, probe, startJob, winPath } from "./jobs.ts";
+import { bashPath, findShell, jobDir, jobFiles, killClosure, killGroup, killJob, probe, startJob, winPath } from "./jobs.ts";
 import type { JobState } from "./jobs.ts";
 import { clip, JOBS_MAX, MESSAGE_MAX_BYTES } from "../kernel/derive.ts";
 import { LOST_TEXT } from "../kernel/notice.ts";
@@ -59,16 +59,15 @@ function output() {
 
 // 超时或中止时结束工具定义的命令启动的进程，哪步失败都不管。只靠 taskkill /T 不够：bash fork 出的子进程再 exec
 // msys 程序时（如 `sleep 30; true` 里的 sleep），中间的 Windows 进程会退出，父进程链断开；但它们还在 bash 的
-// msys 进程组里。所以先用 taskkill /F /T 结束 bash 的进程树，再读 pgid 文件：bash 已经没了，读到的不会再变。
-// 先读再结束不行：bash 可能在这之间写下 pgid、启动命令，组员就没人找了。然后用 msys 的 ps 列出组员的
-// Windows pid 交给 taskkill /F /T；再查一遍，结束其间 exec 出来的。不用 msys 的 kill -9：信号发给 exec 到一半的
-// 进程会卡 5 秒，其间别的组员照常运行。仍会漏掉的进程见 kb-tools 的“结束进程”。bash 工具的任务走 jobs.ts 的 killJob。
-async function killAll(exe: string, pid: number | undefined, pgidFile: string): Promise<void> {
-  await killTrees([String(pid)]);
+// msys 进程组里。所以先杀 bash 和它的全部子孙（killClosure，起点是 bash；它的退出还没报上来，Node 就还攥着它的句柄，进程号此刻一定还是它的），再读 pgid 文件：
+// bash 已经没了，读到的不会再变。先读再结束不行：bash 可能在这之间写下 pgid、启动命令，组员就没人找了。
+// 然后对进程组成员再做一遍（killGroup）。不用 msys 的 kill -9：信号发给 exec 到一半的进程会卡 5 秒，其间别的组员照常运行。
+// 仍会漏掉的进程见 kb-tools 的“结束进程”。bash 工具的任务走 jobs.ts 的 killJob。
+async function killAll(exe: string, child: ChildProcess, pgidFile: string): Promise<void> {
+  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) await killClosure([String(child.pid)], Date.now());
   const pgid = (await readFile(pgidFile, "utf8").catch(() => "")).trim();
   if (!/^\d+$/.test(pgid)) return; // bash 没开始执行命令，也不会再开始了
-  await killTrees(await groupMembers(exe, pgid));
-  await killTrees(await groupMembers(exe, pgid));
+  await killGroup(exe, pgid);
 }
 
 /** 命令的环境：服务的环境，加上进程 ID 和服务实际监听的管道名；去掉 MSYS_NO_PATHCONV。 */
@@ -389,7 +388,7 @@ export async function runCommand(spec: CommandSpec, workdir: string, signal: Abo
     let code: number | null = null;
     // 正在结束进程时，它完成后给出结束的原因。
     let killing: Promise<string> | undefined;
-    const kill = (why: string): void => void (killing ??= killAll(exe, child.pid, pgidFile).then(() => why));
+    const kill = (why: string): void => void (killing ??= killAll(exe, child, pgidFile).then(() => why));
     const onAbort = (): void => kill("已中止，结束了命令启动的进程");
     const timer = setTimeout(() => kill(`超时：${seconds} 秒后结束了命令启动的进程。同样的调用多半还会超时：缩小范围再试，或者告诉用户调大这个工具定义的 timeout`), seconds * 1000);
     signal.addEventListener("abort", onAbort, { once: true });

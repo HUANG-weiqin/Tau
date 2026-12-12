@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 
 // 任务 = 磁盘上的四个文件（D117）。死活主要看锁；进程号只用来判死，不用来判活：进程号会被复用，“在”不可信，
 // 但系统说“没有这个进程号”（ESRCH）是确定的。包装脚本确定不在了，锁就不再算数（可能是半生的子 shell 攥着继承来的锁）。结束只凭磁盘。
@@ -35,7 +36,108 @@ export function findShell(): string | null {
 export const capture = (file: string, args: string[]): Promise<string> =>
   new Promise((done) => execFile(file, args, { windowsHide: true }, (_e, stdout) => done(String(stdout))));
 
-export const killTrees = (pids: string[]) => pids.length > 0 && capture("taskkill", ["/F", "/T", ...pids.flatMap((p) => ["/PID", p])]);
+const killTrees = (pids: string[]) => pids.length > 0 && capture("taskkill", ["/F", "/T", ...pids.flatMap((p) => ["/PID", p])]);
+
+// 杀到不再有子孙为止（kb-decisions D117“结束进程的办法换掉”）。“先列再杀”之间命令会起新进程，taskkill /T 又不比创建时间，会杀到别人的孤儿。
+// 办法：先冻住、等不再有新的、再一起杀。冻住的进程起不了新进程，也没死。node 进程一死，系统会连它的直接子进程一起杀，
+// 那些子进程要是还没被我们看见，它们的子进程就成了找不到的孤儿，所以不能边找边杀。
+// 一个 PowerShell 进程做完。脚本原样经 -Command 传（命令行里看得见在做什么；脚本里不许有双引号，免得转义），进程号和 t0 经环境变量传。
+const KILL_SCRIPT = `
+$ErrorActionPreference = 'SilentlyContinue'
+$startedAt = Get-Date
+# 起点最晚的创建时间：t0 加 50 毫秒。t0 是 Node 的时钟读的，它比系统记创建时间的时钟慢十几毫秒（一个时钟节拍），不加这段，刚起的进程会被误拒。
+$rootBornLimit = [long]$env:TAU_KILL_T0 + 500000
+
+# 冻住用的系统函数。Add-Type 在受限语言模式下用不了：这时 $freezer 为空，不冻，照样找（退化模式，可能漏）。
+$quote = [string][char]34
+$freezer = Add-Type -Name N -Namespace TauKill -PassThru -MemberDefinition ('[DllImport(' + $quote + 'ntdll.dll' + $quote + ')] public static extern int NtSuspendProcess(IntPtr h);')
+
+# 钉住的进程：进程号 -> @{ Process = 进程对象; Born = 创建时间 }。
+$pinned = @{}
+
+# 钉住一批候选（进程号 -> 进程表里的创建时间，起点是空），马上冻住，返回钉住了几个。
+function Pin($candidates) {
+  $count = 0
+  if ($candidates.Count -eq 0) { return 0 }
+  foreach ($process in @(Get-Process -Id @($candidates.Keys))) {
+    # 先读 Handle：句柄开着，这个进程号不会被别人拿去。再读创建时间。打不开的（已经退出、没权限）不认：
+    # 没有句柄的进程对象以后会按进程号重新去找，那个号可能已经是别人的。
+    $handle = $null
+    $born = $null
+    try { $handle = $process.Handle; $born = $process.StartTime.ToFileTimeUtc() } catch { continue }
+    if ($null -eq $handle -or $null -eq $born) { continue }
+    $expected = $candidates[$process.Id]
+    if ($expected -eq $null) {
+      # 起点：创建得比 t0 晚的（留了 50 毫秒的时钟误差），那个号已经是别人的了。
+      if ($born -gt $rootBornLimit) { continue }
+    } else {
+      # 子孙：创建时间和进程表里的差超过 10 毫秒（100000 个 100 纳秒），说明进程号被复用了。
+      $difference = $born - $expected
+      if ($difference -gt 100000 -or $difference -lt -100000) { continue }
+    }
+    if ($freezer) { $null = $freezer::NtSuspendProcess($handle) }
+    $pinned[$process.Id] = @{ Process = $process; Born = $born }
+    $count++
+  }
+  return $count
+}
+
+$roots = @{}
+foreach ($id in $env:TAU_KILL_PIDS.Split(' ')) { if ($id) { $roots[[int]$id] = $null } }
+$null = Pin $roots
+
+$round = 0
+while (((Get-Date) - $startedAt).TotalSeconds -lt 10) {
+  # 拍表之前集合是不是已经全死了：全死了、而且这张表里没有新的，才算完。
+  $allDeadBefore = $true
+  foreach ($entry in @($pinned.Values)) { if (-not $entry.Process.HasExited) { $allDeadBefore = $false } }
+
+  $table = @(Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process')
+  $added = 0
+  do {
+    # 同一张表上反复加：父进程在集合里、创建时间不早于父进程的，是子孙。
+    $candidates = @{}
+    foreach ($row in $table) {
+      $id = [int]$row.ProcessId
+      $parent = $pinned[[int]$row.ParentProcessId]
+      if ($pinned.ContainsKey($id) -or -not $parent -or -not $row.CreationDate) { continue }
+      $born = $row.CreationDate.ToFileTimeUtc()
+      if ($born -ge $parent.Born) { $candidates[$id] = $born }
+    }
+    $found = Pin $candidates
+    $added += $found
+  } while ($found -gt 0)
+  $round++
+
+  if ($added -eq 0 -and $allDeadBefore) { exit 0 }
+
+  # 这张表里没有新的：集合就是全部，一起杀。退化模式（没冻住）等不到“没有新的”，第 3 轮起直接杀。
+  if ($added -eq 0 -or (-not $freezer -and $round -ge 3)) {
+    $alive = @($pinned.Values | ForEach-Object { $_.Process } | Where-Object { -not $_.HasExited })
+    if ($alive.Count -gt 0) {
+      Stop-Process -InputObject $alive -Force
+      # 不用 Wait-Process：杀 100 个要 2 秒。轮询 HasExited 只要十几毫秒。
+      for ($wait = 0; $wait -lt 250 -and @($alive | Where-Object { -not $_.HasExited }).Count -gt 0; $wait++) { Start-Sleep -Milliseconds 10 }
+    }
+  }
+}
+exit 1
+`;
+const POWERSHELL = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+
+/**
+ * 杀掉 Windows 进程 `roots` 和它们的所有子孙，直到不再有。`t0`（`Date.now()`）是确知这些进程号还是它们的那一刻：创建时间比它晚的起点不认。哪步失败都不抛：
+ * PowerShell 起不来、出错或超时，退回 `taskkill /F /T`。
+ */
+export async function killClosure(roots: string[], t0: number): Promise<void> {
+  if (roots.length === 0) return;
+  const filetime = String((BigInt(t0) + 11644473600000n) * 10000n);
+  const env = { ...process.env, TAU_KILL_PIDS: roots.join(" "), TAU_KILL_T0: filetime };
+  const ok = await new Promise<boolean>((done) =>
+    execFile(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", KILL_SCRIPT], { windowsHide: true, timeout: 15_000, env, cwd: os.tmpdir() }, (e) => done(e === null)),
+  );
+  if (!ok) await killTrees(roots);
+}
 
 /** 进程组 `pgid` 现在的成员，用 msys 的 ps 列出，返回 Windows 进程号。ps 的列：PID PPID PGID WINPID…，行首可有状态字母。 */
 export async function groupMembers(exe: string, pgid: string): Promise<string[]> {
@@ -189,7 +291,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /**
  * 结束任务 n，只凭磁盘。锁没被占着就什么都不做：任务本来就死了，身份里的进程号可能已是别人的。
  * 占着但身份还没写好，等它（启动最多卡约 5 秒）。包装脚本确定不在了也什么都不做。
- * 杀谁只听 msys 的进程表：这个进程组现在的成员，连它们的进程树一起 taskkill /F /T，扫三遍
+ * 杀谁只听 msys 的进程表：这个进程组现在的成员，连它们的子孙一起杀（killClosure），再列一遍，还有成员就再来，最多三遍
  * （bash fork 出的子进程再 exec msys 程序时，进程链会断，但还在组里）。包装脚本是组长，自己也在表里。
  * 不直接杀身份里的 Windows 进程号：只有这个号对得上，可能是复用了它的别人，杀错别人的进程树是最坏的结局。可以重复调。
  */
@@ -203,7 +305,17 @@ export async function killJob(dir: string, n: number): Promise<void> {
   if (id === null || lockState(f.lock) !== "held" || wrapperGone(f.id)) return; // 只有锁确定占着、包装脚本没有确定不在才杀
   const exe = findShell();
   if (exe === null) return;
-  for (let i = 0; i < 3; i++) await killTrees(await groupMembers(exe, id.pgid));
+  await killGroup(exe, id.pgid);
+}
+
+/** 杀进程组 `pgid` 的成员和它们的子孙：列、杀、再列，还有成员就再来，最多三遍。t0 取在列表之前：列表之后才出生的号不认。 */
+export async function killGroup(exe: string, pgid: string): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    const t0 = Date.now();
+    const members = await groupMembers(exe, pgid);
+    if (members.length === 0) return;
+    await killClosure(members, t0);
+  }
 }
 
 /** 清理 `root`（<home>\.tau\extras\shell）：删掉所有文件都比 `before` 旧、而且锁没被占着的任务的文件；目录空了就删。出错不抛。 */

@@ -311,8 +311,9 @@ describe("bash 放手、job_wait、停止（真的工具）", { skip, timeout: 2
     const env = setup(t);
     env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
       const results = c.messages.filter((m) => m.role === "toolResult").length; // 通知也是用户消息，这里数整个上下文
-      if (results === 0) return call("bash", { command: "sleep 2; echo first", timeout: 0 });
-      if (results === 1) return call("bash", { command: "sleep 5; echo second", timeout: 60 });
+      // 第二条等第一条留下的记号再多等 3 秒：先后不靠两个 sleep 的差。机器忙时 bash 启动会卡几秒，靠时间差会反过来。
+      if (results === 0) return call("bash", { command: "sleep 2; echo first; touch first.done", timeout: 0 });
+      if (results === 1) return call("bash", { command: "while [ ! -f first.done ]; do sleep 0.2; done; sleep 3; echo second", timeout: 60 });
       return say2("都好了");
     }));
     const svc = await boot(env, t);

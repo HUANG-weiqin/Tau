@@ -1,6 +1,7 @@
 // 运行工具定义（设计稿 5.5）：用假的命令测参数走标准输入、退出码、超时、中止、输出上限，以及 content 输出的每种不合法。
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -85,6 +86,35 @@ describe("text 输出：和 bash 一样", () => {
     assert.ok(Date.now() - t0 < 30_000);
   });
 
+  test("超时时命令正在不停地起原生进程：超时以后一个不剩", async () => {
+    for (let round = 0; round < 2; round++) {
+      const m = `tdk.${Math.floor(1e8 + Math.random() * 9e8)}`;
+      const worker = path.join(dir, `worker-${m}.js`).replaceAll("\\", "/");
+      await writeFile(worker, "setTimeout(() => {}, 60000);\n");
+      await writeFile(path.join(dir, `spawner-${m}.js`), `const { spawn } = require("node:child_process");
+let n = 0;
+const t = setInterval(() => {
+  spawn("cmd.exe", ["/d", "/s", "/c", "node ${worker} " + process.argv[2]], { stdio: "ignore", windowsHide: true });
+  if (++n >= 60) clearInterval(t);
+}, 20);
+`);
+      const r = await text(`node spawner-${m}.js ${m}`, {}, { timeout: 1 });
+      assert.match(r.text, /超时/);
+      await new Promise((done) => setTimeout(done, 2000));
+      const script = `Get-CimInstance Win32_Process -Filter "CommandLine like '%${m}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $_.ProcessId }`;
+      const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
+      const left = out.split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number).filter((p) => {
+        try {
+          return process.kill(p, 0);
+        } catch {
+          return false;
+        }
+      });
+      if (left.length > 0) spawn("taskkill", ["/F", "/T", ...left.flatMap((p) => ["/PID", String(p)])], { stdio: "ignore", windowsHide: true });
+      assert.deepEqual(left, [], `第 ${round} 轮漏网`);
+    }
+  });
+
   test("工作目录不存在：说清不是命令的错，不运行", async () => {
     const gone = path.join(dir, "gone");
     const r = plain(await runToolDef(def("echo x > made.txt"), {}, gone, signal(), CTX, true));
@@ -102,6 +132,22 @@ describe("text 输出：和 bash 一样", () => {
     const r = plain(await run);
     assert.equal(r.isError, true);
     assert.match(r.text, /\[已中止，结束了命令启动的进程\]$/);
+  });
+
+  test("刚启动就中止（bash 还没开始执行命令）：命令以后也不会跑起来", async () => {
+    for (const delay of [0, 60]) {
+      const m = `300.${Math.floor(1e8 + Math.random() * 9e8)}`;
+      const ac = new AbortController();
+      const run = runToolDef(def(`sleep ${m}`), {}, dir, ac.signal, CTX, true);
+      setTimeout(() => ac.abort(), delay);
+      assert.equal(plain(await run).isError, true);
+      await new Promise((done) => setTimeout(done, 2500)); // bash 要是没被结束，这时早该把命令跑起来了
+      const script = `Get-CimInstance Win32_Process -Filter "CommandLine like '%${m}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $_.ProcessId }`;
+      const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
+      const left = out.split(/\s+/).filter((s) => /^\d+$/.test(s));
+      if (left.length > 0) spawn("taskkill", ["/F", "/T", ...left.flatMap((p) => ["/PID", p])], { stdio: "ignore", windowsHide: true });
+      assert.deepEqual(left, [], `${delay} 毫秒后中止：命令还是跑起来了`);
+    }
   });
 
   test("输出上限：巨量输出只留头尾，结果不超过上限", async () => {
