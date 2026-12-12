@@ -176,6 +176,29 @@ export const getState = () => post("/api/state", {}).then((r) => r.state ?? {});
 export const setState = (/** @type {Record<string, unknown>} */ set) => post("/api/state", { set }).then((r) => r.state ?? {});
 export const git = (/** @type {string} */ workdir, /** @type {string} */ what, /** @type {string} [file] */ file) => post("/api/git", { workdir, what, ...(file !== undefined ? { file } : {}) });
 export const bg = (/** @type {string[]} */ processes) => post("/api/bg", { processes }).then((r) => r.logs ?? []);
+/**
+ * 一个进程的任务（D117）：只看磁盘，按任务号，最多最近 200 个。`createdAt` 是进程的创建时刻，`lib/jobs.js` 的 `jobsCreatedAt` 从投影算。
+ * @param {string} process
+ * @param {number} createdAt
+ * @returns {Promise<{ n: number, size: number, mtime: number, exit: number | null }[]>}
+ */
+export const jobList = (process, createdAt) => post("/api/job/list", { process, createdAt }).then((r) => r.jobs ?? []);
+/**
+ * 读任务输出的一段，按字节偏移：`offset` 省略是从头，负数是从末尾往前这么多字节；`limit` 最多 256 KiB。
+ * 回的 `offset` 和 `next` 是 `data` 实际的起止字节，拿 `next` 续读，拿 `offset` 往回翻；`data` 不含被切坏的字符。
+ * @param {string} process
+ * @param {number} createdAt
+ * @param {number} n
+ * @param {{ offset?: number, limit?: number }} [range]
+ * @returns {Promise<{ data: string, offset: number, next: number, size: number, exit: number | null }>}
+ */
+export const jobRead = (process, createdAt, n, range = {}) => post("/api/job/read", { process, createdAt, n, ...range });
+/**
+ * 要求结束一个任务。走转发通道的 `job_stop`，回执就是成功；任务不在记录里服务什么都不做。死讯作为通知回到进程。
+ * @param {string} process
+ * @param {number} job
+ */
+export const jobStop = (process, job) => tauCommand({ op: "job_stop", process, job });
 /** 已装的工具定义和工具库（含安装状态）。 */
 export const tools = () => post("/api/tools", {});
 export const installTool = (/** @type {string} */ name, /** @type {boolean} */ replace = false) => post("/api/tools/install", { name, ...(replace ? { replace } : {}) });

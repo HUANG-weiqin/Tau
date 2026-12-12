@@ -1,7 +1,8 @@
 // 后台命令的 log 有两处：老 bg_run 留下的 extras/bg/<进程 ID>-<名字>.log（只为看还没结束的老进程）；
 // bash 的任务 extras/shell/<进程 ID>.<createdAt>/<n>.log，退出码在旁边的 <n>.exit（D117）。
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import path from "node:path";
+import { readExitFile } from "./jobs.ts";
 
 const TAIL_BYTES = 8 * 1024;
 const EXIT_SCAN_BYTES = 64 * 1024;
@@ -42,16 +43,6 @@ export function parseExit(text: string): number | null {
     if (m) exit = Number(m[1]);
   }
   return exit;
-}
-
-/** 任务的退出码文件：完整匹配才算（D117）；没有或不完整是 null。 */
-function readExitFile(file: string): number | null {
-  try {
-    const t = readFileSync(file, "utf8");
-    return /^-?\d+\n$/.test(t) ? Number(t) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** `exit` 不给就从 log 末尾认旧的 `[后台任务 …] 退出码 N` 行（老 bg_run）。 */

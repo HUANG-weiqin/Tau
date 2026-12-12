@@ -826,6 +826,144 @@ test("后台命令：没有 extras/bg 目录时是空列表", async (t) => {
   assert.deepEqual((await post(e.port, "/api/bg", { processes: ["p1"] })).json, { logs: [] });
 });
 
+// 任务的输出（D117）：只看磁盘，按字节偏移读
+
+const SHELL = "p1.1700000000000";
+function jobDir(e: Env): string {
+  const dir = join(e.home, "extras", "shell", SHELL);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+const jobRead = (e: Env, body: Record<string, unknown>) => post(e.port, "/api/job/read", { process: "p1", createdAt: 1700000000000, ...body });
+
+test("job/list：按任务号排，只回最近 200 个，不带输出内容；退出码取自完整的 .exit，半截的是 null；目录不在是空列表", async (t) => {
+  const e = await setupBridge(t);
+  const list = (body: Record<string, unknown> = {}) => post(e.port, "/api/job/list", { process: "p1", createdAt: 1700000000000, ...body });
+  assert.deepEqual((await list()).json, { jobs: [] });
+  const dir = jobDir(e);
+  writeFileSync(join(dir, "10.log"), "完了\n");
+  writeFileSync(join(dir, "10.exit"), "2\n");
+  writeFileSync(join(dir, "9.log"), "跑着\n");
+  writeFileSync(join(dir, "9.lock"), "");
+  writeFileSync(join(dir, "11.log"), "半截");
+  writeFileSync(join(dir, "11.exit"), "2");
+  writeFileSync(join(dir, "12.log"), "");
+  writeFileSync(join(dir, "12.exit"), "-1\n");
+  writeFileSync(join(dir, "x.log"), "不是任务");
+  writeFileSync(join(dir, "0.log"), "任务号从 1 起");
+  writeFileSync(join(dir, "13.logx"), "不是 log");
+  const r = (await list()).json;
+  assert.deepEqual(Object.keys(r), ["jobs"]);
+  assert.deepEqual(r.jobs.map((j: any) => [j.n, j.size, j.exit]), [[9, Buffer.byteLength("跑着\n"), null], [10, Buffer.byteLength("完了\n"), 2], [11, Buffer.byteLength("半截"), null], [12, 0, -1]]);
+  assert.ok(r.jobs.every((j: any) => typeof j.mtime === "number" && Object.keys(j).sort().join() === "exit,mtime,n,size"));
+  // 别的 createdAt 是别的目录：看不到。
+  assert.deepEqual((await list({ createdAt: 1 })).json, { jobs: [] });
+  for (let i = 100; i < 400; i++) writeFileSync(join(dir, `${i}.log`), "x");
+  const many = (await list()).json.jobs as any[];
+  assert.equal(many.length, 200);
+  assert.equal(many[0].n, 200);
+  assert.equal(many.at(-1).n, 399);
+});
+
+test("job/read：按字节偏移读；offset 省略从头，负数是从末尾往前这么多字节；limit 默认和上限 256 KiB；回 data、offset、next、size、exit", async (t) => {
+  const e = await setupBridge(t);
+  const dir = jobDir(e);
+  writeFileSync(join(dir, "1.log"), "0123456789");
+  const all = (await jobRead(e, { n: 1 })).json;
+  assert.deepEqual(all, { data: "0123456789", offset: 0, next: 10, size: 10, exit: null });
+  assert.deepEqual((await jobRead(e, { n: 1, offset: 3, limit: 4 })).json, { data: "3456", offset: 3, next: 7, size: 10, exit: null });
+  assert.deepEqual((await jobRead(e, { n: 1, offset: -4 })).json, { data: "6789", offset: 6, next: 10, size: 10, exit: null });
+  assert.deepEqual((await jobRead(e, { n: 1, offset: -400 })).json, { data: "0123456789", offset: 0, next: 10, size: 10, exit: null }, "往前超过开头：从头");
+  assert.deepEqual((await jobRead(e, { n: 1, offset: 10 })).json, { data: "", offset: 10, next: 10, size: 10, exit: null }, "正好在末尾：没有新的");
+  assert.deepEqual((await jobRead(e, { n: 1, offset: 999 })).json, { data: "", offset: 10, next: 10, size: 10, exit: null }, "超过末尾：当作末尾");
+  writeFileSync(join(dir, "1.exit"), "0\n");
+  assert.equal((await jobRead(e, { n: 1 })).json.exit, 0);
+  writeFileSync(join(dir, "1.exit"), "0");
+  assert.equal((await jobRead(e, { n: 1 })).json.exit, null, "半截的退出码当没有");
+  writeFileSync(join(dir, "2.log"), "");
+  assert.deepEqual((await jobRead(e, { n: 2 })).json, { data: "", offset: 0, next: 0, size: 0, exit: null });
+  writeFileSync(join(dir, "3.log"), "a".repeat(300 * 1024));
+  const big = (await jobRead(e, { n: 3 })).json;
+  assert.equal(big.data.length, 256 * 1024);
+  assert.equal(big.next, 256 * 1024);
+  assert.equal(big.size, 300 * 1024);
+  assert.equal((await jobRead(e, { n: 3, limit: 10_000_000 })).json.next, 256 * 1024, "limit 超了按上限");
+  assert.equal((await jobRead(e, { n: 3, offset: -10, limit: 5 })).json.data, "aaaaa");
+  assert.equal((await jobRead(e, { n: 3, offset: null })).status, 400, "offset 不是整数");
+});
+
+test("job/read：data 永远不含被切坏的字符：开头落在字符中间往后挪，结尾落在字符中间往前收；拿 next 续读拼起来就是原文", async (t) => {
+  const e = await setupBridge(t);
+  const dir = jobDir(e);
+  const text = "ab中文😀cd\n好😀😀😀x";
+  writeFileSync(join(dir, "1.log"), text);
+  const size = Buffer.byteLength(text);
+  for (let limit = 4; limit <= 12; limit++) {
+    let at = 0;
+    let got = "";
+    for (let i = 0; i < 100 && at < size; i++) {
+      const r = (await jobRead(e, { n: 1, offset: at, limit })).json;
+      assert.ok(!r.data.includes("\uFFFD"), `limit ${limit} offset ${at}：${r.data}`);
+      assert.equal(r.offset, at, "从边界开始读，offset 不挪");
+      assert.equal(Buffer.byteLength(r.data), r.next - r.offset);
+      assert.ok(r.next > at, "每次都前进");
+      got += r.data;
+      at = r.next;
+    }
+    assert.equal(got, text, `limit ${limit}`);
+  }
+  // 从字符中间开始：往后挪到下一个字符，offset 回的是实际开始的位置。
+  const bytes = Buffer.from(text);
+  for (let off = 0; off < size; off++) {
+    const r = (await jobRead(e, { n: 1, offset: off, limit: 6 })).json;
+    assert.ok(!r.data.includes("\uFFFD"), `offset ${off}`);
+    assert.ok(r.offset >= off && r.offset - off <= 3, `offset ${off} → ${r.offset}`);
+    assert.equal(r.data, bytes.subarray(r.offset, r.next).toString("utf8"));
+  }
+  assert.equal((await jobRead(e, { n: 1, offset: 3 })).json.offset, 5, "“中”占 2 到 4 字节，从第 3 个字节读：挪到“文”（第 5 个字节）");
+  // 负数偏移同样不劈开字符。
+  const tail = (await jobRead(e, { n: 1, offset: -2 })).json;
+  assert.ok(!tail.data.includes("\uFFFD"));
+  assert.equal(tail.next, size);
+  // 文件在写：末尾只有半个字符，先不回它；写全以后从 next 续读拿到整个字符。
+  writeFileSync(join(dir, "2.log"), Buffer.concat([Buffer.from("好"), Buffer.from("中").subarray(0, 2)]));
+  const half = (await jobRead(e, { n: 2 })).json;
+  assert.deepEqual([half.data, half.offset, half.next, half.size], ["好", 0, 3, 5]);
+  writeFileSync(join(dir, "2.log"), "好中!");
+  const rest = (await jobRead(e, { n: 2, offset: half.next })).json;
+  assert.deepEqual([rest.data, rest.offset, rest.next], ["中!", 3, 7]);
+});
+
+test("job/read 和 job/list：文件不在回 404；进程 ID、createdAt、任务号、offset、limit 不合格回 400；路径穿越进不了 extras/shell 以外", async (t) => {
+  const e = await setupBridge(t);
+  const dir = jobDir(e);
+  writeFileSync(join(dir, "1.log"), "里面");
+  // 不该读到的文件：shell 目录外面、别的进程的目录。
+  writeFileSync(join(e.home, "extras", "secret.log"), "秘密");
+  writeFileSync(join(e.home, "extras", "shell", "1.log"), "秘密");
+  mkdirSync(join(e.home, "extras", "shell", "p2.1700000000000"), { recursive: true });
+  writeFileSync(join(e.home, "extras", "shell", "p2.1700000000000", "1.log"), "别人的");
+  assert.equal((await jobRead(e, { n: 1 })).json.data, "里面");
+  assert.equal((await jobRead(e, { n: 2 })).status, 404);
+  assert.equal((await jobRead(e, { n: 1, createdAt: 5 })).status, 404);
+  assert.equal((await jobRead(e, { n: 1, process: "nobody" })).status, 404);
+  const badProcesses = ["", ".", "..", "../x", "..\\x", "p1/../p2", "p1\\..\\p2", "C:x", "C:\\x", "p1\u0000", "a/b", "/etc", "\\\\h\\s", 1, null, ["p1"], { a: 1 }];
+  for (const process of badProcesses) {
+    assert.equal((await jobRead(e, { n: 1, process })).status, 400, JSON.stringify(process));
+    assert.equal((await post(e.port, "/api/job/list", { process, createdAt: 1700000000000 })).status, 400, `list ${JSON.stringify(process)}`);
+  }
+  for (const createdAt of [-1, 1.5, "1700000000000", "1/../..", null, 1e400, 2 ** 60, [1], undefined]) {
+    assert.equal((await jobRead(e, { n: 1, createdAt })).status, 400, JSON.stringify(createdAt));
+    assert.equal((await post(e.port, "/api/job/list", { process: "p1", createdAt })).status, 400, `list ${JSON.stringify(createdAt)}`);
+  }
+  for (const n of [0, -1, 1.5, "1", "../1", null, undefined, 2 ** 60]) assert.equal((await jobRead(e, { n })).status, 400, JSON.stringify(n));
+  for (const limit of [0, -1, 1.5, "10", null]) assert.equal((await jobRead(e, { n: 1, limit })).status, 400, `limit ${JSON.stringify(limit)}`);
+  for (const offset of [1.5, "0", 2 ** 60]) assert.equal((await jobRead(e, { n: 1, offset })).status, 400, `offset ${JSON.stringify(offset)}`);
+  // 进程 ID 里带点但不是 . 和 ..：照常按名字找，找不到是 404，不会逃出去。
+  assert.equal((await jobRead(e, { n: 1, process: "..." })).status, 404);
+  assert.equal((await jobRead(e, { n: 1, process: "a.b" })).status, 404);
+});
+
 // 界面数据
 
 test("界面数据：set 覆盖顶层键并回整个文件；不带 set 只读；不是对象 400；太大 413", async (t) => {

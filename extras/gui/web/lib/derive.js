@@ -93,7 +93,7 @@ export function rulerOf(ctx, threshold) {
   return { pct, mark: has ? Math.max(0, Math.min(100, Math.round((threshold / ctx.window) * 100))) : null, near: has && ctx.used >= NEAR_RATIO * threshold };
 }
 
-/** 谁寄的。进程的信带 ID，后台任务的完成通知是带前缀的用户的信（`lib/messages.js` 的 `bgName`），其余是人的信。 @param {any} from @param {string} text */
+/** 谁寄的。进程的信带 ID，旧格式的后台任务完成通知是带前缀的用户的信（`lib/messages.js` 的 `bgName`，只为升级前排进信箱的旧信；D117 的通知不是信，不在信箱里），其余是人的信。 @param {any} from @param {string} text */
 function senderOf(from, text) {
   if (from?.kind === "process") return { id: String(from.id), label: `${from.preset} · ${from.id}`, reply: !!from.reply };
   const name = bgName(text);

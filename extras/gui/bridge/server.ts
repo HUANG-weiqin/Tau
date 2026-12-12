@@ -8,6 +8,7 @@ import path from "node:path";
 import { listBgLogs } from "./bg.ts";
 import { forward } from "./forward.ts";
 import { createGit, runGit } from "./git.ts";
+import { listJobs, readJob } from "./jobs.ts";
 import type { GitRunner } from "./git.ts";
 import { pickFolder as realPick } from "./pick.ts";
 import type { PickFolder } from "./pick.ts";
@@ -228,6 +229,10 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
         if (!Array.isArray(p) || p.some((x) => typeof x !== "string" || x === "" || /[\\/:\0]/.test(x))) throw new HttpError(400, "processes 必须是进程 ID 的数组");
         return json(res, 200, { logs: listBgLogs(home, p as string[]) });
       }
+      case "job/list":
+        return json(res, 200, listJobs(home, body));
+      case "job/read":
+        return json(res, 200, readJob(home, body));
       case "state": {
         if (body.set !== undefined && !isObject(body.set)) throw new HttpError(400, "set 必须是对象");
         return json(res, 200, { state: body.set === undefined ? state.read() : await state.update(body.set) });

@@ -28,6 +28,17 @@ describe("render", () => {
     const out = render(readFileSync(prototype, "utf8"), { TAU_HOME: "/t", SKILLS: "/s", REPO: "/r" });
     assert.ok(!out.includes("{{"));
   });
+  test("原型：bash 一节按任务说（D117）：没跑完成了任务，结束有通知，job_wait 等，job_stop 结束；没有转后台、寄信的旧说法", () => {
+    const text = readFileSync(prototype, "utf8");
+    const bash = text.slice(text.indexOf("## bash"), text.indexOf("## 编排"));
+    assert.match(bash, /成了任务/);
+    assert.match(bash, /`timeout: 0`/);
+    assert.match(bash, /通知/);
+    assert.match(bash, /`job_wait`/);
+    assert.match(bash, /`job_stop`/);
+    assert.match(bash, /\*\*不要用 sleep 等，也不要轮询。\*\*/);
+    assert.ok(!bash.includes("转后台") && !bash.includes("寄一封信"), "旧说法还在");
+  });
   test("原型：领地按记忆库说（名字用 self 看，同一个库共用一块）；团队里有通用预设自由组合的一句", () => {
     const text = readFileSync(prototype, "utf8");
     assert.ok(text.includes("`{{TAU_HOME}}/extras/home/<你的记忆库名>/`（记忆库名用 self 看）"), "领地按记忆库说");

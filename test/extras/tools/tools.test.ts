@@ -315,7 +315,7 @@ describe("wait", () => {
     const child = await start("hold 也抱着");
     await untilPhase(mine, "awaitingTool");
     await untilPhase(child, "awaitingTool");
-    const r = await spawnTool("wait.ts", { processes: [child], timeout: 10 }, mine, async () => {
+    const r = await spawnTool("wait.ts", { processes: [child], timeout: 30 }, mine, async () => {
       await sleep(400);
       await request({ op: "send", process: mine, text: "来信了" });
     });
@@ -324,7 +324,8 @@ describe("wait", () => {
     await untilIdle(mine);
     await untilIdle(child);
     assert.equal(r.status, 0, r.err);
-    assert.ok(r.ms < 5_000, `用了 ${r.ms} 毫秒`);
+    // 用时含起 node 的时间，机器忙时要好几秒（量到过 5 秒多）。只要远小于 timeout，就说明不是等满的。
+    assert.ok(r.ms < 15_000, `用了 ${r.ms} 毫秒`);
     assert.match(r.text, /^被来信打断：有 1 封信排队/);
     assert.match(r.text, /到下一个安全点并入/);
     assert.ok(r.text.includes(`- ${child}：运行中，在等工具`), r.text);

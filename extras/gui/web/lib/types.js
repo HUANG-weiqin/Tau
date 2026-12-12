@@ -39,7 +39,7 @@
 /** 内核写的用户消息带的结构；旧消息没有。`after` 是上一轮的结束原因，`handoff` 表示换段后的第一条，`brief` 是其中旧段简略视图那一块的起止位置（UTF-16），`note` 是交接说明正文的起止位置（D116 起；旧的第一条没有它）。`near` 表示快到换段阈值时内核加的提醒，不是信（`letters` 是空的）。`jobs` 表示任务结束的通知（D117），也不是信：一条里有几个任务就有几项。 @typedef {{ letters: LetterMeta[], after?: Ended, handoff?: true, brief?: [number, number], note?: [number, number], near?: true, jobs?: { n: number, outcome: string, code?: number, ms?: number }[] }} UserTau */
 /** @typedef {{ role: "user", content: string | (TextBlock | ImageBlock)[], timestamp: number, tau?: UserTau }} UserMessage */
 /** @typedef {{ role: "assistant", content: (TextBlock | ThinkingBlock | ToolCallBlock)[], timestamp: number, stopReason?: string, errorMessage?: string }} AssistantMessage */
-/** @typedef {{ role: "toolResult", toolCallId: string, toolName: string, content: (TextBlock | ImageBlock)[], isError: boolean, timestamp: number, tau?: { filled: "interrupted" | "skipped" } }} ToolResultMessage */
+/** @typedef {{ role: "toolResult", toolCallId: string, toolName: string, content: (TextBlock | ImageBlock)[], isError: boolean, timestamp: number, tau?: { filled?: "interrupted" | "skipped", job?: { n: number, state: "running" | "ended" } } }} ToolResultMessage */
 /** @typedef {UserMessage | AssistantMessage | ToolResultMessage} Message */
 
 /**

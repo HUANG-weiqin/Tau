@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { extrasDir } from "../tools/common.ts";
 import { listPresets } from "../tools/list_presets.ts";
 import { describe } from "../tools/peek.ts";
 import { presetsDir } from "../tools/presets.ts";
@@ -102,13 +103,13 @@ function ago(ms: number): string {
   return `${(Math.floor(s / 8640) / 10).toFixed(1)}天`;
 }
 
-/** 一个进程一行：比 `tau ps` 多父进程、模型、排队数、后台命令数、在跑的子进程数；挂了记忆库的多一栏“记忆”。`kids` 是在跑的子进程数（投影的 `children` 的个数）。 */
+/** 一个进程一行：比 `tau ps` 多父进程、模型、排队数、任务数、在跑的子进程数；挂了记忆库的多一栏“记忆”。`kids` 是在跑的子进程数（投影的 `children` 的个数）。 */
 export function psLine(p: any, kids = 0): string {
   const ph = p.phase;
   const phase = ph.tag === "idle" ? `idle${ph.ended === undefined ? "" : `(${typeof ph.ended === "string" ? ph.ended : "error"})`}` : ph.tag === "awaitingModel" ? `${ph.purpose === "handoff" ? "换段中" : "等模型"} 第${ph.steps}步` : `等工具 第${ph.steps}步`;
   return [
     p.id, p.preset, ...(p.memory === undefined ? [] : [`记忆 ${p.memory}`]), phase, `${k(p.context.used)}/${k(p.context.window)}`, `段${p.segment}`, ago(p.age),
-    `父 ${p.parent ?? "-"}`, `模型 ${p.model}`, `排队 ${ph.tag === "idle" ? 0 : ph.queued}`, `后台 ${p.jobs?.length ?? 0}`, `子进程 ${kids}`,
+    `父 ${p.parent ?? "-"}`, `模型 ${p.model}`, `排队 ${ph.tag === "idle" ? 0 : ph.queued}`, `任务 ${p.jobs?.length ?? 0}`, `子进程 ${kids}`,
   ].join("  ");
 }
 
@@ -150,16 +151,31 @@ async function allProcs(pipe: string): Promise<any[]> {
   return procs;
 }
 
-/** 一个进程的 `self`，和它在跑的子进程数。找不到是退出码 1，列候选。 */
-async function lookup(pipe: string, id: string): Promise<{ self: any; kids: number }> {
+/** 一个进程的 `self`、投影的 `now`，和它在跑的子进程数。找不到是退出码 1，列候选。 */
+async function lookup(pipe: string, id: string): Promise<{ self: any; now: number; kids: number }> {
   const mine = (await allProcs(pipe)).find((x) => x.self.id === id);
   if (mine === undefined) return withIdHint(pipe, new Exit(1, `没有这个进程：${id}`));
-  return { self: mine.self, kids: mine.children?.length ?? 0 };
+  return { self: mine.self, now: mine.now, kids: mine.children?.length ?? 0 };
 }
 
-/** 这一轮停了以后还会唤醒它的事：后台命令和子进程。 */
-function pendingText(bg: number, kids: number): string {
-  return [bg > 0 ? `${bg} 个后台命令` : "", kids > 0 ? `${kids} 个子进程` : ""].filter((s) => s !== "").join("、");
+/** 这一轮停了以后还会唤醒它的事：任务和子进程。 */
+function pendingText(jobs: number, kids: number): string {
+  return [jobs > 0 ? `${jobs} 个任务` : "", kids > 0 ? `${kids} 个子进程` : ""].filter((s) => s !== "").join("、");
+}
+
+const JOB_COMMAND_SHOWN = 80;
+
+/**
+ * 任务（`self.jobs`）每个一行：任务号、已跑多久、正在结束、命令（压成一行，超长截断）、输出文件的完整路径。
+ * 输出文件在 `<root>\<进程 ID>.<createdAt>\<n>.log`（D117）；`createdAt` 是 `now - self.age`，整数，精确。`root` 是 `~/.tau/extras/shell`。
+ */
+export function jobLines(self: any, now: number, root: string): string[] {
+  const dir = path.join(root, `${String(self.id)}.${now - self.age}`);
+  return (self.jobs ?? []).map((j: any) => {
+    const cmd = String(j.command).replace(/\s+/g, " ").trim();
+    const shown = [...cmd].length > JOB_COMMAND_SHOWN ? `${[...cmd].slice(0, JOB_COMMAND_SHOWN - 1).join("")}…` : cmd;
+    return `任务 ${j.n}  已跑 ${ago(j.age)}${j.stopping === true ? "  正在结束" : ""}  ${shown}  ${path.join(dir, `${j.n}.log`)}`;
+  });
 }
 
 // ---------- 命令 ----------
@@ -260,19 +276,19 @@ interface Seen {
   preset?: string;
   phase?: any;
   gone?: boolean;
-  /** 后台命令数（`self.jobs`）。 */
+  /** 任务数（`self.jobs`）。 */
   bg: number;
-  /** 在跑的子进程数；还没查到是 undefined。只在这一轮停了、没有后台命令时才查。 */
+  /** 在跑的子进程数；还没查到是 undefined。只在这一轮停了、没有任务时才查。 */
   kids?: number;
 }
 
-/** 这一轮停了（带结束原因的 idle），而且没有后台命令在跑。 */
+/** 这一轮停了（带结束原因的 idle），而且没有任务在跑。 */
 const stopped = (s: Seen): boolean => s.phase !== undefined && phaseText(s.phase).ended && s.bg === 0;
-/** 结束：被删了，或者停了、没有后台命令、也没有子进程在跑。 */
+/** 结束：被删了，或者停了、没有任务、也没有子进程在跑。 */
 const finished = (s: Seen): boolean => s.gone === true || (stopped(s) && s.kids === 0);
 const KIDS_POLL_MS = 1000;
 
-/** 没结束的状态：停了但还有后台命令或子进程，写清楚，不然写阶段。 */
+/** 没结束的状态：停了但还有任务或子进程，写清楚，不然写阶段。 */
 function statusOf(s: Seen): string {
   if (s.phase === undefined) return "还没读到";
   const t = phaseText(s.phase);
@@ -406,6 +422,30 @@ async function history(argv: string[], c: Ctx): Promise<number> {
   return 0;
 }
 
+/** 一个进程的任务（放手了、还没收到结束通知的命令）：每个一行，最后是输出文件。 */
+async function jobs(argv: string[], c: Ctx): Promise<number> {
+  const id = oneId(parse(argv, {}).rest, "tx jobs ");
+  const { self, now } = await lookup(c.pipe, id);
+  const lines = jobLines(self, now, extrasDir("shell"));
+  out(lines.length === 0 ? `进程 ${id} 没有任务。\n` : `${lines.join("\n")}\n`);
+  return 0;
+}
+
+/** 要求结束一个任务。死讯作为通知回到进程，不叫醒它（它停着就停着）。 */
+async function jobStop(argv: string[], c: Ctx): Promise<number> {
+  const [rawProc, rawJob, ...extra] = parse(argv, {}).rest;
+  if (rawProc === undefined || rawJob === undefined || extra.length > 0) throw usage("tx job-stop 要进程和任务号：tx job-stop <进程> <任务号>。任务号用 tx jobs 看。");
+  const id = oneId([rawProc], "tx job-stop ");
+  const job = Number(rawJob);
+  if (!/^\d+$/.test(rawJob) || !Number.isSafeInteger(job)) throw usage(`任务号要是整数，收到“${rawJob}”。`);
+  const { self } = await lookup(c.pipe, id);
+  const mine: number[] = (self.jobs ?? []).map((j: any) => j.n);
+  if (!mine.includes(job)) throw new Exit(1, `进程 ${id} 没有任务 ${job}（可能已经结束）。${mine.length > 0 ? `现有的任务：${mine.join("、")}。` : "它现在没有任务。"}`);
+  await receipt(c.pipe, { op: "job_stop", process: id, job }, `用 tx jobs ${id} 看任务还在不在，再决定要不要重发。`);
+  out(`已要求结束任务 ${job}：结果会作为通知回到进程 ${id}。\n`);
+  return 0;
+}
+
 async function presets(argv: string[]): Promise<number> {
   parse(argv, {});
   const rows = await listPresets(presetsDir()).catch((e: NodeJS.ErrnoException) => {
@@ -449,6 +489,8 @@ export const COMMANDS: Record<string, (argv: string[], c: Ctx) => Promise<number
   wait,
   result,
   ps,
+  jobs,
+  "job-stop": jobStop,
   history,
   stop: each("stop", "已发出停止"),
   rm: each("remove", "已删除"),

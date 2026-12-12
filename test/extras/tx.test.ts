@@ -15,7 +15,7 @@ import type { Service } from "../../src/server/serve.ts";
 import { talk } from "../../extras/tools/client.ts";
 import { png } from "../images.ts";
 import { winPath } from "../../extras/tx/args.ts";
-import { finalOf, psLine } from "../../extras/tx/cmds.ts";
+import { finalOf, jobLines, psLine } from "../../extras/tx/cmds.ts";
 
 const REPO = join(import.meta.dirname, "..", "..");
 const MAIN = join(REPO, "extras", "tx", "main.ts");
@@ -45,6 +45,12 @@ const reply: FauxResponseFactory = async (context) => {
     if (/任务 \d+ 结束：退出码 0/.test(text)) return fauxAssistantMessage(fauxText("后台好了：真结果"));
     if (lastMsg?.role === "toolResult") return fauxAssistantMessage(fauxText("等信"));
     return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 4", timeout: 0 }, { id: `bg${loopId++}` })], { stopReason: "toolUse" });
+  }
+  // jobhold：起一个很久的任务（放手），回“等信”；之后来的通知回“收到通知”，不再起新的。
+  if (firstText0.includes("jobhold")) {
+    if (lastMsg?.role === "toolResult") return fauxAssistantMessage(fauxText("等信"));
+    if (lastMsg === first0) return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30 && echo 很久\n# 第二行", timeout: 0 }, { id: `jh${loopId++}` })], { stopReason: "toolUse" });
+    return fauxAssistantMessage(fauxText("收到通知"));
   }
   if (firstText0.includes("spawnkid")) {
     if (lastMsg?.role === "toolResult") return fauxAssistantMessage(fauxText("派出去了"));
@@ -196,10 +202,10 @@ describe("最终回复和 ps 行", () => {
       phase: { tag: "awaitingTool", steps: 3, queued: 2 }, usage: { input: 1200, output: 30, cacheRead: 5, cacheWrite: 0 },
     };
     const line = psLine({ ...self, jobs: [{ n: 3, command: "a", age: 1 }, { n: 4, command: "b", age: 2 }] } as any, 1);
-    for (const s of ["ab", "t", "等工具 第3步", "1.5k/200.0k", "段2", "1.5时", "父 pp", "模型 faux/m", "排队 2", "后台 2", "子进程 1"]) assert.ok(line.includes(s), `${s} 不在：${line}`);
+    for (const s of ["ab", "t", "等工具 第3步", "1.5k/200.0k", "段2", "1.5时", "父 pp", "模型 faux/m", "排队 2", "任务 2", "子进程 1"]) assert.ok(line.includes(s), `${s} 不在：${line}`);
     assert.ok(!line.includes("用量"), line);
     const idle = psLine({ ...self, parent: undefined, phase: { tag: "idle", ended: "done" } } as any);
-    assert.ok(idle.includes("idle(done)") && idle.includes("父 -") && idle.includes("排队 0") && idle.includes("后台 0") && idle.includes("子进程 0"), idle);
+    assert.ok(idle.includes("idle(done)") && idle.includes("父 -") && idle.includes("排队 0") && idle.includes("任务 0") && idle.includes("子进程 0"), idle);
     assert.ok(!line.includes("记忆"), line);
     const withMem = psLine({ ...self, memory: "lib" } as any);
     assert.ok(withMem.includes("记忆 lib"), withMem);
@@ -214,7 +220,7 @@ describe("帮助和用法", () => {
     for (const args of [[], ["help"]]) {
       const r = await tx(args);
       assert.equal(r.code, 0);
-      for (const s of ["tx start", "tx post", "tx wait", "tx result", "tx ps", "tx history", "tx stop", "tx rm", "tx fork", "tx presets", "tx req", "<<'EOF'", "inspect", "check", "memory_write", "reconfigure", "prune", "sweep", "backup", "blob", "watch", "~/.tau/presets/<id>.md", "~/.tau/tools/<name>.json", "[Console]::OutputEncoding", "$OutputEncoding = [Text.UTF8Encoding]::new($false)", "@'", "tx.cmd", "main.ts", "--timeout 10", "后台命令", "--memory", "--no-memory"]) {
+      for (const s of ["tx start", "tx post", "tx wait", "tx result", "tx ps", "tx history", "tx stop", "tx rm", "tx fork", "tx presets", "tx req", "<<'EOF'", "inspect", "check", "memory_write", "reconfigure", "prune", "sweep", "backup", "blob", "watch", "~/.tau/presets/<id>.md", "~/.tau/tools/<name>.json", "[Console]::OutputEncoding", "$OutputEncoding = [Text.UTF8Encoding]::new($false)", "@'", "tx.cmd", "main.ts", "--timeout 10", "任务", "tx jobs", "tx job-stop", "--memory", "--no-memory"]) {
         assert.ok(r.out.includes(s), `用法里没有 ${s}`);
       }
       const root = join(REPO).replace(/\\/g, "/");
@@ -713,24 +719,66 @@ describe("req", () => {
 
 // ---------- 后台命令和子进程还在跑：不算结束 ----------
 
-describe("后台命令和子进程", () => {
-  test("后台命令还在跑：wait 不算结束，状态写清；result 打印回复但退出码 4；ps 标出；跑完才算结束", { timeout: 60_000 }, async () => {
+describe("任务和子进程", () => {
+  test("任务还在跑：wait 不算结束，状态写清；result 打印回复但退出码 4；ps 标出；跑完才算结束", { timeout: 60_000 }, async () => {
     const id = await startProc("bgjob 跑后台");
     const w = await tx(["wait", "--timeout", "2", id]);
     assert.equal(w.code, 4, w.out + w.err);
-    assert.match(w.out, /这一轮停了，但还有 1 个后台命令/);
+    assert.match(w.out, /这一轮停了，但还有 1 个任务/);
     assert.ok(!w.out.includes("等信\n\n"), "没结束就不写最终回复");
     const r = await tx(["result", id]);
     assert.equal(r.code, 4, r.err);
     assert.equal(r.out, "等信\n");
     assert.match(r.err, /回复可能还会变/);
     const ps = await tx(["ps", id]);
-    assert.match(ps.out, /后台 1/);
+    assert.match(ps.out, /任务 1/);
     const done = await tx(["wait", "--timeout", "40", id]);
     assert.equal(done.code, 0, done.out + done.err);
     assert.match(done.out, /后台好了：真结果/);
     assert.equal((await tx(["result", id])).out, "后台好了：真结果\n");
-    assert.match((await tx(["ps", id])).out, /后台 0/);
+    assert.match((await tx(["ps", id])).out, /任务 0/);
+  });
+  test("jobs 列任务、job-stop 结束任务、有任务的进程 rm 不掉", { timeout: 60_000 }, async () => {
+    const id = await startProc("jobhold 起一个很久的任务");
+    const w = await tx(["wait", "--timeout", "10", id]);
+    assert.equal(w.code, 4, w.out + w.err);
+    const inspected = (await ask({ op: "inspect", process: id })).find((r) => r.type === "process");
+    const log = join(home, ".tau", "extras", "shell", `${id}.${inspected.process.createdAt}`);
+    const j = await tx(["jobs", id]);
+    assert.equal(j.code, 0, j.err);
+    const [line, ...more] = j.out.trimEnd().split("\n");
+    assert.equal(more.length, 0, j.out);
+    assert.match(line!, /^任务 \d+  已跑 \d+秒  sleep 30 && echo 很久 # 第二行  /, line);
+    const n = /^任务 (\d+) /.exec(line!)![1]!;
+    assert.ok(line!.endsWith(join(log, `${n}.log`)), line);
+    assert.ok(existsSync(join(log, `${n}.log`)), "输出文件真的在这个路径");
+    assert.ok(!line!.includes("正在结束"));
+    const rm = await tx(["rm", id]);
+    assert.equal(rm.code, 1);
+    assert.match(rm.err, /任务/, rm.err);
+    assert.match(rm.err, /job_stop|job-stop/, rm.err);
+    assert.equal((await tx(["job-stop", id, "99999"])).code, 1, "没有这个任务");
+    const bad = await tx(["job-stop", id, "x"]);
+    assert.equal(bad.code, 2, bad.err);
+    assert.equal((await tx(["job-stop", id])).code, 2);
+    assert.equal((await tx(["job-stop", "nonexist", "1"])).code, 1);
+    const s = await tx(["job-stop", id, n]);
+    assert.equal(s.code, 0, s.err);
+    assert.match(s.out, new RegExp(`^已要求结束任务 ${n}：.*通知`), s.out);
+    const done = await tx(["wait", "--timeout", "40", id]);
+    assert.equal(done.code, 0, done.out + done.err);
+    assert.match(done.out, /收到通知/);
+    assert.equal((await tx(["jobs", id])).out, `进程 ${id} 没有任务。\n`);
+    assert.equal((await tx(["rm", id])).code, 0);
+  });
+  test("jobLines：任务号、已跑多久、正在结束、命令压成一行并截断、完整路径", () => {
+    const self = { id: "p1", age: 5000, jobs: [{ n: 3, command: "a\n  b\tc", age: 61_000 }, { n: 4, command: "x".repeat(300), age: 2000, stopping: true }] };
+    const root = "C:\\h\\.tau\\extras\\shell";
+    const [a, b] = jobLines(self, 1_000_000, root);
+    assert.equal(a, `任务 3  已跑 1分  a b c  ${root}\\p1.995000\\3.log`);
+    assert.ok(b!.startsWith("任务 4  已跑 2秒  正在结束  xxx") && b!.includes("…  ") && b!.endsWith(`${root}\\p1.995000\\4.log`), b);
+    assert.ok(b!.length < 200, String(b!.length));
+    assert.deepEqual(jobLines({ id: "p1", age: 1 }, 5, root), []);
   });
   test("子进程还在跑：同样不算结束；ps 标出子进程数；子进程回信以后才算结束", { timeout: 60_000 }, async () => {
     const id = newId();

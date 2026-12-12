@@ -489,12 +489,23 @@ describe("简略视图", () => {
     assert.ok(lines[2]!.endsWith("回复：结论"), lines[2]);
   });
 
-  test("任务通知（D117）：靠 tau.jobs 认，每个任务只写括号那一行，不写“用户：”，没有命令和输出文件行", () => {
-    const body = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:/x/7.log\n最后一行\n\n（任务 8 被结束，用时 1 秒）\n命令：sleep 9\n输出文件：C:/x/8.log";
-    const rows = rowsOf(user(body, { tau: { letters: [], jobs: [{ n: 7, outcome: "exited", code: 0, ms: 3000 }, { n: 8, outcome: "stopped", ms: 1000 }] } }));
+  test("任务通知（D117）：靠 tau.jobs 认，每个任务一行：任务号、怎样结束的、退出码、命令；没有固定的样板句、输出文件和输出", () => {
+    const body = "（任务 7 结束：退出码 3，用时 3 秒）\n命令：sleep 3\n && echo 好\n输出文件：C:/x/7.log\n最后一行\n\n（任务 8 被结束，用时 1 秒）\n命令：sleep 9\n输出文件：C:/x/8.log\n\n（任务 9 没有留下退出码：运行它的 shell 在命令结束前就没了（被结束，或者机器重启），结果不明）\n命令：make\n输出文件：C:/x/9.log";
+    const rows = rowsOf(user(body, { tau: { letters: [], jobs: [{ n: 7, outcome: "exited", code: 3, ms: 3000 }, { n: 8, outcome: "stopped", ms: 1000 }, { n: 9, outcome: "lost" }] } }));
     const lines = briefOf(1, rows).slice(1);
-    assert.ok(lines.some((x) => x.endsWith("（任务 7 结束：退出码 0，用时 3 秒）")) && lines.some((x) => x.endsWith("（任务 8 被结束，用时 1 秒）")), lines.join("\n"));
-    assert.ok(!lines.join("\n").includes("用户：") && !lines.join("\n").includes("输出文件"), lines.join("\n"));
+    assert.equal(lines.length, 3, lines.join("\n"));
+    assert.ok(lines[0]!.endsWith("] 任务 7 结束，退出码 3：sleep 3 && echo 好"), lines[0]);
+    assert.ok(lines[1]!.endsWith("] 任务 8 被结束：sleep 9"), lines[1]);
+    assert.ok(lines[2]!.endsWith("] 任务 9 没留下退出码：make"), lines[2]);
+    const all = lines.join("\n");
+    assert.ok(!all.includes("用户：") && !all.includes("输出文件") && !all.includes("用时") && !all.includes("运行它的 shell"), all);
+  });
+
+  test("任务通知：文字被截得找不到命令时，只写任务号和结果；不靠文字认通知（没有 tau.jobs 就是用户的话）", () => {
+    const cut = briefOf(1, rowsOf(user("（任务 5 结", { tau: { letters: [], jobs: [{ n: 5, outcome: "exited", code: 0, ms: 1 }] } }))).slice(1);
+    assert.ok(cut.length === 1 && cut[0]!.endsWith("] 任务 5 结束，退出码 0"), cut.join("\n"));
+    const plain = briefOf(1, rowsOf(user("（任务 5 结束：退出码 0，用时 1 秒）\n命令：x"))).slice(1);
+    assert.ok(plain[0]!.includes("用户：（任务 5 结束"), plain.join("\n"));
   });
 
   test("后台任务的信（库里的旧段）：不写“用户：”，没有 log： 行", () => {

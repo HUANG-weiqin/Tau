@@ -88,10 +88,11 @@
 
 ## 第 5 步：上层
 
-- [ ] `tx`：`ps` 的任务数；`wait`、`result` 的结束判断；列任务；结束任务。帮助文字。
-- [ ] `history` 工具：按 `tau.jobs` 写通知的行。
-- [ ] 手册的 bash 一节重写：等用 `job_wait`，不要 `sleep`；结束用 `job_stop`；不等也会收到通知。
-- [ ] 桥：任务列表取自投影和输出文件；按偏移续读一个任务的输出；结束任务。`bg.ts` 扫 claim 的代码删掉。
+- [x] `tx`：`ps` 的任务数；`wait`、`result` 的结束判断；列任务（`tx jobs`）；结束任务（`tx job-stop`）。帮助文字。
+- [x] `history` 工具：按 `tau.jobs` 写通知的行。
+- [x] 手册的 bash 一节重写：等用 `job_wait`，不要 `sleep`；结束用 `job_stop`；不等也会收到通知。
+- [x] 桥：按磁盘列一个进程的任务（`/api/job/list`）；按字节偏移续读一个任务的输出（`/api/job/read`）；结束任务走转发通道的 `job_stop`。`/api/bg` 留到第 6 步换界面时删。
+- [ ] 内核补三个事实，让上层不用解析文字（D117“状态和输入”的最后一条）：不处于 `idle` 的阶段带 `n`；`bash` 等到结束的结果带 `job: ended`，规则 2 跟着认；通知的 `tau.jobs` 每项带 `command`。上层跟着用：`history` 工具不再从通知的文字里取命令。
 
 **验收**：`test/extras/` 全过；`extras/` 里搜不到靠文字认任务的代码。
 

@@ -4,6 +4,7 @@
 /** @typedef {import("./types.js").Message} Message */
 /** @typedef {import("./types.js").Ended} Ended */
 /** @typedef {import("./types.js").PhaseView} PhaseView */
+import { heldJob, noticeJobs } from "./jobs.js";
 import { plainFirstLine } from "./plain.js";
 
 /** 新段第一条消息的开头和带过来的用户消息前的一行（`src/kernel/context.ts`）：只用来切出交接说明和带过来的消息。 */
@@ -11,7 +12,7 @@ export const HANDOFF_HEADER = "（这是你在上一个工作段结束时写的�
 export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户消息。）";
 
 /**
- * 一封信，来自消息的 `tau.letters`。`user`：用户的信；`bg`：后台任务的完成通知，是带前缀的用户的信，`name` 是任务名；
+ * 一封信，来自消息的 `tau.letters`。`user`：用户的信；`bg`：任务的结束通知（D117，靠 `tau.jobs` 认，`name` 是“任务 n”）或旧段里带前缀的完成通知（`name` 是任务名）；
  * `process`：别的进程的信，`waiting` 是写信时它在等回信（有 `replyTo`）；
  * `reply`：回信，`ended` 是那一轮的结束原因。`hops` 是跳数；没有 `tau` 的旧消息没有它。
  * @typedef {{ from: "user", text: string, hops?: number }
@@ -20,7 +21,7 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
  *   | { from: "reply", id: string, endedText: string, ended: Ended, text: string, hops?: number }} Letter
  */
 /** @typedef {{ hash: string, mimeType: string }} ImageRef */
-/** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null }} CallResult */
+/** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。`job`：这个结果和任务有关（D117，`running` 是放了手，`ended` 是结束了它），没有关系就没有这个键。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null, job?: { n: number, state: "running" | "ended" } }} CallResult */
 /** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null }} Call */
 /**
  * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, letters: Letter[], images: ImageRef[] }
@@ -129,7 +130,8 @@ export function parseUser(m) {
   // 内核在快到换段阈值时写进段的提醒：不是信，只认 `tau.near`，不看文字。
   if (tau.near === true) return { note: null, nearText: text, handoff: null, letters: [], images };
   // 任务的结束通知（D117）：内核写的用户消息，不是信（`letters` 是空的），只认 `tau.jobs`。界面上和旧的完成通知一样显示成后台任务。
-  if (tau.jobs && tau.handoff !== true) return { note: null, nearText: null, handoff: null, letters: [{ from: "bg", name: tau.jobs.map((j) => `任务 ${j.n}`).join("、"), text, hops: 0 }], images };
+  const jobs = noticeJobs(m);
+  if (jobs !== null) return { note: null, nearText: null, handoff: null, letters: [{ from: "bg", name: jobs.map((j) => `任务 ${j.n}`).join("、"), text, hops: 0 }], images };
   const note = tau.after === undefined ? null : `上一轮${endedLabel(tau.after)}`;
   const ats = tau.letters.flatMap((l) => (l.at ? [l.at] : []));
   // 没有文字的信（只有图片）没有 `at`；有文字却一封都没有 `at`，是文字被截过。
@@ -184,7 +186,8 @@ export function summarizeCall(name, args) {
 /** @param {import("./types.js").ToolResultMessage} m @param {number} seq @returns {CallResult} */
 function resultOf(m, seq) {
   const text = textOf(m.content);
-  return { seq, ts: m.timestamp, text, summary: clipText(firstTextLine(text), 100), images: imagesOf(m.content), isError: m.isError, filled: m.tau?.filled ?? null };
+  const job = heldJob(m);
+  return { seq, ts: m.timestamp, text, summary: clipText(firstTextLine(text), 100), images: imagesOf(m.content), isError: m.isError, filled: m.tau?.filled ?? null, ...(job === null ? {} : { job }) };
 }
 
 /** @param {CallResult | null} r @returns {Call["status"]} */

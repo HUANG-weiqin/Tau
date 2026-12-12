@@ -16,7 +16,8 @@ import { markdownToHtml, safeHref } from "../../../extras/gui/web/lib/markdown.j
 import { firstLine, lastReply, notifyText, shouldNotify, tabTitle, trackResults, unseenCount, watchAttention } from "../../../extras/gui/web/lib/notify.js";
 import { applyTheme } from "../../../extras/gui/web/lib/theme.js";
 import { buildSession, EFFECT, EFFECT_TEXT, hasStructural, isStructural, needsInspect, pendingOf, pendingText, receiptNote, reloadFields, sessionInfo, shownErr } from "../../../extras/gui/web/lib/session.js";
-import { reconfigure as apiReconfigure, inspect as apiInspect, tauAll, tauCommand } from "../../../extras/gui/web/api.js";
+import { reconfigure as apiReconfigure, inspect as apiInspect, jobList, jobRead, jobStop, tauAll, tauCommand } from "../../../extras/gui/web/api.js";
+import { heldJob, jobsCreatedAt, noticeJobs } from "../../../extras/gui/web/lib/jobs.js";
 
 type Self = import("../../../extras/gui/web/lib/types.js").Self;
 type Msg = import("../../../extras/gui/web/lib/types.js").Message;
@@ -354,6 +355,56 @@ test("messages: 任务的结束通知（D117）靠 tau.jobs 认，不解析文�
   // 同样的文字没有 tau.jobs 就是普通的用户消息。
   assert.deepEqual(parseUser({ ...m, tau: undefined }).letters, [{ from: "user", text }]);
   assert.equal(describeStart(m), "由后台任务的完成通知开始");
+});
+
+test("jobs: 认任务的通知和放手的结果只看 tau 结构，不看文字；换段第一条不是通知", () => {
+  const text = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:\\x\\7.log";
+  const jobs = [{ n: 7, outcome: "exited", code: 0, ms: 3000 }];
+  const notice = { role: "user", content: text, timestamp: 1, tau: { letters: [], jobs } } as any;
+  assert.deepEqual(noticeJobs(notice), jobs);
+  assert.equal(noticeJobs({ ...notice, tau: undefined }), null, "文字一样、没有 tau.jobs：不是通知");
+  assert.equal(noticeJobs({ ...notice, tau: { letters: [], jobs, handoff: true } }), null, "换段后的第一条带着 jobs，但它不是通知");
+  assert.equal(noticeJobs({ ...notice, tau: { letters: [{ from: U, hops: 0 }] } }), null);
+  assert.equal(noticeJobs({ role: "assistant", content: [], timestamp: 1 } as any), null);
+  const held = { ...result("c", "[任务 3 还在运行] 已经等了 60 秒。"), tau: { job: { n: 3, state: "running" } } } as any;
+  assert.deepEqual(heldJob(held), { n: 3, state: "running" });
+  assert.deepEqual(heldJob({ ...held, tau: { job: { n: 3, state: "ended" } } }), { n: 3, state: "ended" });
+  assert.equal(heldJob(result("c", "[任务 3 还在运行] 已经等了 60 秒。")), null, "只有文字：不认");
+  assert.equal(heldJob({ ...held, tau: { job: { n: "3", state: "running" } } }), null);
+  assert.equal(heldJob({ ...held, tau: { job: { n: 3, state: "weird" } } }), null);
+  assert.equal(heldJob({ ...held, role: "user" }), null);
+  // 放手的结果：工具调用的结果里带 job，给界面把调用和任务连起来。
+  const items = toItems([asst([call("c", "bash", { command: "sleep 99", timeout: 0 })]), held] as any);
+  const r = (items[0] as any).calls[0].result;
+  assert.deepEqual(r.job, { n: 3, state: "running" });
+  assert.equal("job" in ((toItems([asst([call("c", "bash", {})]), result("c", "x")] as any)[0] as any).calls[0].result), false, "普通结果没有 job 键");
+});
+
+test("jobs: 任务文件的目录名里的 createdAt 是 now 减 self.age", () => {
+  assert.equal(jobsCreatedAt({ now: 1_700_000_100_000, self: { age: 100_000 } }), 1_700_000_000_000);
+  assert.equal(jobsCreatedAt({ now: 5, self: { age: 9 } }), null, "负数：投影不对");
+  assert.equal(jobsCreatedAt({ now: 5.5, self: { age: 1 } }), null, "不是整数");
+  assert.equal(jobsCreatedAt({} as any), null);
+});
+
+test("api: jobList、jobRead 走 /api/job/*，jobStop 走转发通道的 job_stop，不另开接口", async () => {
+  await withFetch([{ jobs: [{ n: 1, size: 3, mtime: 5, exit: null }] }], async (calls) => {
+    assert.deepEqual(await jobList("p1", 1700), [{ n: 1, size: 3, mtime: 5, exit: null }]);
+    assert.deepEqual(calls, [{ url: "/api/job/list", body: { process: "p1", createdAt: 1700 } }]);
+  });
+  await withFetch([{ data: "好", offset: 0, next: 3, size: 3, exit: 0 }], async (calls) => {
+    assert.deepEqual(await jobRead("p1", 1700, 2, { offset: -10, limit: 100 }), { data: "好", offset: 0, next: 3, size: 3, exit: 0 });
+    await jobRead("p1", 1700, 2);
+    assert.deepEqual(calls, [
+      { url: "/api/job/read", body: { process: "p1", createdAt: 1700, n: 2, offset: -10, limit: 100 } },
+      { url: "/api/job/read", body: { process: "p1", createdAt: 1700, n: 2 } },
+    ]);
+  });
+  await withFetch([{ type: "receipt", process: "p1" }], async (calls) => {
+    await jobStop("p1", 4);
+    assert.deepEqual(calls, [{ url: "/api/tau", body: { op: "job_stop", process: "p1", job: 4 } }]);
+  });
+  await withFetch([{ type: "error", message: "没有这个进程" }], async () => assert.rejects(jobStop("zz", 1), /没有这个进程/));
 });
 
 test("messages: describeStart 看开头那封信的发送者", () => {

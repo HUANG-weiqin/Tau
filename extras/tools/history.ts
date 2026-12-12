@@ -183,7 +183,23 @@ function clipMid(s: string, max: number): string {
   return `${takeBytes(s, half)} … ${[...takeBytes([...s].reverse().join(""), half)].reverse().join("")}`;
 }
 
-/** 后台任务的信：第一行完整是这样，第二行是 `log：` 路径。只为库里的旧段：D117 以后的通知靠 `tau.jobs` 认。 */
+/** 通知里命令的取法：结构里没有命令，只在文字里：这个任务那一段的 `命令：` 到下一行 `输出文件：` 之间。找不到（文字被截过）返回空串。 */
+function jobCommand(text: string, n: unknown): string {
+  const head = text.indexOf(`（任务 ${String(n)} `);
+  const from = head < 0 ? -1 : text.indexOf("\n命令：", head);
+  if (from < 0) return "";
+  const to = text.indexOf("\n输出文件：", from);
+  return squash(text.slice(from + 4, to < 0 ? undefined : to));
+}
+
+/** 一个任务通知的一行。结论和退出码取自 `tau.jobs`；固定的样板句（“没有留下退出码：运行它的 shell……”）不进简略视图，占地方又没有信息。 */
+function jobLine(j: any, text: string): string {
+  const what = j?.outcome === "exited" ? `结束，退出码 ${String(j.code)}` : j?.outcome === "stopped" ? "被结束" : "没留下退出码";
+  const cmd = jobCommand(text, j?.n);
+  return `任务 ${String(j?.n)} ${what}${cmd === "" ? "" : `：${cmd}`}`;
+}
+
+/** 旧段里后台任务的信（D117 以前的通知脚本写的）：第一行完整是这样，第二行是 `log：` 路径。只为库里的旧段：D117 以后的通知靠 `tau.jobs` 认，不看文字。 */
 const BG_DONE = /^\[后台任务 [0-9a-f]{6}\] 退出码 -?\d+$/;
 
 /** 一封信的行：后台任务的信不写 `prefix`，去掉 `log：` 那一行；其余 `prefix` 加正文。 */
@@ -212,8 +228,8 @@ const callText = (c: any): string => [String(c?.name), argHead(c?.arguments)].fi
 function userLines(m: any): string[] {
   if (m?.tau?.near === true) return []; // 内核的提醒不是信，简略视图跳过（和内核一致）
   const text = messageText(m);
-  // 任务通知（D117）：不是人的话，靠 `tau.jobs` 认；每个任务只写括号那一行（和内核的简略视图一致）。
-  if (Array.isArray(m?.tau?.jobs) && m.tau.handoff !== true) return m.tau.jobs.flatMap((j: any) => text.split("\n").filter((l) => l.startsWith(`（任务 ${String(j?.n)} `)).slice(0, 1).map(squash));
+  // 任务通知（D117）：不是人的话，靠 `tau.jobs` 认；每个任务一行：任务号、怎样结束的、退出码、命令。
+  if (Array.isArray(m?.tau?.jobs) && m.tau.handoff !== true) return m.tau.jobs.map((j: any) => jobLine(j, text));
   const letters: any[] = Array.isArray(m?.tau?.letters) ? m.tau.letters : [];
   const placed = letters.filter((l) => Array.isArray(l?.at) && l.at.length === 2);
   const out: string[] = [];
