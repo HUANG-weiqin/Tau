@@ -76,7 +76,8 @@ after(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });
 });
 
-describe("jobs", { skip, timeout: 180_000 }, () => {
+// 超时只防挂死。单独跑要两分多钟（结束进程的压力测试占一大半，每次结束约 1 秒），机器忙时再慢两三倍。
+describe("jobs", { skip, timeout: 600_000 }, () => {
   for (const mode of ["kill", "exit"]) {
     test(`1. 父进程死了（${mode === "kill" ? "被强杀" : "自己 process.exit"}），任务还在，跑完退出码是对的`, async () => {
       const dir = freshDir();
