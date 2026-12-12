@@ -1,16 +1,17 @@
 # 执行器
 
-`updated: 2026-11-20`
+`updated: 2026-12-12`
 
 ## 这个模块是干什么的
 
-执行器执行库外副作用：调用模型，运行 `read`、`write`、`edit`、`bash` 和工具定义。它只做四件事：开始、中止、催、上报。
+执行器执行库外副作用：调用模型，运行 `read`、`write`、`edit`、`bash` 和工具定义。它只做五件事：开始、中止、催、上报、看任务（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。
 
 它负责：
 
 - 从待办副作用表取一个副作用，开始它，把结果放进信箱。
 - 中止一个正在运行的副作用。
-- 催一个正在运行的副作用（`hurry`，[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)）：只有内置 bash 理它，别的都不理。
+- 催一个正在运行的副作用（`hurry`，[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)）：只有内置 `bash` 和 `job_wait` 理它，别的都不理。
+- 看任务：看着进程记录里放手了的任务，每秒判定一次，结束了就在一个事务里把 `jobResult` 放进信箱；结束标着 `stopping` 的任务；做 7 天清理（[看任务](#看任务d117)）。
 - 服务启动时，把上次没跑完的副作用作为“被中断”送回。
 - 把动作的失败变成普通的结果。
 - 带图的工具结果：在上报结果的事务里把图片插入 `blobs`。
@@ -21,7 +22,8 @@
 - 插入待办副作用表的行，或因为停止而删行。那是处理输入的事务（[kb-store.md](kb-store.md#同步副作用)）。
 - 库内副作用（`memory_*`、`self`、`handoff`、`post`、`spawn`、`stop_process`）。它们在处理输入的事务里执行。
 - 自己重试和超时。执行器自己不重试；模型请求在拿到成功的响应之前的重试，交给 pi-ai（见下“重试”）。模型调用没有超时；bash 的超时在工具里。
-- 工具的实现，包括 bash 怎样结束进程（[kb-tools.md](kb-tools.md)）。
+- 记任务、写通知、决定任务要不要结束：那是 `decide`（[kb-kernel](kb-kernel.md#任务和通知d117)）。执行器只报磁盘上的事实。
+- 工具的实现，包括任务文件怎样判定、命令怎样结束（[kb-tools.md](kb-tools.md)）。
 - 服务怎样调用执行器、怎样把流式文本转给连接（[kb-service.md](kb-service.md)）。
 
 本页接管[设计稿第 6 节](../docs/design/mvp.md#6-执行器与崩溃)的细节。
@@ -60,7 +62,7 @@ hurry(id, n)
 ```
 
 - `startNext` 返回时动作已经开始。没有 `pending` 行时返回 `null`。
-- 结果的输入怎么构造：模型回复是 `modelResult`；工具结果是 `toolResult`，`ToolOutput` 里的 `images` 在同一个事务里存进 `blobs`，`calls`（工具定义声明的库内动作）原样放进输入的 `outcome`，不进内容。执行器不解释 `calls`，也不检查它：声明由 `handleNext` 在处理这条结果时执行（[kb-store](kb-store.md#声明的库内动作)）。
+- 结果的输入怎么构造：模型回复是 `modelResult`；工具结果是 `toolResult`，`ToolOutput` 里的 `images` 在同一个事务里存进 `blobs`，`calls`（工具定义声明的库内动作）和 `job`（三个任务工具带来的任务事实）原样放进输入的 `outcome`，不进内容。执行器不解释它们，也不检查它们：`calls` 声明由 `handleNext` 在处理这条结果时执行（[kb-store](kb-store.md#声明的库内动作)）。`job` 由 `decide` 核对以后才认（[kb-kernel](kb-kernel.md#任务和通知d117)）。
 - 返回的 promise 在结果写回或被丢弃之后完成。`complete` 抛出（例如库已关）时，promise 被拒绝。
 - 中止开关和催的开关在 `finally` 里删掉。
 - 执行器不自己发现行被删了。服务的 `pump` 在 `handleNext` 返回 `abort` 时调用 `exec.abort`，然后循环 `startNext` 直到 `null`（`src/server/serve.ts`，[kb-service.md](kb-service.md#pump)）。
@@ -69,13 +71,34 @@ hurry(id, n)
 
 ### 活状态
 
-执行器内存里只有一张表：键是 `JSON.stringify([进程 ID, n])`，每个运行中的副作用一项，装一个中止开关（`AbortController`）和一个催的开关（D104）。这是它唯一的活状态。崩溃后它消失，恢复把对应的 `running` 行变成 `interrupted`。
+执行器内存里有两张表。
+
+- 副作用表：键是 `JSON.stringify([进程 ID, n])`，每个运行中的副作用一项，装一个中止开关（`AbortController`）和一个催的开关（D104）。崩溃后它消失，恢复把对应的 `running` 行变成 `interrupted`。
+- 看着的任务表（D117）：见[看任务](#看任务d117)。崩溃后它消失，启动对账重建。
+
+除这两张表和它们的定时器外，执行器没有别的活状态。
 
 `busy(id)`：只读，看这张表里有没有这个进程的键。服务删进程之前用它（[kb-service.md](kb-service.md#删除)）。
 
+### 看任务（D117）
+
+任务由内核记在进程记录里（[kb-kernel](kb-kernel.md#任务和通知d117)）。执行器负责看着它们：磁盘上的事实变了，就把结果放进信箱。它不决策：记不记、通知怎么写，都是 `decide` 的事。
+
+- 看着的任务表：键同副作用表，每项 `{ p, n, killedAt, killing, reported }`。`p` 是最近一次 `watch` 收到的进程记录。表不空时有一个定时器，每 `tickMs`（默认 1 秒）调一次 `tick`；表空了就停。
+- `watch(p)`：服务在每次 `handleNext` 之后调它（[kb-service](kb-service.md#pump)），让看着的任务和记录里的 `jobs` 一致。记录里有、还没看的，开始看；记录里没有的，不再看，也不结束它。标着 `stopping`、还没试过结束的，结束它。
+- `tick()`：对每个看着的、还没汇报的任务判定一次（`JobHost.probe`）。还在跑：标着 `stopping`、距上次结束已过 `KILL_RETRY_MS`（10 秒）、上一次调用已返回，就再结束一次（身份文件没及时写出来、或结束的那一刻没杀到包装脚本时，不能等到服务重启）。已经结束：汇报。有汇报就调 `wake`（服务的 `pump`）。测试直接调 `tick`。
+- 汇报是一个事务（`BEGIN IMMEDIATE`）：重读进程记录；进程没了，或编号已不在 `jobs` 里（带 `ended` 的结果先到了），就不放，也不再看；否则把 `jobResult` 放进信箱。报什么：退出码文件有效是 `exited`，`ms` 是退出码文件的修改时刻减 `Job.startedAt`；没留下退出码时，记录里标着 `stopping` 的是 `stopped`（`ms` 是现在减 `startedAt`），别的是 `lost`。`log` 是输出文件的 Windows 路径，`tail` 是输出文件最后 4096 字节，按 UTF-8 解码，从中间切开时丢掉开头半个字符。
+- 不管有没有调用正在等它，任务一结束就汇报。有调用在等时会多出一条输入，[kb-kernel](kb-kernel.md#任务和通知d117) 的规则 2 和 4 把它消掉。不这样做的话，`job_wait` 的结果被停止丢弃时，任务会永远留在 `jobs` 里。
+- 结束任务：`JobHost.kill`，出错不管，不等它，可以重复做。调用的结果被丢弃时执行器什么都不用做：该结束的命令已经由规则 3 记成了要结束的任务。
+- 启动对账：恢复和第一次 `pump` 之后，服务对每个进程记录调 `watch`，再调 `ready()`：先 `tick` 一轮，再做 7 天清理。之后和平时一样：还活着的接着看，已经退出的按退出码报，没留下退出码的照上面的规则报。这条规则随时都用，不只在启动时：被人在任务管理器里杀掉的任务不能一直“在跑”，占着名额，让进程删不掉。
+- 7 天清理：`ready` 里做一次，之后每 24 小时一次（`SWEEP_EVERY_MS`：文件多了以后清一遍要读几万个文件，不能太勤）。清的是 `<home>\.tau\extras\shell` 下全部文件都比 7 天旧、锁没被占着的任务（[kb-tools](kb-tools.md#输出文件)）。清理不能早于第一轮判定：服务停了很久再起来时，还没汇报的任务的文件不能先被清掉。不再由 `bash` 调用时顺手做。
+- `stop()`：停掉两个定时器；之后 `watch`、`tick`、`ready` 什么都不做。服务关库之前调。
+- `JobHost` 是任务在磁盘上的事实的接口（`probe`、`kill`、`output`、`sweep`），和 `Actions` 一样可以换成假的；`createExecutor` 不给 `host` 就不看任务。真的是 `createJobHost(home = os.homedir())`（`src/executor/jobhost.ts`）：按进程的 `id` 和 `createdAt` 找任务目录，包住 `probe`、`killJob`、`sweepJobs`（[kb-tools](kb-tools.md#任务文件和判定)）。执行器不直接碰磁盘。
+- 崩溃：任务在 `jobs` 里，和它的结果已被处理，恰好一个成立。执行器看到任务结束、还没提交 `jobResult` 就被杀：重启对账再报一次，规则 4 保证只算一次。`jobResult` 提交之后、处理之前被杀：信箱里的照常处理。调用的结果和 `jobResult` 先后到：规则 2 和规则 4 两个顺序都对。
+
 ### 失败怎样变成结果
 
-`Actions` 只返回内容。结果的种类和编号由执行器按 `Job.effect` 填写。`runTool` 返回的 `ToolOutput` 是 `ToolResultContent` 加一个可选的 `images`：内容里的图片块已经是 `blob:<hash>` 引用，`images` 是要存的图片（`Image`：哈希、类型、字节）。执行器取出 `images`，其余放进信箱；`complete` 在行还在时先 `putBlobs`，再放结果，同一个事务。
+`Actions` 只返回内容。结果的种类和编号由执行器按 `Claimed.effect` 填写。`runTool` 返回的 `ToolOutput` 是 `ToolResultContent` 加一个可选的 `images`：内容里的图片块已经是 `blob:<hash>` 引用，`images` 是要存的图片（`Image`：哈希、类型、字节）。执行器取出 `images`，其余放进信箱；`complete` 在行还在时先 `putBlobs`，再放结果，同一个事务。
 
 | 情况 | 放进信箱的输入 |
 |---|---|
@@ -156,12 +179,12 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 ### 运行工具（`actions.ts`）
 
 1. 用 `findTool(preset, call.name)` 找工具描述，和存储层是同一个函数，认写法不同的名字（[kb-tools](kb-tools.md#参数从哪来)）。找不到时回 `unknownTool` 给的文字。段里的调用名不改，执行和校验都用解析后的名字。
-2. 先过 `fixArgs(tool, call, def === undefined)`（`src/tools/args.ts`）：内置工具做全套整理，工具定义只修 `null` 和字符串化的容器。出错回整段 `参数错误：…`。再用 pi-ai 的 `validateToolArguments` 校验。失败时回 `参数错误：参数不合 schema（下面是校验器的原文）。` 换行接校验器的英文原文，`isError: true`（工具定义才会走到这里，内置工具整理之后不会再失败）。
-3. 按解析后的名字调用 `read`、`write`、`edit`（传工作目录），或 `bash`（传工作目录、中止信号，以及进程 ID 和管道名，还有催的信号，D104）。进程 ID 是 `job.process.id`；管道名是 `createActions` 的第三个参数，服务传它实际监听的管道（`opts.pipe`）。bash 把这两个值放进命令的环境（[kb-tools](kb-tools.md#包装脚本)）。别的名字，在快照的 `toolDefs` 里找工具定义，用 `runToolDef` 运行：参数、工作目录、中止信号、进程 ID 和管道名同 `bash`，再加快照的 `input` 是否含 `image`（[kb-tools](kb-tools.md#运行工具定义)）。`read`、`write`、`edit`、`bash` 的结果用 `noted(结果, 说明)` 接上工具名和参数整理的说明（转后台的 bash 结果不接）；工具定义没有说明。`read`、`write`、`edit` 还收一个 `notes` 数组：路径写法的说明（`fixPath`）和 `edit` 的兜底说明（行号前缀、行尾空白、新建）由它们推进同一个数组，和工具名、参数的说明合成一行（[kb-tools](kb-tools.md#参数从哪来)）。
+2. 先过 `fixArgs(tool, call, def === undefined)`（`src/kernel/args.ts`）：内置工具做全套整理，工具定义只修 `null` 和字符串化的容器。出错回整段 `参数错误：…`。再用 pi-ai 的 `validateToolArguments` 校验。失败时回 `参数错误：参数不合 schema（下面是校验器的原文）。` 换行接校验器的英文原文，`isError: true`（工具定义才会走到这里，内置工具整理之后不会再失败）。
+3. 按解析后的名字调用 `read`、`write`、`edit`（传工作目录），或 `bash`、`job_wait`、`job_stop`（传工作目录、中止信号，以及 `JobContext`：进程 ID、管道名、预览回调、任务根目录 `home`、进程的 `createdAt`、这次副作用的编号 `n`、进程记录里现有的 `jobs`；`bash` 和 `job_wait` 还有催的信号，D104，`job_stop` 没有）。进程 ID 是 `job.process.id`；管道名是 `createActions` 的第三个参数，服务传它实际监听的管道（`opts.pipe`）；`home` 是 `createActions` 的最后一个参数，和 `createJobHost` 同一个来源（服务的 `opts.home`）。命令的环境放进程 ID 和管道名（[kb-tools](kb-tools.md#包装脚本)）；任务目录由进程 ID 和 `createdAt` 定（[kb-tools](kb-tools.md#任务文件和判定)）。别的名字，在快照的 `toolDefs` 里找工具定义，用 `runToolDef` 运行：参数、工作目录、中止信号、进程 ID 和管道名同 `bash`，再加快照的 `input` 是否含 `image`（[kb-tools](kb-tools.md#运行工具定义)）。`read`、`write`、`edit`、`bash`、`job_wait`、`job_stop` 的结果用 `noted(结果, 说明)` 接上工具名和参数整理的说明（放手的结果也接）；这三个任务工具的结果带的 `job` 原样交给 `complete`；工具定义没有说明。`read`、`write`、`edit` 还收一个 `notes` 数组：路径写法的说明（`fixPath`）和 `edit` 的兜底说明（行号前缀、行尾空白、新建）由它们推进同一个数组，和工具名、参数的说明合成一行（[kb-tools](kb-tools.md#参数从哪来)）。
 
 - 参数怎么被改写，见 [kb-tools.md](kb-tools.md#参数从哪来)。弱模型的参数 JSON 不完整时 `validateToolArguments` 用 `call.argumentsError` 报错。
 - 库内工具的 `runInStore` 用同一个 `fixArgs`，文字见 [kb-store.md](kb-store.md#记忆工具)。
-- 只有 `bash` 和工具定义拿到中止信号。`read`、`write`、`edit` 被中止时照样跑完，结果被丢弃。
+- 只有 `bash`、`job_wait`、`job_stop` 和工具定义拿到中止信号。`read`、`write`、`edit` 被中止时照样跑完，结果被丢弃。
 - 库内工具的参数不经过这里。它们在处理输入的事务里处理，`null` 参数当作空对象（`fixArgs` 也在那里跑一遍）。
 - 工具不在预设里、或者名字是库内工具时，`runTool` 也回错误结果。正常流程走不到这两支：只有库外工具会进待办副作用表。名字既不是内置库外工具、快照的 `toolDefs` 里也没有时，回 `unknownTool` 的文字。
 
@@ -181,14 +204,15 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 
 - 收到 `interrupted` 后纯函数层结束本轮（[kb-kernel.md](kb-kernel.md)）。
 - `running` 行属于 `idle` 或不存在的进程时，恢复抛出，服务不启动。
-- 服务正常退出时不中止动作（[kb-service.md](kb-service.md#退出)）。没跑完的动作效果和崩溃一样：行留在 `running`，下次启动作为 `interrupted` 送回。bash 和它的子孙进程继续运行（[kb-tools.md](kb-tools.md#坑点)）。
+- 服务正常退出时不中止动作（[kb-service.md](kb-service.md#退出)）。没跑完的动作效果和崩溃一样：行留在 `running`，下次启动作为 `interrupted` 送回。bash 和它的子孙进程继续运行（[kb-tools.md](kb-tools.md#坑点)）；放手了的任务不受影响，重启后对账（[看任务](#看任务d117)）。等 `bash` 时被打断的命令，内核记成任务，同样由对账报上来。
 
 ## 决策
 
 | 决定 | 原因 |
 |---|---|
 | 执行器只开始、中止、催、上报，不决策，自己不重试 | 不纯的东西关进执行器（[D4](kb-decisions.md#d4-纯-decide单信箱事务提交)） |
-| 催是执行器的第四个控制，内存里的信号，只有内置 bash 理它；该不该催由纯函数 `hurried(p)` 定 | 有排队的信时，等着的 bash 最多再等 1 秒就转后台，不用加阶段和状态（[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)） |
+| 催是执行器的第四个控制，内存里的信号，只有内置 `bash` 和 `job_wait` 理它；该不该催由纯函数 `hurried(p)` 定 | 有排队的信时，等着的 `bash` 最多再等 1 秒就先返回（放手），不用加阶段和状态（[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)） |
+| 看任务是执行器的第五件事：每秒判定，一结束就在一个事务里放 `jobResult`，不管有没有调用在等 | 内核是唯一的汇报人；调用被丢弃时任务也不会永远留在记录里；重复的结果靠 `decide` 规则 4 消掉（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)） |
 | 三个事务的边界写死；登记中止开关和开始动作之间不让出 | 否则崩溃会让行和结果一起消失（[D19](kb-decisions.md#d19-第四轮审查fable-52-复审-d18-之后的文档)） |
 | 停止和删行在同一个处理输入的事务里；`complete` 发现行不在就丢弃 | 执行器不会在停止之后开始或上报副作用（[D18](kb-decisions.md#d18-第三轮审查两个审查者24-项修改) 第 1 条） |
 | 恢复一律送 `interrupted`，不重做 | 崩溃后不猜测外部世界（D18） |
@@ -202,9 +226,9 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 
 - 一行是一份租约：`pending` 表示还没开始，`running` 表示可能已经开始。
 - 对一个库外副作用 n，“表里有 n 这一行”和“信箱里有 n 的结果”恰好一个成立。三个事务都保持这一条：`claim` 不动信箱；`complete` 删行、存图片和放结果一起做；`recover` 删行和放 `interrupted` 一起做。
-- 从零重建：三个事务、一张开关表（每项一个中止开关和一个催的开关）、一个两函数的 `Actions` 接口。
+- 从零重建：三个事务、一张开关表（每项一个中止开关和一个催的开关）、一个两函数的 `Actions` 接口，加看任务：一张任务表、一个判定接口 `JobHost`、一个汇报的事务。
 - 一次修改越界的信号：
-  - 执行器内存里多了中止开关和催的开关以外的状态。
+  - 执行器内存里多了中止开关、催的开关和看着的任务表以外的状态。
   - 执行器读结果内容做判断，或者自己重试。
   - `claim` 和开始动作之间出现 `await`。
   - 删行和放结果分到两个事务。
@@ -220,8 +244,9 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 
 | 路径 | 内容 |
 |---|---|
-| `src/executor/executor.ts` | `createExecutor`、`Executor`、`Actions`、`Job`、`ToolOutput`；`claim`、`complete`（含 `putBlobs`）、`recover` |
-| `src/executor/actions.ts` | `createActions(models, onText, pipe, readBlob)`：调用模型、校验参数、分派工具（含工具定义） |
+| `src/executor/executor.ts` | `createExecutor`、`Executor`、`Actions`、`Claimed`、`JobHost`、`ToolOutput`；`claim`、`complete`（含 `putBlobs`）、`recover`、汇报任务的事务 |
+| `src/executor/jobhost.ts` | `createJobHost`：任务在磁盘上的事实（[看任务](#看任务d117)） |
+| `src/executor/actions.ts` | `createActions(models, onText, pipe, readBlob, onOutput, home)`：调用模型、校验参数、分派工具（含工具定义和三个任务工具） |
 | `src/server/serve.ts` | `pump`：把 `handleNext` 的 `abort` 接到 `exec.abort`，有排队的信时调 `exec.hurry`，循环 `startNext` |
 | `src/main.ts` | 用 `builtinModels()` 建模型目录 |
 | `test/store/executor.test.ts` | 开始、完成、中止、失败上报、启动恢复、竞态 |
@@ -231,6 +256,7 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 | `test/store/crash.test.ts` | 真库上的随机序列和崩溃注入；每个 `read` 结果都带一张图片，崩溃前后 `blobs` 和信箱一致 |
 | `test/store/toolimages.test.ts` | 带图的工具结果的最小反例：上报前 `blobs` 没有图片、运行中被杀、上报后被杀、停止后结果丢弃时图片也不写 |
 | `test/store/readimage.test.ts` | `read` 经执行器读图片：`accepts` 取自会话快照的 `input`，收图片时带图和字节，不收时只有占位行（[D76](kb-decisions.md#d76-read-读图片)） |
+| `test/store/jobs.test.ts` | 看任务（D117）：记录里有任务就判定；退出了放一条 `jobResult`，不重复汇报；没留下退出码报 `lost`，标着 `stopping` 的报 `stopped`，`kill` 只调一次；停止时命令还没启动；汇报的事务里编号已不在 `jobs` 里不放；记录里没有了不再看、不结束；三个崩溃窗口（`jobResult` 提交前、提交后处理前、停止的输入还在信箱里）；定时器按间隔判定、表空了就停；`ready` 先判定再清理；`stop` 以后什么都不做；间隔没到、上一次没返回时不再结束 |
 | `test/store/fixtures.ts` | `gated`（测试决定何时完成，中止时拒绝）、`scripted`、`settle` |
 | `test/store/invariants.ts` | 存储层不变量，每个事务之后都查 |
 | `test/server/e2e.test.ts` | 真的 `createActions` 加 faux 模型，走管道和库 |
@@ -289,8 +315,8 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 ## 关联模块
 
 - [kb-overview.md](kb-overview.md)：运行循环和状态分层。
-- [kb-decisions.md](kb-decisions.md)：D4、D18、D19、D104。
+- [kb-decisions.md](kb-decisions.md)：D4、D18、D19、D104、D117。
 - [kb-kernel.md](kb-kernel.md)：`effectOf`、结果的丢弃和裁剪、`interrupted` 怎样结束本轮。
 - [kb-store.md](kb-store.md)：处理输入的事务、待办副作用表的同步、表结构。
-- [kb-tools.md](kb-tools.md)：`read`、`write`、`edit`、`bash` 的实现，bash 怎样结束进程。
-- [kb-service.md](kb-service.md)：服务的 `pump`、观察者、流式文本、正常退出。
+- [kb-tools.md](kb-tools.md)：`read`、`write`、`edit`、`bash`、`job_wait`、`job_stop` 的实现，任务文件的判定和结束。
+- [kb-service.md](kb-service.md)：服务的 `pump`、观察者、流式文本、正常退出；`handleNext` 之后对齐看着的任务，启动对账。

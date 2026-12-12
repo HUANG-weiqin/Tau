@@ -77,9 +77,9 @@ tools: read, write, edit, bash, memory
 src/
   kernel/      纯：类型、工具描述、start、decide、effectOf、observe、buildContext、派生函数
   store/       SQLite：表、处理输入的事务、库内工具
-  executor/    库外副作用：模型和工具。只做开始、中止、催、上报
+  executor/    库外副作用：模型和工具。只做开始、中止、催、上报、看任务
   memory/      记忆接口和键值实现
-  tools/       read / write / edit / bash 的实现
+  tools/       read / write / edit / bash / job_wait / job_stop 的实现，任务的磁盘层
   presets/     读取预设文件，查模型窗口，生成快照
   protocol.ts  CLI 和服务之间唯一的线协议类型
   server/      命名管道上的 JSON 行协议
@@ -130,7 +130,7 @@ src/
 
 ## 6. 执行器与崩溃
 
-待办副作用表的一行怎样开始、完成、中止和启动恢复，以及崩溃注入测试要覆盖什么，都在 [kb-executor.md](../../.knowledge/kb-executor.md)。bash 先等一会儿、没跑完转后台（输出写文件，跑完寄信），见 [kb-tools.md](../../.knowledge/kb-tools.md#等待转后台和中止)；中止时怎样结束进程，见 [kb-tools.md](../../.knowledge/kb-tools.md#结束进程)。
+待办副作用表的一行怎样开始、完成、中止和启动恢复，以及崩溃注入测试要覆盖什么，都在 [kb-executor.md](../../.knowledge/kb-executor.md)。bash 命令从出生就是任务：先等一会儿，没跑完就放手（输出写文件，结果由内核通知），见 [kb-tools.md](../../.knowledge/kb-tools.md#等待放手和中止)，执行器怎样看着任务见 [kb-executor.md](../../.knowledge/kb-executor.md#看任务d117)；中止时怎样结束进程，见 [kb-tools.md](../../.knowledge/kb-tools.md#结束进程)。
 
 ## 7. 存储
 
@@ -176,7 +176,7 @@ src/
 
 ## 10. 工具
 
-`read`、`write`、`edit`、`bash` 的参数、行为、结果文本，以及路径和编码的规则，在 [kb-tools.md](../../.knowledge/kb-tools.md)。哪个预设有哪些工具、给模型看的描述在 [kb-kernel.md](../../.knowledge/kb-kernel.md#工具描述)。工具结果和 `decide` 写入的用户消息共用的字节上限在 [kb-kernel.md](../../.knowledge/kb-kernel.md#常量)。`memory_*` 和 `self` 的参数和结果在 [kb-store.md](../../.knowledge/kb-store.md#投影与命令)。
+`read`、`write`、`edit`、`bash`、`job_wait`、`job_stop` 的参数、行为、结果文本，以及路径和编码的规则，在 [kb-tools.md](../../.knowledge/kb-tools.md)。哪个预设有哪些工具、给模型看的描述在 [kb-kernel.md](../../.knowledge/kb-kernel.md#工具描述)。工具结果和 `decide` 写入的用户消息共用的字节上限在 [kb-kernel.md](../../.knowledge/kb-kernel.md#常量)。`memory_*` 和 `self` 的参数和结果在 [kb-store.md](../../.knowledge/kb-store.md#投影与命令)。
 
 ## 11. 服务与 CLI
 
@@ -239,8 +239,8 @@ v2 的设计（[kernel-v2](kernel-v2.md)，已冻结，细节在 kb 页）改了
 | 一次回复的工具调用很多：补的“未执行”结果放不进余量，交接请求可能超过窗口 | 已处理：只留放得下的前几个调用，后面的截掉、模型下一轮重发；连第一个都放不下才以“一次回复的工具调用太多”结束（[D87](../../.knowledge/kb-decisions.md#d87-一次回复的工具调用放不下时截断不再作废整条回复)）。能带多少个调用取决于 ID 的长度（[kb-kernel](../../.knowledge/kb-kernel.md#流程模型回复用途-turn)） |
 | 普通回复 `length` 截断时，整条回复被丢弃 | 观察实际频率；需要时再定更细的处理 |
 | 进程不清理就一直留着。`tau ps` 要为每个进程读当前段，`self` 要读全部进程记录，都会随进程数变慢 | 上层用 `remove` 删不用的进程（[D59](../../.knowledge/kb-decisions.md#d59-删除原语旧段和空闲进程)） |
-| 服务崩溃或正常退出后，bash 和它启动的子孙进程继续运行，而前台那次工具结果写的是“被中断，结果未知”。命令之后跑完，不寄信 | 先接受。输出在文件里，不丢。第 3 步手动核实过，没有代码清理它们，也没有测试（[kb-tools 的坑点](../../.knowledge/kb-tools.md#坑点)）。已经转后台的命令不受影响，跑完照常寄信（[D90](../../.knowledge/kb-decisions.md#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信)）。中止时怎样结束进程、会漏掉什么，见 [kb-tools](../../.knowledge/kb-tools.md#结束进程) |
-| bash 到时间没跑完就转后台，不再结束命令：卡死的命令一直留着，没有长时间硬上限 | 先接受：agent 本来就用 `bash` 跑长命令，没有新增风险。要结束靠 `taskkill`（结果里给了进程组号）或停机。硬上限以后项（D90） |
-| 转后台的命令在服务停机超过约 1 小时后跑完：通知丢了；机器重启后台命令没了；输出文件不进库不备份，7 天清理 | 先接受。退出码行还在输出文件里，agent 用 `read` 能看到（D90） |
+| 服务崩溃或正常退出后，bash 和它启动的子孙进程继续运行，而等它的那次工具调用写的是“被中断”或“等待被打断” | 先接受。命令不受影响：内核把它记成任务，重启后按磁盘上的事实对账，结果以通知写进段（[D117](../../.knowledge/kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。输出在文件里，不丢。工具定义启动的命令没有这个保护，它们的进程组文件留在临时目录（[kb-tools 的坑点](../../.knowledge/kb-tools.md#坑点)）。中止时怎样结束进程、会漏掉什么，见 [kb-tools](../../.knowledge/kb-tools.md#结束进程) |
+| bash 到时间没跑完就放手，不再结束命令：卡死的命令一直留着，没有长时间硬上限 | 先接受：agent 本来就用 `bash` 跑长命令，没有新增风险。要结束用 `job_stop`（或 `tau job-stop`），或者停机；任务最多 16 个（D117） |
+| 机器重启后，没结束的任务被判成“没留下退出码”；输出文件不进库不备份，7 天清理 | 先接受。通知照样报，写明结果不明；已写出的输出还在文件里，agent 用 `read` 能看到（D117） |
 | `node:sqlite` 还不是稳定 API，几年内可能变化 | 只用最基本的同步 API；变化时改 `store/`、`memory/kv.ts`，以及执行器和服务里直接写的 SQL（第 3 节） |
 | 没有沙箱 | 见 D7；不拦，但能发现、能撤销 |

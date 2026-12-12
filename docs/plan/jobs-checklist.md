@@ -1,6 +1,6 @@
 # 任务执行清单（D117）
 
-`updated: 2026-12-12` · **当前：第 4 步做完，下一步是第 5 步；第 0 步还差实样点头。分支 `d117-jobs`。**
+`updated: 2026-12-12` · **当前：第 1 到 5 步和第 7 步的文档做完。剩下：第 6 步界面（等第 0 步的实样点头）、推导测试和第 8 步验收上线（都要用户点头）。分支 `d117-jobs`。**
 
 按顺序做。每一步结束时，测试全部通过。设计和理由只写在 [D117](../../.knowledge/kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)，本清单只列任务和验收，不复述设计。界面长什么样，定稿以后写进[界面设计稿](../design/gui.md)。
 
@@ -92,7 +92,8 @@
 - [x] `history` 工具：按 `tau.jobs` 写通知的行。
 - [x] 手册的 bash 一节重写：等用 `job_wait`，不要 `sleep`；结束用 `job_stop`；不等也会收到通知。
 - [x] 桥：按磁盘列一个进程的任务（`/api/job/list`）；按字节偏移续读一个任务的输出（`/api/job/read`）；结束任务走转发通道的 `job_stop`。`/api/bg` 留到第 6 步换界面时删。
-- [ ] 内核补三个事实，让上层不用解析文字（D117“状态和输入”的最后一条）：不处于 `idle` 的阶段带 `n`；`bash` 等到结束的结果带 `job: ended`，规则 2 跟着认；通知的 `tau.jobs` 每项带 `command`。上层跟着用：`history` 工具不再从通知的文字里取命令。
+- [x] 内核补三个事实，让上层不用解析文字（D117“状态和输入”的最后一条）：不处于 `idle` 的阶段带 `n`；`bash` 等到结束的结果带 `job: ended`，规则 2 跟着认；通知的 `tau.jobs` 每项带 `command`。上层跟着用：`history` 工具不再从通知的文字里取命令。
+- [x] 审阅（Opus）查出的两处一并修掉：任务记下的命令和实际跑的用同一个函数算（`args.ts` 挪进纯函数层）；`fork` 沿用源进程的副作用编号，任务号不撞。
 
 **验收**：`test/extras/` 全过；`extras/` 里搜不到靠文字认任务的代码。
 
@@ -111,8 +112,8 @@
 
 ## 第 7 步：文档和契约
 
-- [ ] 按本页末尾的清单改文档：AGENTS.md（用词、规则、契约摘要、预算）、kb-tools、kb-kernel、kb-executor、kb-store、kb-service、kb-extras、kb-gui、kb-overview、kb-ops、kb-contract、INDEX、设计稿。
-- [ ] kb-contract：不变量 2、5 各加一句；契约清单按 D117 的“契约范围”改；改契约的记录加第十六次。
+- [x] 按本页末尾的清单改文档：AGENTS.md（用词、规则、契约摘要、预算）、kb-tools、kb-kernel、kb-executor、kb-store、kb-service、kb-extras、kb-gui、kb-overview、kb-contract、INDEX、设计稿。文档对代码请 Opus 审过。没做的两处：kb-ops 的升级步骤留给第 8 步；`docs/design/gui.md` 和 kb-gui 里“任务”页的样子等第 6 步。
+- [x] kb-contract：不变量 2、5 各加一句；契约清单按 D117 的“契约范围”改；改契约的记录加第十六次。代码量预算定在 5300。
 - [ ] 推导测试：文档提交以后出新题。受试者用什么模型，**要用户点头**（用 opencode-go 的额度）。
 
 **验收**：文档里搜不到还在讲 claim、`notify.ts`、“转后台”的现状描述（决策记录里的历史除外）；推导测试的结果写进 D117。

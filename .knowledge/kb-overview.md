@@ -1,6 +1,6 @@
 # 总览
 
-`updated: 2026-11-28`
+`updated: 2026-12-12`
 
 ## 这个模块是干什么的
 
@@ -25,7 +25,7 @@ tau 不负责：
 ### 运行循环
 
 ```text
-输入（信件 / 副作用结果 / 停止 / 换配置）
+输入（信件 / 副作用结果 / 任务结果 / 停止 / 结束任务 / 换配置）
         ↓
    信箱（SQLite）
         ↓  按到达顺序一次取一条
@@ -34,7 +34,7 @@ tau 不负责：
    effectOf：纯函数，算出进程在等的副作用
         ↓  库内副作用在事务里执行；库外副作用进待办副作用表
         ↓
-   执行器：开始 / 中止 / 上报
+   执行器：开始 / 中止 / 催 / 上报 / 看任务
         ↓
    副作用结果作为新输入回到信箱
 
@@ -46,7 +46,7 @@ tau 不负责：
 | 层 | 内容 | 能否持久 | 崩溃后 |
 |---|---|---|---|
 | 库 | 进程记录、工作段、信箱、待办副作用、记忆、图片（`blobs`） | 能 | 原样恢复 |
-| 执行器活状态 | 子进程、模型流、中止开关、催的开关 | 不能 | 正在运行的库外副作用全部作为“被中断”送回 |
+| 执行器活状态 | 子进程、模型流、中止开关、催的开关、看着的任务表 | 不能 | 正在运行的库外副作用全部作为“被中断”送回；任务在磁盘上，启动对账按磁盘上的事实重新看着 |
 | 观察者 | 连接和 `watch` 订阅、流式文本 | 不需要 | 重连后重新拉取投影 |
 
 ## 决策
@@ -76,9 +76,10 @@ tau 不负责：
 类型见 [kb-kernel](kb-kernel.md#状态)。
 
 - 3 个阶段：`idle`、`awaitingModel`、`awaitingTool`。
-- 5 种输入：信件、模型结果、工具结果、停止、换配置（`reconfigure`）。换配置只改进程记录里的会话快照：不写进段，不唤醒进程（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。
+- 7 种输入：信件、模型结果、工具结果、任务结果（`jobResult`）、停止、结束任务（`jobStop`）、换配置（`reconfigure`）。换配置只改进程记录里的会话快照：不写进段，不唤醒进程（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。
 - 2 种副作用：调用模型、运行工具。
 - 工具分两种。库内工具只碰库，在处理输入的事务里同步执行。例外：`spawn` 还读预设文件和它用到的工具定义文件，查工作目录（[D36](kb-decisions.md#d36-第-4-步第二部分进程之间的工具的执行和两处例外)）。库外工具碰外面的世界，由执行器执行。
+- 命令是任务（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：`bash` 启动的命令从出生就是任务，没等完的任务（放手了的）记在进程记录里；结果作为任务结果走运行循环回来，写成通知，不是信，所以不催。模型用 `job_wait` 等、`job_stop` 结束。
 - 进程的状态 = 进程记录 + 当前工作段。处理一条输入只读这两样。例外：`post`、`stop_process` 还读收件人的进程记录，`spawn` 还读预设文件和它用到的工具定义文件（[D36](kb-decisions.md#d36-第-4-步第二部分进程之间的工具的执行和两处例外)）；工具定义在结果里声明的同样动作，读的也一样（D64）；开段（建进程、换段被接受、`reconfigure` 直接采用）还读会话快照声明的上下文文件（[D72](kb-decisions.md#d72-上下文文件开段重读)）。
 
 ### 模型知道事情的三个入口
@@ -107,7 +108,7 @@ tau 不负责：
 
 1. 纯函数 `decide` 和 `effectOf`。
 2. 一个信箱，加上“一条输入一个事务”。
-3. 一个只会开始、中止、催、上报的执行器。
+3. 一个只会开始、中止、催、上报、看任务的执行器。
 4. 一个纯函数 `observe`。
 
 ## 投影与命令
@@ -126,9 +127,9 @@ tau 不负责：
 | `src/cli/main.ts`、`src/protocol.ts` | 命令行和线协议；CLI 只依赖协议 | [kb-service.md](kb-service.md) |
 | `src/kernel/` | 纯函数：`decide`、`effectOf`、`observe`、`buildContext`、派生值、工具描述、会话快照的比较（`snapshot.ts`） | [kb-kernel.md](kb-kernel.md) |
 | `src/store/` | 表、处理输入的事务、库内工具、读上下文文件拼开段视图（`context-files.ts`） | [kb-store.md](kb-store.md) |
-| `src/executor/` | 库外副作用的开始、中止、催、上报，启动恢复 | [kb-executor.md](kb-executor.md) |
+| `src/executor/` | 库外副作用的开始、中止、催、上报，启动恢复；看着放手了的任务（`jobhost.ts` 是它的磁盘接口） | [kb-executor.md](kb-executor.md) |
 | `src/memory/kv.ts` | `Memory` 接口的 SQLite 实现 | [kb-memory.md](kb-memory.md) |
-| `src/tools/` | `read`、`write`、`edit`、`bash` | [kb-tools.md](kb-tools.md) |
+| `src/tools/` | `read`、`write`、`edit`、`bash`、`job_wait`、`job_stop`；任务的磁盘层（`jobs.ts`） | [kb-tools.md](kb-tools.md) |
 | `src/presets/load.ts` | 读预设文件，生成快照；`reconfigure` 造新快照也走它（`buildPreset`、`presetFields`、`reconfigured`） | [设计稿第 2 节](../docs/design/mvp.md#2-预设)、[kb-service](kb-service.md#会话配置reconfigure) |
 测试在 `test/`，按模块分目录；执行器的测试在 `test/store/`。命令：`npm test`、`npm run typecheck`、`npm run loc`。完成门槛见 AGENTS.md，当前进度见[执行清单](../docs/plan/kernel-v2-checklist.md)。
 

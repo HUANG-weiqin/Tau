@@ -1,10 +1,10 @@
 # 服务与 CLI
 
-`updated: 2026-11-28`
+`updated: 2026-12-12`
 
 ## 这个模块是干什么的
 
-服务是 `tau serve` 这个常驻进程。它持有单实例锁，打开库，做启动恢复，再用一个同步的 `pump` 推进全部进程。CLI 是它自己的客户端；协议还有 `history`、`watch`、`fork`、`inspect`、`check`、`memory`、`memory_write`、三个删除（`prune`、`remove`、`sweep`）、`reconfigure` 和 `backup`，给上层用。
+服务是 `tau serve` 这个常驻进程。它持有单实例锁，打开库，做启动恢复，再用一个同步的 `pump` 推进全部进程。CLI 是它自己的客户端；协议还有 `history`、`watch`、`fork`、`inspect`、`check`、`memory`、`memory_write`、三个删除（`prune`、`remove`、`sweep`）、`reconfigure`、`backup` 和 `job_stop`，给上层用。
 
 它负责：
 
@@ -45,10 +45,11 @@
 4. 用库建 `Memory`（`sqliteMemory`）。
 5. `createExecutor`：启动恢复，`running` 行变成 `interrupted` 输入（[kb-executor.md](kb-executor.md#崩溃窗口)）。
 6. `pump()`：处理完积压的信箱，包括恢复放进去的输入；开始全部 `pending` 行。
-7. `serve()` 返回。`main.ts` 在标准错误打印“tau 服务在 … 上运行。按 Ctrl+C 停止。”
+7. 启动对账（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：对每个进程记录调 `exec.watch`，再调 `exec.ready()`：先判定一轮，再做 7 天清理（[kb-executor](kb-executor.md#看任务d117)）。判定到的结果放进信箱，由之后的 `pump` 处理。
+8. `serve()` 返回。`main.ts` 在标准错误打印“tau 服务在 … 上运行。按 Ctrl+C 停止。”
 
-- 第 3 到 6 步在监听成功后同步执行。处理请求要等连接上的数据，所以任何请求被处理之前，恢复和第一次 `pump` 已经做完。
-- 第 3 到 6 步抛出时，`serve()` 被拒绝。`serve()` 自己不关管道；`main.ts` 的顶层 `await` 被拒绝，进程以退出码 1 结束，管道随之释放。
+- 第 3 到 7 步在监听成功后同步执行。处理请求要等连接上的数据，所以任何请求被处理之前，恢复和第一次 `pump` 已经做完。
+- 第 3 到 7 步抛出时，`serve()` 被拒绝。`serve()` 自己不关管道；`main.ts` 的顶层 `await` 被拒绝，进程以退出码 1 结束，管道随之释放。
 
 ### `pump`
 
@@ -57,6 +58,7 @@ pump()
   循环 handleNext 直到信箱空：
     返回 abort 时 exec.abort(进程, n)
     进程 hurried 时 exec.hurry(进程, n)    （D104）
+    exec.watch(进程记录)                   （D117：让看着的任务和记录里的 jobs 一致）
     有订阅时 push(进程, update)            （见“历史和订阅”）
     settle(进程)                          （见“观察者和最终回复”）
   循环 exec.startNext 直到 null：
@@ -64,7 +66,8 @@ pump()
 ```
 
 - 只有 `pump` 推进状态。它是同步函数，中间没有 `await`；处理请求也是同步的。所以服务里没有并发：两次 `pump` 不会交错，一个请求的提交和随后的 `pump` 之间不会插进别的请求。
-- 催（[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)）：每次 `handleNext` 之后，这个进程若是 `hurried`（`awaitingTool` 且 `turn.queued` 不空，纯函数 `hurried(p)`），就对它正在等的副作用 n 调 `exec.hurry`。这个副作用不在运行、不是内置 bash，什么都不做。同一批里后面才开始的 bash，由执行器开始时自己查（[kb-executor](kb-executor.md#控制流)）。
+- 催（[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)）：每次 `handleNext` 之后，这个进程若是 `hurried`（`awaitingTool` 且 `turn.queued` 不空，纯函数 `hurried(p)`），就对它正在等的副作用 n 调 `exec.hurry`。这个副作用不在运行、不是内置 `bash` 或 `job_wait`，什么都不做。通知不在 `turn.queued` 里，不催。
+- 看任务（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：每次 `handleNext` 之后调 `exec.watch(这个进程的新记录)`，任务进出记录只经 `handleNext`，所以每次变化都会被对齐。执行器的定时器判定到任务结束，在自己的事务里放 `jobResult`，再调 `pump`（执行器的 `wake`）。同一批里后面才开始的 bash，由执行器开始时自己查（[kb-executor](kb-executor.md#控制流)）。
 - 每条输入的 `now` 是那次 `handleNext` 调用时的 `Date.now()`。
 - 每个往信箱放输入的地方，后面都跟着一次 `pump`：
 
@@ -72,7 +75,8 @@ pump()
 |---|---|
 | 启动恢复 | `serve()` 末尾 |
 | `start`、`send` | `awaitFinal` 发完回执、登记观察者之后 |
-| `stop` | 发完回执之后 |
+| `stop`、`job_stop` | 发完回执之后 |
+| 执行器汇报任务结果（`wake`） | 汇报的事务提交之后 |
 | `reconfigure` | 提交之后、发回执之前：回执的 `pending` 要在 `pump` 处理完以后才读 |
 | 动作结束（`complete`） | `run.then(pump)` |
 | 库内工具的结果 | 同一个 `handleNext` 循环接着处理 |
@@ -184,6 +188,7 @@ type Request =
   | { op: "start"; preset: string; text: string; images?: string[]; id?: string; workdir?: string; memory?: string | null }   // images 是 base64；id 是调用方定的进程 ID；workdir 替换预设工作目录（D77）；memory 覆盖或 null 卸下记忆库（D112）
   | { op: "send"; process: string; text: string; images?: string[]; handoff?: boolean; from?: string; reply?: boolean }
   | { op: "stop"; process: string }
+  | { op: "job_stop"; process: string; job: number }  // 结束进程的一个任务（D117）
   | { op: "ps" }
   | { op: "fork"; process: string; before?: number; preset?: string; workdir?: string; memory?: string | null; id?: string } // before 是当前段里一条用户消息的段内序号；preset 是换角色；workdir/memory 可单独或随 preset 覆盖（D112）
   | { op: "history"; process: string; segment?: number; from?: number }
@@ -239,6 +244,7 @@ type Reply =
 | `start` | `checkImages` 检查图片；`loadPreset` 读预设；进程 ID 取请求的 `id`，没有就生成；`startProcess`（启动检查不通过就抛错，回 `error`，什么都不建） | `receipt`，若干 `text`，`final` |
 | `send` | `checkImages` 检查图片；`send` 放进一封用户的信；进程不存在就抛出。`handoff` 为真时信带 `handoff: true`（换段信，生效的时机和条件见 [kb-kernel](kb-kernel.md#换段信)）；为假或没有时不写这个键。带图片的路径保留这个键。带 `from`（进程 ID）：以它的名义寄出，发送者、跳数、`replyTo` 由 `send` 事务从它的记录构造（[kb-store](kb-store.md#存储事务)）；`reply` 为真时要回信。`from` 不存在、等于目标、跳数超限回 `error`，什么都不写。请求里别的字段（`hops`、`replyTo`、发送者）一概不读 | 同上 |
 | `stop` | `send` 放进一条 `stop` | `receipt` |
+| `job_stop` | `send` 放进一条 `jobStop`（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。任务不在记录里，`decide` 丢弃，什么都不做 | `receipt`，然后关闭 |
 | `fork` | 进程 ID 同 `start`（请求的 `id` 或生成）；带 `preset` 时，用 `loadPreset` 读预设（含工具定义，`fallbackWorkdir` 是源进程工作目录，带请求的 `workdir` 和 `memory`），读不出就回 `error`；不带 `preset` 而带了 `workdir` 或 `memory` 时，用 `overridePreset` 直接在源进程快照上改写（校验目录和库名，保留原 `toolDefs` 和模型信息，不重读盘，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）；`forkProcess`（拒绝的情形见下，什么都不建）。提交之后，给订阅的连接推新进程的 `update`，再回执。不调用 `pump`：没有输入要处理 | `receipt`，然后关闭；拒绝回 `error` |
 | `ps` | 读全部进程记录；每个进程 `observe(p, 当前段, 全部进程, now)` | 一行 `ps` |
 | `history` | 读一段的消息 | 若干 `message`，一行 `end`，然后关闭 |
@@ -259,6 +265,7 @@ type Reply =
 - 回执在事务提交之后才发。库是 `synchronous = FULL`，所以回执表示已经落盘。
 - `fork` 的拒绝（都回 `error`，库里什么都没写）：没有这个进程；带 `before` 时，`before` 超出当前段，或那条消息不是用户消息；不带 `before` 时源进程不是 `idle`；带 `preset` 时，预设读不出，或复制来的段放不进新预设的换段阈值；新进程通不过启动检查。复制什么、为什么这样拒绝，见 [kb-kernel 的 fork](kb-kernel.md#fork)。源进程在运行时，带 `before` 的 `fork` 照常可以。
 - `fork` 的回执在事务提交之后才发，之前先推 `update`：订阅的客户端收到回执时，已经见过新进程。`update` 由 `observe` 用 `forkProcess` 返回的记录和段算出，不读库。
+- `job_stop` 和 `stop` 一样：回执只表示进了信箱，不等任务死。随后的 `pump` 同步处理它，把任务标上 `stopping`；`watch` 让执行器结束它；死讯作为 `jobResult` 回来，通知照 `jobResult` 的规则写进段（见 [kb-kernel](kb-kernel.md#任务和通知d117)）。`job` 必须是非负安全整数。
 - `stop` 的回执只表示停止进了信箱。随后的 `pump` 同步处理它，并中止正在运行的动作。进程已经 `idle` 时停止什么都不做，回执照发。
 - 停止救不了的卡住：信箱队头的一条输入抛错，`handleNext` 每次都在它这里抛出，全部进程都卡住，后来的停止也排在它后面。这是代码的缺陷：修代码再重启，这条输入重新处理（[kb-store 的坑点](kb-store.md#坑点)）。
 - `ps` 的进程按 ID 排序，包括 `idle` 的。每个投影带自己的 `now` 和 `siblings`。
@@ -281,7 +288,7 @@ type Reply =
 - `prune`（`process`、`before`）：提交之后回 `receipt`（`process` 是请求里的进程 ID），然后关闭。没有这个进程、`before` 大于当前段号，回 `error`，库里什么都不改。
 - `remove`（`process`）：
   - 调用 `removeProcess` 之前多查一条，这条不在库里：执行器里还有这个进程的动作没收尾（停止以后，被中止的动作还没结束），就回 `error`。理由：动作收尾（`complete`）按 `(进程 ID, n)` 找行；进程删了、ID 又被新进程碰上，旧动作的结果会落进新进程。执行器为此给只读的 `busy(id)`（[kb-executor](kb-executor.md#活状态)）。崩溃以后没有这样的动作，所以只有服务活着时才有这一条。
-  - 事务的拒绝（不是 `idle`、信箱里有它的输入、有子进程、被引用，见 [kb-store](kb-store.md#存储事务)）都回 `error`，库里什么都不改。
+  - 事务的拒绝（不是 `idle`、还有任务、信箱里有它的输入、有子进程、被引用，见 [kb-store](kb-store.md#存储事务)）都回 `error`，库里什么都不改。
   - 提交之后，先给两种订阅都推一行 `removed`：订阅这个进程的连接和订阅全部的连接都收到；订阅这个进程的随后关闭，订阅全部的照常订阅。然后回 `receipt`，然后关闭。先推后回执，和 `fork` 一样。
   - 删的时候没有观察者在等它：它是 `idle`，信箱里没有它的输入，`settle` 已经发过最终回复。
 - `sweep`：提交之后回一行 `swept`（`blobs` 是删掉的行数），然后关闭。它扫全库，期间服务停着不处理别的事。上层批量清理完再调一次。
@@ -406,6 +413,7 @@ tau start <预设> <消息>
 tau send <进程> <消息>
 tau ps
 tau stop <进程>
+tau job-stop <进程> <任务号>
 ```
 
 - `<消息>` 是其余参数用一个空格连接，不必加引号。连续使用 `tau send` 就是对话。
@@ -422,7 +430,7 @@ tau stop <进程>
 
 | 码 | 什么时候 |
 |---|---|
-| 0 | `final` 的 `ended` 是 `done` 或 `null`；`stop` 收到回执；`ps` 收到快照 |
+| 0 | `final` 的 `ended` 是 `done` 或 `null`；`stop` 和 `job-stop` 收到回执；`ps` 收到快照 |
 | 1 | 收到 `error`；`final` 的 `ended` 是 `stepLimit`、`stopped` 或出错 |
 | 2 | 用法错误，包括消息为空；连不上服务（提示先运行 `tau serve`）。两种都没发出请求 |
 | 3 | 连接关闭了，但没收到能定结果的回复 |
@@ -487,7 +495,7 @@ tau stop <进程>
   2. 断开全部 `watch` 订阅。之后才读到的 `watch` 请求回 `error`（“服务正在退出，不接受订阅。”）并关闭。
   3. `server.close()`：不再接受新连接，并等现有连接全部结束。这期间 `pump` 照常工作。
   4. 关库。随后 `process.exit(0)`。
-- 不中止正在运行的动作，它们不会上报。效果和崩溃一样（[kb-executor.md](kb-executor.md#崩溃窗口)）。bash 和它的子孙进程继续运行（[kb-tools.md](kb-tools.md#坑点)）。
+- 不中止正在运行的动作，它们不会上报。效果和崩溃一样（[kb-executor.md](kb-executor.md#崩溃窗口)）。bash 和它的子孙进程继续运行（[kb-tools.md](kb-tools.md#坑点)）；任务不随服务死，重启后对账。`close()` 在关库之前调 `exec.stop()`，停掉看任务的定时器。
 - Windows 不会送 `SIGTERM`，能触发正常退出的只有 Ctrl+C。监听器只接一次，第二次 Ctrl+C 按 Node 的默认处理直接结束进程。
 
 ## 决策
@@ -529,8 +537,9 @@ tau stop <进程>
 
 ## 投影与命令
 
+- 投影里的 `self.jobs` 和不处于 `idle` 的阶段的 `n`（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：字段归 [kb-kernel](kb-kernel.md#投影与命令)，服务只是原样传，`ps`、`watch` 的 `update` 都带。
 - 服务不加投影字段。`ps` 回的是 `observe` 的结果：字段归 [kb-kernel.md](kb-kernel.md#投影与命令)，`self` 的文字归 [kb-store.md](kb-store.md#self)，`tau ps` 的文字在本页。
-- 命令：`tau serve`、`tau start`、`tau send`、`tau ps`、`tau stop`。
+- 命令：`tau serve`、`tau start`、`tau send`、`tau ps`、`tau stop`、`tau job-stop <进程> <任务号>`。
 - Agent 的控制命令是库内工具：`handoff`（换段），`post`（寄信）、`spawn`（派生）、`stop_process`（停止）。后三个在预设 `tools` 含 `agents` 时才有，服务把读预设的函数传给 `handleNext`（[kb-store](kb-store.md#进程之间的工具)）。有 `bash` 的进程可以直接运行 `tau`：`self` 只读是接口的范围，不是权限边界（[设计稿第 9 节](../docs/design/mvp.md#9-自省)）。
 
 ## 入口
@@ -571,7 +580,9 @@ tau stop <进程>
 | e2e：bash 工具运行 `tau ps` | faux 模型调 bash，运行仓库的 `tau` 脚本的 `ps`；`TAU_PIPE` 指着测试管道，输出里有这个测试进程，`$TAU_PROCESS` 是它的 ID |
 | pairing：3 个调用按顺序 | `read`、`bash`、`read` 各一个结果，按调用顺序紧跟助手消息；第 3 个读到第 2 个写的内容；模型的第二次请求里也是这个顺序 |
 | pairing：第 2 个调用运行中停止 | `stop` 只回回执；等着的连接收到 `{ final, "", stopped }`；命令要跑 60 秒，bash 远早于此退出（限 30 秒，留出 `ps` 和 `taskkill` 偶尔卡的约 5 秒）；结果依次是真结果、`INTERRUPTED`、`SKIPPED`；之后 `send` 照常；被中止的命令没有跑完 |
-| 等 bash 时来信（D104，在 `protocol.test.ts`） | 前台的 `sleep 5`、`timeout` 60：插话的信到后约 1 秒（限 4 秒内）bash 转后台，结果带说明一行；信在安全点紧跟工具结果并进段；约 5 秒后完成信照常寄到，进程再醒一次回复完才收尾 |
+| 等 bash 时来信（D104，在 `protocol.test.ts`） | 前台的 `sleep 5`、`timeout` 60：插话的信到后约 1 秒（限 4 秒内）bash 放手，结果带说明一行；信在安全点紧跟工具结果并进段；约 5 秒后命令结束，通知写进段，进程再醒一次回复完才收尾 |
+| 服务和任务（D117，`test/server/jobs.test.ts`） | 启动对账：任务已退出，通知叫醒上一轮 `done` 的进程；上一轮是 `stopped`：通知只记进段，不叫醒；`job_stop`：任务的进程被杀干净，段里有“被结束”的通知；`remove`：有任务时拒绝，任务结束、通知处理以后能删；运行中到的通知不催正在等的调用，在下一个安全点写进段 |
+| 放手、`job_wait`、停止（真的工具，同一个文件） | 完整的一圈：放手、这一轮结束、命令跑完，通知叫醒进程，`self.jobs` 在放手后有它、通知后没有；`job_wait` 让这一轮不结束：等回信的发信人在命令结束以后才收到回信，没有通知；第二条命令等的时候第一条结束，第二条没有被催，通知在安全点写进段；人的信照旧催：约 1 秒放手，信在安全点并进段，命令照跑；等 `bash` 时 `stop`：命令被杀干净，段尾是“任务被结束”的通知，进程停在 `idle(stopped)`；任务在模型调用期间结束、通知已排进本轮，模型这次回复正好 `job_wait` 它：结果只出现一处，之后没有这个任务的通知 |
 | pairing：第 2 个调用运行中崩溃 | 进程内模拟崩溃（先关库句柄，再断开连接、停止监听）：客户端只拿到回执；崩溃点是 `running` 行；下一次 `serve()` 返回时已恢复并处理完，本轮以“服务重启”的错误结束；之后 `send` 照常；崩溃前的 bash 跑完了，结果没进库，也没被重做 |
 | kill：随机硬杀 5 次 | 3 个进程不停收消息，有时运行中再发，有时停止；在带种子的时刻 `taskkill /T /F` 杀掉服务。每次杀后测试自己开库：不变量成立；只做恢复后没有 `running` 行，`pending` 行不动。至少一次杀在副作用运行中。最后全部 `idle`，信箱和副作用表为空；工作段里每条用户消息都发过，只在发给的进程里出现一次；有回执的消息都在 |
 | listen：跨进程、同进程 | 第二次监听同一个管道失败，提示“已经有一个 tau 服务”；第一个关掉后能再监听 |
@@ -610,7 +621,7 @@ tau stop <进程>
 - **断开之后拿不回回复。** 观察者不持久，CLI 也没有读回复的命令。协议有 `history`，上层可以读；`tau ps` 只给阶段。
 - **“结果未知”时 `tau ps` 只能间接判断。** `start` 看有没有多出一个进程；`send` 看不出消息进没进库，`ps` 不显示消息。
 - **屏幕上的文字不一定在库里。** CLI 收到过流式文本，就不打印 `final.reply`。流式文本包括交接说明和被丢弃的回复，多次模型调用的文字直接连在一起。
-- **Agent 对自己运行 `tau send`。** CLI 等这个进程回到 `idle`，进程在等这次 bash，信一排上队，这个 bash 就被催，最多再等 1 秒转后台（D104；没这条规则时要等到时间，默认 60 秒），这次工具调用返回以后这一轮才往下走。消息已经提交，会作为排队的消息，在下一个安全点或本轮结束时处理。
+- **Agent 对自己运行 `tau send`。** CLI 等这个进程回到 `idle`，进程在等这次 bash，信一排上队，这个 bash 就被催，最多再等 1 秒放手（D104；没这条规则时要等到时间，默认 60 秒），这次工具调用返回以后这一轮才往下走。消息已经提交，会作为排队的消息，在下一个安全点或本轮结束时处理。
 - **服务运行时别的程序写库。** `openDb` 没设忙等超时。另一个连接持有写锁时，服务的事务立刻报 `database is locked`：请求得到 `error`；动作结束时写库失败则 `fatal` 退出。要备份，用 `backup` 请求（[备份](#备份backup)），不要在服务运行时复制库文件或另开连接。
 - **`backup` 是同步的，它跑的时候服务不处理别的输入。** 时间和库的大小成正比，库大了会停好几秒甚至更久：模型回复、请求、回执都得等。定在没人用的时候。
 - **`reconfigure` 的回执只说“现在有没有待换配置”。** `pending: false` 只说没有待换的配置，不说结构性字段有没有变：几种情形见[会话配置](#会话配置reconfigure)。要分清，读 `inspect`。
@@ -621,7 +632,7 @@ tau stop <进程>
 ## 关联模块
 
 - [kb-overview.md](kb-overview.md)：运行循环；状态分三层里的观察者。
-- [kb-executor.md](kb-executor.md)：`pump` 调用的 `startNext`、`abort`、`hurry`，启动恢复，崩溃窗口。
+- [kb-executor.md](kb-executor.md)：`pump` 调用的 `startNext`、`abort`、`hurry`、`watch`，启动恢复，启动对账，崩溃窗口。
 - [kb-store.md](kb-store.md)：`startProcess`、`send`、`handleNext`；落盘；`self` 的文字。
 - [kb-kernel.md](kb-kernel.md)：投影的字段；排队的消息和 `endTurn`。
 - [kb-decisions.md](kb-decisions.md)：D11、D16、D17、D18、D21、D71（`reconfigure`）、D73（`backup`）。

@@ -30,7 +30,7 @@
 | `extras/package.json` | 上层的依赖，精确锁定（[D63](kb-decisions.md#d63-上层的依赖随便加)）。`@earendil-works/pi-ai` 和根目录同一个版本，桥只用它的公开函数读模型目录 |
 | `extras/gui/bridge/main.ts` | 桥的入口，Node 直接运行 |
 | `extras/gui/bridge/server.ts` | `createBridge`：检查和路由。测试用它在进程里起桥，可以换掉 git 和选文件夹 |
-| `extras/gui/bridge/*.ts` | 其余各部分：`forward.ts` 转发，`static.ts` 静态文件，`presets.ts`（经 `check` 列预设，写、改和删预设文件）、`models.ts`（模型目录和 key 状态）、`git.ts`、`bg.ts`、`tools.ts`（列、装、删工具定义）、`state.ts`、`pick.ts`，`pipe.ts`（一次性的管道请求、管道在不在）、`service.ts`（服务和桥的状态、旧代码的判断、起重启脚本）、`mcp.ts`（MCP 的服务器、工具定义和 relay 状态）、`keys.ts`（填和清 api_key，登出 OAuth，经凭据库 `extras/auth/store.ts` 写，[D69](kb-decisions.md#d69-界面可以填写和清除-api_key)、[D83](kb-decisions.md#d83-tau-自己的凭据文件读写支持-oauth不再用-pi-的)），`util.ts` 放公用的小函数 |
+| `extras/gui/bridge/*.ts` | 其余各部分：`forward.ts` 转发，`static.ts` 静态文件，`presets.ts`（经 `check` 列预设，写、改和删预设文件）、`models.ts`（模型目录和 key 状态）、`git.ts`、`bg.ts`（老的后台页）、`jobs.ts`（读任务的输出文件）、`tools.ts`（列、装、删工具定义）、`state.ts`、`pick.ts`，`pipe.ts`（一次性的管道请求、管道在不在）、`service.ts`（服务和桥的状态、旧代码的判断、起重启脚本）、`mcp.ts`（MCP 的服务器、工具定义和 relay 状态）、`keys.ts`（填和清 api_key，登出 OAuth，经凭据库 `extras/auth/store.ts` 写，[D69](kb-decisions.md#d69-界面可以填写和清除-api_key)、[D83](kb-decisions.md#d83-tau-自己的凭据文件读写支持-oauth不再用-pi-的)），`util.ts` 放公用的小函数 |
 | `extras/gui/web/index.html` | 页面 |
 | `extras/gui/web/lib/*.js` | 页面的纯逻辑。不碰 DOM，不发请求。文件头写 `// @ts-check`，类型用 JSDoc |
 | `extras/gui/web/ui/*.js` | 组件 |
@@ -75,8 +75,8 @@
 | `extras/models/github-copilot.json` | Copilot 刷新器的状态（见 [kb-extras](kb-extras.md#copilot-的模型列表)） |
 | `extras/gui/state.json` | 界面数据 |
 | `extras/gui/*.log` | `start.ps1` 起的服务和桥的日志 |
-| `extras/bg/<进程 ID>-<名字>.log` | 老 `bg_run` 留下的后台命令 log（这个工具已退役，只为看没跑完的老进程还认；[kb-extras](kb-extras.md#后台命令)） |
-| `extras/shell/<进程 ID>/*.log` | bash 的输出；旁边有 `.claim` 的是转入后台的，“后台”页也列（D90） |
+| `extras/bg/<进程 ID>-<名字>.log` | 老 `bg_run` 留下的后台命令 log（这个工具已退役，只为看没跑完的老进程还认；[kb-extras](kb-extras.md#任务d117)） |
+| `extras/shell/<进程 ID>.<createdAt>/<n>.log`、`<n>.exit` | 任务的输出和退出码（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)，文件布局见 [kb-tools](kb-tools.md#任务文件和判定)）。桥只读，不写；`/api/job/*` 和“后台”页都读它 |
 
 ### GET 路由
 
@@ -108,6 +108,8 @@
 | `/api/presets/delete` | `{ id }` | `{ ok: true }`。ID 的检查和新建一样；没有这个文件回 404。只删 `presets/<ID>.md`，记忆库不动。桥不查这个预设还有没有进程，由页面拦：连着服务、这次连上以后收到过进程表，才让删 |
 | `/api/git` | `{ workdir, what, file? }` | 见下 |
 | `/api/bg` | `{ processes }` | `{ logs }`，见下 |
+| `/api/job/list` | `{ process, createdAt }` | `{ jobs }`，见下“任务” |
+| `/api/job/read` | `{ process, createdAt, n, offset?, limit? }` | `{ data, offset, next, size, exit }`，见下“任务” |
 | `/api/tools` | `{}` | `{ installed, library }`，见下 |
 | `/api/tools/install` | `{ name, replace? }` | `{ ok: true, status }`。`name` 必须是工具库里的；同名文件已有且内容不同，没有 `replace` 回 409，不覆盖；内容一样直接成功。写 `<home>/tools/<name>.json`，先写临时文件再改名 |
 | `/api/tools/remove` | `{ name }` | `{ ok: true }`。有预设的 `tools:` 一行用到它回 409，错误里写是哪些预设；没有这个文件回 404 |
@@ -166,10 +168,21 @@ git：
   - `log`：`{ commits }`，最近 30 个。每个 `{ hash, short, subject, author, time }`，`time` 是毫秒。
   - `branches`：`{ main, branches }`。主分支是 `main`，没有就 `master`，都没有是 `null`。每个分支 `{ name, current, ahead, behind, merged, add, del }`，和主分支比。
 
-后台命令：
+任务（`bridge/jobs.ts`，[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：
 
-- 列出 `extras/bg/` 下以这些进程 ID 开头的 log，和 `extras/shell/<进程 ID>/` 下旁边有 `.claim` 的 log（bash 转入后台的，名字是任务号）。
-- 每个回 `{ process, name, file, size, mtime, tail, exit }`。`file` 是相对 `extras/` 的路径。`tail` 是最后 8 KB。`exit` 取最后一行 `[后台任务 <名字>] 退出码 N` 的 N，没有是 `null`。
+- 只读磁盘，不连服务：`<home>/extras/shell/<进程 ID>.<createdAt>/` 下的 `<n>.log` 和 `<n>.exit`。`createdAt` 是进程的创建时刻，页面从投影算：`now − self.age`（`lib/jobs.js` 的 `jobsCreatedAt`），不另存。
+- 校验：`process` 是进程 ID（不空，不是 `.`、`..`，不含 `\ / : \0`），`createdAt` 是不小于 0 的整数，`n` 是不小于 1 的整数，`offset` 是整数，`limit` 是不小于 1 的整数，否则 400。拼出来的目录必须在 `extras/shell/` 下面，否则 400。
+- `/api/job/list`：回 `{ jobs }`，按任务号排，最多最近 200 个，每个 `{ n, size, mtime, exit }`，不带输出内容。`exit` 取 `<n>.exit`，完整匹配 `^-?\d+\n$` 才算，没有或不完整是 `null`。目录不在是空列表。
+- `/api/job/read`：读 `<n>.log` 的一段，按字节偏移。`offset` 省略是从头，负数是从末尾往前这么多字节（不够就从头），超过末尾当作末尾。`limit` 省略和上限都是 256 KiB，小于 4 当 4。文件不在回 404。
+  - 回 `{ data, offset, next, size, exit }`：`offset` 和 `next` 是 `data` 实际的起止字节，`size` 是读的那一刻文件的大小。续读用 `next`，往回翻用 `offset`。
+  - `data` 两头都落在 UTF-8 字符的边界上：开头在字符中间就往后挪（`offset` 比请求的大，最多 3）；结尾在字符中间就往前收，文件末尾只写了半个字符也一样，`next` 回收完的位置，写全以后从它续读。
+- 结束任务不走这两个接口：走 `/api/tau` 转发协议的 `job_stop`（`api.js` 的 `jobStop`，回执就是成功；任务不在记录里服务什么都不做，死讯作为通知回到进程）。
+- 页面的接口是 `api.js` 的 `jobList`、`jobRead`、`jobStop`。
+
+后台页和 `/api/bg`（界面换成“任务”页是后面的步骤，到时这一段要改）：
+
+- 现在还在，照老样子列 log：`extras/bg/` 下以这些进程 ID 开头的 log（老 `bg_run` 的），和每个 `extras/shell/<进程 ID>.<createdAt>/` 下的任务 log。同一个进程 ID 可以有几个目录（ID 会被复用），都列；每个目录最多列最近 20 个任务。
+- 每个回 `{ process, name, file, size, mtime, tail, exit }`。`file` 是相对 `extras/` 的路径。`tail` 是最后 8 KB。任务的 `name` 是任务号，`exit` 读 `<n>.exit`；老 `bg_run` 的 `exit` 取最后一行 `[后台任务 <名字>] 退出码 N` 的 N。没有退出码是 `null`。
 
 工具定义（`bridge/tools.ts`，工具库在 `extras/tools/`，做什么见 [kb-extras 的工具库](kb-extras.md#工具库)）：
 
@@ -374,11 +387,12 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 一封信的发送者、跳数、`replyTo`（写信时它在等回信）、回信的结束原因来自 `tau.letters`；正文是消息文本里 `at` 指的那段。
   - 上一轮的说明来自 `tau.after`，换段后的第一条来自 `tau.handoff`（说明和带过来的信用 `at` 切），被中断和未执行的工具结果来自 `tau.filled`，一轮的开头看 `tau.after` 和 `tau.handoff`。
   - 没有 `tau` 的旧消息按普通用户消息显示，整段文字一封信。文字被截过的消息没有 `at`，整段文字当一封信，发送者取第一封。
-  - 后台任务的完成通知（`bash` 转入后台以后跑完寄的信，老的 `bg_run` 也一样）在 `tau` 里也是用户的信，界面靠正文开头的 `[后台任务 <名字>] ` 认出来，显示“后台任务 · 名字”，不显示“你”（`bgName`）。前缀由 `src/tools/notify.ts` 写，字符和空格要和它一致。消息流、这一轮的开头、详情栏的信箱都这样标。
+  - 任务的结束通知（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）是内核写的用户消息，不是信，`letters` 是空的。界面只认 `tau.jobs`（`lib/jobs.js` 的 `noticeJobs`：用户消息、有非空的 `jobs`、不是换段后的第一条，那一条带着并进来的旧通知），不看文字前缀。它显示成“后台任务 · 任务 n”，不显示“你”。认工具结果带的任务事实（放手了、等到了结束）也只看 `tau.job`（`lib/jobs.js` 的 `resultJob`），结果挂在那次调用上（`CallResult.job`）。
+  - 旧段里 D117 以前的完成信是带前缀的用户的信，正文开头是 `[后台任务 <名字>] `，靠它认，显示“后台任务 · 名字”（`bgName`）。这条只为库里的旧段和升级前排进信箱的旧信；前缀由已删的 `src/tools/notify.ts` 写过，字符和空格要和它一致。消息流、这一轮的开头、详情栏的信箱都这样标。
   - 交接说明用 `tau.note` 切出来（D116，[kb-kernel](kb-kernel.md#新段第一条的结构d116)）：新段第一条前面还有用户原话块和简略视图，都不算说明；原话块界面不单独显示。D116 以前的第一条没有 `tau.note`，照旧：从旧开头之后切到简略视图前面的空行。
   - 旧段的简略视图用 `tau.brief` 切出来（D103）：新格式里它在说明前面，旧格式里在说明后面。交接说明展开后，它是一个收起的“上一段的简略视图”，原样显示，不解析里面的行。
   - 快到换段阈值的提醒来自 `tau.near`（D113，[kb-kernel](kb-kernel.md#快到阈值的提醒d113)）：`parseUser` 返回全文 `nearText`，`note` 是 null，没有信。消息流里是一行“程序提醒”（短标签是 `NEAR_NOTE`）加一个收起的“提醒原文”。它不能分叉（`forkPoints`），不算一轮的开头（`opensTurn`、`turnStart` 跳过它）。只认 `tau.near`，不看文字。
-  - 还认的固定文字是旧开头 `HANDOFF_HEADER`（界面里存的是 D116 以前的那一句，只用来切旧格式的第一条）、`CARRY_HEADER`（没有 `tau.note`、`tau.brief` 时，只用来从旧格式的第一条里切出交接说明）和上面那个后台任务前缀。别的不解析。
+  - 还认的固定文字是旧开头 `HANDOFF_HEADER`（界面里存的是 D116 以前的那一句，只用来切旧格式的第一条）、`CARRY_HEADER`（没有 `tau.note`、`tau.brief` 时，只用来从旧格式的第一条里切出交接说明）和上面那个旧段的后台任务前缀。别的不解析。
 - “换段”：`app.handoff` 用 `send` 带 `handoff: true` 寄 `HANDOFF_LETTER`（一封说明没有别的事要做的信）。段里已有助手消息才生效（`lib/messages.js` 的 `canHandoff`，[kb-kernel 的换段信](kb-kernel.md#换段信)）；进程在跑、或者段里还没有助手消息时按钮禁用。
 - 详情栏的数据（`lib/derive.js`，用 `inspect` 的原样记录和 `limits`，加 `update` 里的 `self`，不读别的）：
   - 段尺的刻线：`limits.threshold`（按会话快照算，存在 `Frozen.threshold`。`reconfigure` 能改 `handoff`，所以每次读 `inspect` 都更新，不是建好后读一次）。位置是 `threshold / context.window`，已用到阈值的 `NEAR_RATIO`（0.9）以上变警告色（`rulerOf`）。`context.window` 和已用来自 `update` 的 `self.context`。
@@ -393,15 +407,15 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 
 | 文件 | 测什么 |
 |---|---|
-| `test/extras/gui/bridge.test.ts` | 每条检查的反例；GET 不出目录；转发对着测试服务（临时目录、测试管道、faux 模型），含 `watch` 分块推送和浏览器断开；预设经 `check` 读（带 `options` 的读得出、读不出和装不下的错误文字和 `start` 一字不差、服务不在回 503）、新建不覆盖和删除；`inspect` 转发读到会话快照；换段信真的换段、信带进新段；`reconfigure` 经桥转发，回执 `reconfigured` 原样返回；git 带 `--no-optional-locks`、工作目录不对时拒绝；界面数据改名写入；模型目录和 pi-ai 一致、key 状态四种（含已登录）且值不进回复；填 key 遇 OAuth 拒绝，清掉就是登出，不认识的条目可换可删、auth.json 坏了或不存在、改了不用重启；改预设只换收到的字段（顺序、CRLF、BOM、正文原样，`null` 删行）、读不出或起不来改回旧文件、服务不在改回去、请求不合法；新建带 `handoff`、`options`、`context`，`context` 给 `null` 删行 |
+| `test/extras/gui/bridge.test.ts` | 每条检查的反例；`job/list` 和 `job/read`（排序和上限、退出码文件的完整匹配、字节偏移、负偏移、UTF-8 边界和续读、404、400、路径穿不出 `extras/shell/`）；GET 不出目录；转发对着测试服务（临时目录、测试管道、faux 模型），含 `watch` 分块推送和浏览器断开；预设经 `check` 读（带 `options` 的读得出、读不出和装不下的错误文字和 `start` 一字不差、服务不在回 503）、新建不覆盖和删除；`inspect` 转发读到会话快照；换段信真的换段、信带进新段；`reconfigure` 经桥转发，回执 `reconfigured` 原样返回；git 带 `--no-optional-locks`、工作目录不对时拒绝；界面数据改名写入；模型目录和 pi-ai 一致、key 状态四种（含已登录）且值不进回复；填 key 遇 OAuth 拒绝，清掉就是登出，不认识的条目可换可删、auth.json 坏了或不存在、改了不用重启；改预设只换收到的字段（顺序、CRLF、BOM、正文原样，`null` 删行）、读不出或起不来改回旧文件、服务不在改回去、请求不合法；新建带 `handoff`、`options`、`context`，`context` 给 `null` 删行 |
 | `test/extras/tools/tools.test.ts` | 工具库：`peek`、`wait` 的脚本在真的服务和 Git Bash 里跑（peek 的输出；wait 等到结束、超时、停止）；桥的列、装、改过后拒绝覆盖、更新、预设用到时拒删；库里全部的定义装好以后内核 `check` 读得出。历史检索的两个脚本和 `web_search` 不在这里，见 [kb-extras 的工具库](kb-extras.md#工具库) |
 | `test/extras/gui/service.test.ts` | 旧代码的判断（修改时间对比、服务不在、缓存和作废）；重启接口（有进程在跑回 409 且不动、`force`、只重启桥、参数不对）用假的 runner 和假的 `ps`，另有生成的重启命令行和真跑一次 powershell 的“父进程退出后孙进程还在”（中间的 node 等 powershell 退出才走，兜底 30 秒；不按固定时间退，机器忙时 powershell 没做完 `Start-Process` 就会被一起带走）；`/web/` 的缓存头；只读凭据库；界面数据的字段和进程被清掉后的清理；助手文字第一行去标记 |
 | `test/extras/gui/agentsmd.test.ts` | 上下文文件和旧的拼接块：认出和去掉旧块（CRLF、BOM、手写的末尾空行字节不变）、给了 prompt 块留着、没有结束标记当没有块；接口：`/api/agents-md`、新建勾选写 `context: AGENTS.md` 而不拼块、CLAUDE.md 不认、列表里 `agentsMd` 只有 `none` 和 `legacy`、`agentsMd: false` 去块、`true` 回 400、转成上下文文件（去块加 `context`，已有不重复）、`context` 加上以后装不下窗口改回旧文件 |
 | `test/extras/gui/memory.test.ts` | 记忆页与记忆库管理页的纯逻辑（字节序排序、折叠、编辑状态、写回复判读、冲突处理、摘要、`MEMORY_VIEW_MAX_BYTES` 与 `viewBytes` 对齐真实 `sqliteMemory.view()`、`buildVaults`/`vaultCounts`/`filterVaults`、`filterEntries`、`batchDeleteOps`、`migrateOps`、`migrateAgents` 去重）；经桥对着真的服务：`namespaces` 列出全部非空库、新键带摘要、改值不丢摘要、兄弟先写冲突不覆盖、删、已删键冲突、超限、原子清 `tmp.*`、原子清空库、原子复制/搬家与冲突整批回滚 |
 | `test/extras/gui/assets-lib.test.ts` | 资产页路由（`lib/route.js` 的 `parseHash`/`formatHash` 及老书签 `#dlg=tools`/`#dlg=newpreset` 映射）、预设页纯逻辑（`lib/presets-view.js` 的分类、列表排序、计数、筛选搜索、`duplicatePresetDraft` 不分大小写去重并清空记忆）、`api.memoryNamespaces` |
-| `test/extras/gui/image.test.ts` | 图片常量和 `src/` 的真常量一致；缩放尺寸、原样发的条件、压缩尝试的顺序、张数；快照多带的输入类型和阈值、不收图片的判断；段尺比例和九成警告；排队的信、谁在等谁、后台任务的通知标成后台任务 |
+| `test/extras/gui/image.test.ts` | 图片常量和 `src/` 的真常量一致；缩放尺寸、原样发的条件、压缩尝试的顺序、张数；快照多带的输入类型和阈值、不收图片的判断；段尺比例和九成警告；排队的信、谁在等谁、旧信箱里带前缀的后台任务的信标成后台任务 |
 | `test/extras/gui/panzoom.test.ts` | 平移缩放的数学（适应、以点为中心缩放和上下限、移到中间、视野矩形和小地图、双指、搜索匹配）、存图的比例和文件名、SVG 的 viewBox 和宽高改写；mermaid 代码块的占位 |
-| `test/extras/gui/lib.test.ts` | 纯逻辑：信的来历读 `tau`（发送者、跳数、回信、`after`、换段、`filled`，旧消息、被截过的消息）、后台任务的通知认前缀（名字的字符、空格、不是进程的信不认）、`canHandoff`、进程按会话快照归类、增量读跨换段、重连后不丢不重、标题、当前进程、筛选计数、全部停止和清理的顺序、删进程的拒绝条件、`prunePatch`；模型选择（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、key 提示）、预设表变成请求（只发变了的字段）、会话表变成 `reconfigure` 的 `fields`（只发变了的，去掉的发 `null`）、重读工具定义发已存的工具列表、保存失败的原文表一动就不显示、转成上下文文件要项目里有 `AGENTS.md`（`convertGate`、`convertPatch`）、待换段条的字段名、换模型的补丁、界面数据的新键、快照多带的几项；流式文本按 `kind` 分开、`text` 回复要不要重画（`textShown`）、消息变条目按数组缓存（`itemsOf`，同一数组 `base` 不同就重算）、`toItems` 带 `base` 等于整段里 seq 不小于 `base` 的条目、`applyMessages` 和逐条 `applyMessage` 对拍、预览（`alignPreview` 去开头的工具结果、`pushPreview` 只收接得上的且不原地改）、`tailLines`、`charCount`、`firstTextLine` 和原实现逐一对拍、`tauAll` 收到结束行就返回、watch 推来的消息并进缓存（重复、跳号、换段）、末尾几条的推送并进；吐字的节奏（平稳的小块、成批到、收尾追平、一次来一大块）和 `latestSeq`；Markdown（GFM、原始 HTML 转义、链接和图片的过滤、代码块）；通知（谁刚进入待你看、该不该弹、正文、标题）；`notify` 键 |
+| `test/extras/gui/lib.test.ts` | 纯逻辑：信的来历读 `tau`（发送者、跳数、回信、`after`、换段、`filled`，旧消息、被截过的消息）、旧段的完成信认前缀（名字的字符、空格、不是进程的信不认）、任务的通知和放手的结果只看 `tau`（换段第一条不是通知）、`createdAt` 是 `now − self.age`、`api.js` 的 `jobList`、`jobRead` 走 `/api/job/*`，`jobStop` 走转发、`canHandoff`、进程按会话快照归类、增量读跨换段、重连后不丢不重、标题、当前进程、筛选计数、全部停止和清理的顺序、删进程的拒绝条件、`prunePatch`；模型选择（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、key 提示）、预设表变成请求（只发变了的字段）、会话表变成 `reconfigure` 的 `fields`（只发变了的，去掉的发 `null`）、重读工具定义发已存的工具列表、保存失败的原文表一动就不显示、转成上下文文件要项目里有 `AGENTS.md`（`convertGate`、`convertPatch`）、待换段条的字段名、换模型的补丁、界面数据的新键、快照多带的几项；流式文本按 `kind` 分开、`text` 回复要不要重画（`textShown`）、消息变条目按数组缓存（`itemsOf`，同一数组 `base` 不同就重算）、`toItems` 带 `base` 等于整段里 seq 不小于 `base` 的条目、`applyMessages` 和逐条 `applyMessage` 对拍、预览（`alignPreview` 去开头的工具结果、`pushPreview` 只收接得上的且不原地改）、`tailLines`、`charCount`、`firstTextLine` 和原实现逐一对拍、`tauAll` 收到结束行就返回、watch 推来的消息并进缓存（重复、跳号、换段）、末尾几条的推送并进；吐字的节奏（平稳的小块、成批到、收尾追平、一次来一大块）和 `latestSeq`；Markdown（GFM、原始 HTML 转义、链接和图片的过滤、代码块）；通知（谁刚进入待你看、该不该弹、正文、标题）；`notify` 键 |
 
 ## 坑点
 

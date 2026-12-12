@@ -1,6 +1,6 @@
 # 存储
 
-`updated: 2026-11-28`
+`updated: 2026-12-12`
 
 ## 这个模块是干什么的
 
@@ -34,12 +34,12 @@
   tau.db-shm   SQLite 的 WAL 索引
   presets/     预设，纯文本，不在库里
   tools/       工具定义，JSON 文件，不在库里
-  extras/shell/<进程 ID>/  bash 工具的输出文件和 claim 目录（D90），不在库里，7 天清理
+  extras/shell/<进程 ID>.<createdAt>/  任务文件：输出、锁、身份、退出码（D117，[kb-tools](kb-tools.md#任务文件和判定)），不在库里，7 天清理
 ```
 
 - `tau serve` 先建出 `~/.tau/presets/`，再打开 `tau.db`（`src/main.ts`）。
 - 项目目录里不写任何东西。
-- 备份：协议的 `backup` 请求把整个库一致地复制成一个文件（[kb-service 的备份](kb-service.md#备份backup)，[D73](kb-decisions.md#d73-backup-请求)）。库外的东西（预设、工具定义、`extras/` 的数据，包括 bash 的输出文件）不在里面，要另外复制。
+- 备份：协议的 `backup` 请求把整个库一致地复制成一个文件（[kb-service 的备份](kb-service.md#备份backup)，[D73](kb-decisions.md#d73-backup-请求)）。库外的东西（预设、工具定义、`extras/` 的数据，包括任务的输出文件）不在里面，要另外复制。
 
 ### 表
 
@@ -137,10 +137,10 @@ CREATE TABLE blobs (
 |---|---|---|
 | `startProcess(db, memory, id, preset, text, now, images?)` | 先查 `id` 没被占用，再用 `start` 建 `idle` 进程记录并插入：记忆视图取自 `envFor`，上下文视图在同一个事务里读（`readContextView`，见[上下文文件视图](#上下文文件视图)），作为 `start` 的第 4 个参数交给它，不放进 `Env`；视图为空时记录里没有 `segment.contextView`；第一条消息作为用户的信进信箱。带图片时，信的内容块在同一个事务里生成，图片存进 `blobs`（见[图片](#图片)） | ID 已存在：抛“进程 ID 已存在：<id>”，什么都不写，`blobs` 也不留（调用方定 ID 时，重试因此是幂等的）。启动检查不通过（[kb-kernel](kb-kernel.md#启动检查和交接以后的检查)）：抛错，什么都不写 |
 | `forkProcess(db, memory, id, source, before, now, preset?)` | 先查 `id` 没被占用，读源进程记录和当前段，用 `fork` 算出新进程记录和要复制的消息（带 `preset`，是调用方在事务之外读好的新预设快照，记忆视图和上下文视图按它重取（上下文文件在这个事务里读），不带 `preset` 时两个视图都复制源进程当前段的，见 [kb-kernel 的 fork](kb-kernel.md#fork)），过启动检查，插入新进程记录，写入复制的消息；返回新记录和复制的段。不寄信，不碰 `effects` 和 `blobs`（图片引用照用，`blobs` 不动） | 没有源进程、`fork` 的拒绝（[kb-kernel](kb-kernel.md#fork)）、启动检查不通过、新 ID 已存在（“进程 ID 已存在：<id>”）：抛错，整个事务回滚，什么都不留 |
-| `send(db, id, input, images?, from?)` | 把信件、`stop` 或 `reconfigure` 放进已有进程的信箱。带图片时和 `startProcess` 一样，按目标进程的快照处理；图片只能跟着信。带 `from: { id: A, reply }`（只对信）：在同一个事务里读 A 的记录，发送者是 A 的 `{ kind: "process", id, preset }`（永远不带 `reply`，所以不能伪造回信），跳数是 A 不空闲时 `turn.hops + 1`、空闲时 1（`post` 只在等工具时执行，这里 A 可能在等模型，所以和 `post` 共用的 `nextHops` 不看 A 是不是在等工具，只看有没有 `turn`），`reply` 为真时 `replyTo` 是 A；调用方信里的 `replyTo` 丢掉，`handoff` 保留 | 进程不存在：抛出“没有这个进程”，什么都不写，`blobs` 也不留。带 `from` 时另有：A 不存在、A 等于目标、跳数超过 `HOPS_MAX`，都抛错、什么都不写 |
+| `send(db, id, input, images?, from?)` | 把信件、`stop`、`jobStop` 或 `reconfigure` 放进已有进程的信箱（`jobStop` 由协议的 `job_stop` 放，[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。带图片时和 `startProcess` 一样，按目标进程的快照处理；图片只能跟着信。带 `from: { id: A, reply }`（只对信）：在同一个事务里读 A 的记录，发送者是 A 的 `{ kind: "process", id, preset }`（永远不带 `reply`，所以不能伪造回信），跳数是 A 不空闲时 `turn.hops + 1`、空闲时 1（`post` 只在等工具时执行，这里 A 可能在等模型，所以和 `post` 共用的 `nextHops` 不看 A 是不是在等工具，只看有没有 `turn`），`reply` 为真时 `replyTo` 是 A；调用方信里的 `replyTo` 丢掉，`handoff` 保留 | 进程不存在：抛出“没有这个进程”，什么都不写，`blobs` 也不留。带 `from` 时另有：A 不存在、A 等于目标、跳数超过 `HOPS_MAX`，都抛错、什么都不写 |
 | `handleNext(db, memory, now, readPreset?)` | 处理信箱里最早的一条输入。`readPreset` 给 `spawn` 读预设用，服务传 `loadPreset` | 抛出时整个事务回滚，这条输入留在队头。返回 `{ process, segment, appended, abort }`：`appended` 是这次追加进段的消息和第一条的段内序号（`from`，换段时从 0 起；没追加时 `messages` 为空），服务靠它推 `watch` 的消息，不读库 |
 | `pruneSegments(db, id, before)` | 删这个进程段号小于 `before` 的全部旧段。`before` ≤ 1 什么都不删，照样成功 | 没有这个进程、`before` 大于当前段号：抛错，什么都不删 |
-| `removeProcess(db, id)` | 删一个空闲、没人引用的进程的记录和全部段。不碰记忆、`blobs`、`effects` | 没有这个进程、不是 `idle`、信箱里有它的输入、有进程的 `parent` 是它、它在任何 `turn.replyTo` 或排队的信的 `replyTo` 里：抛错，什么都不删 |
+| `removeProcess(db, id)` | 删一个空闲、没人引用的进程的记录和全部段。不碰记忆、`blobs`、`effects` | 没有这个进程、不是 `idle`、还有任务（`jobs` 不空，错误里列出编号，让上层先 `job_stop`、等通知处理完再删）、信箱里有它的输入、有进程的 `parent` 是它、它在任何 `turn.replyTo` 或排队的信的 `replyTo` 里：抛错，什么都不删 |
 | `sweepBlobs(db)` | 删没人引用的 `blobs` 行，返回删掉的行数 | 抛出时整个事务回滚 |
 | `writeMemory(db, memory, ops, now)` | 按顺序执行一批记忆写入（`MemoryOp`：`set` 带 `value`、可选的 `brief`（缺省 `briefOf(value)`）和 `expected`（`null` 或版本号），`delete` 带版本号），整批一个事务，更新时间都是 `now`。成功返回每一项的版本，`delete` 是 `null`。不写进程记录、段、信箱、`effects`，不看预设存不存在、有没有 `memory` | 第一个失败（版本冲突或超出上限）：整批回滚，包括前面已成功的，`AUTOINCREMENT` 的版本号序列也不前进。事务内抛一个私有错误触发回滚，在 `tx` 之外捕获，返回 `{ ok: false, index, result }`，`result` 是 `Memory` 的失败形状。失败是返回值，不抛。其它异常照常抛出 |
 
@@ -221,6 +221,7 @@ CREATE TABLE blobs (
 - 库内还是库外，按进程快照里的预设判断：`findTool(p.preset, name)` 的 `inStore`。`findTool` 认写法不同的名字（[kb-tools](kb-tools.md#参数从哪来)）：库内执行传规范名（`runInStore` 按名字分支，传原写法会抛错，事务回滚，信箱卡住），名字不同时结果末尾注一句；段里的调用名不改。快照的 `tools` 只在 `reconfigure` 直接采用（空闲、段里没有助手消息等条件，见 [kb-kernel](kb-kernel.md#流程会话配置reconfigure)），或者换段采用 `next` 时才换，所以正在等的工具调用，不会因为 `reconfigure` 变成“预设里没有它”。
 - 事务里放进信箱的 `toolResult`，`status` 总是 `ok`，失败写在 `isError` 里。
 - 库内副作用不进 `effects`，恰好执行一次。
+- `jobResult`、`jobStop` 和 `reconfigure` 一样，大多不改 `effectOf` 的编号，这一节什么都不做；`jobResult` 叫醒空闲的进程、开新一轮时，`after` 是新的 `callModel`，照上表处理（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。
 - 事务只通过 `Memory` 接口访问记忆。`self` 的兄弟进程从 `processes` 表读出。
 
 ### 处理一条输入读什么
@@ -428,8 +429,8 @@ CREATE TABLE blobs (
 上下文：已用约 <used> token，窗口 <window> token
 换段阈值：<threshold> token
 待换配置：<字段，顿号连接>（换段时生效）
-当前段仍在运行的后台命令：
-- <任务号>（已转后台 <时长>）
+还没收到结束通知的任务：
+- 任务 <n>：<命令>（已运行 <时长>[，要结束它]）
 累计用量：输入 <a>，输出 <b>，缓存读 <c>，缓存写 <d>（token）
 同一个记忆库（<ns>）下运行中的其他进程：  （无记忆时为：同一个预设（无记忆）下运行中的其他进程：）
 - <id>：[预设 <预设 ID>，]<阶段>，已运行 <时长>
@@ -445,7 +446,7 @@ CREATE TABLE blobs (
 - `同一个工作目录下运行中的其他进程` 一段只在有这样的进程时出现：同工作目录、运行中，不在兄弟段（同记忆库，或同预设无记忆），也不是自己的子进程（已在子进程段），所以不重复列。工作目录不分大小写比较。`全部运行中的进程` 一行只在个数大于 1 时出现，含自己，不分预设和目录（[D78](kb-decisions.md#d78-self-多看同目录和全局的进程)）。
 - 换段阈值一行是 `context.threshold`：`handoffThreshold`，含预设的 `handoff`。
 - `待换配置` 一行只在有待换配置时出现：`pending.fields` 的键名用顿号连接。进程自己由此知道，模型、提示词、工具、工作目录、上下文文件、记忆库这些要等下一次换段才换（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)、[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
-- `当前段仍在运行的后台命令` 一段只在 `self.bgJobs` 非空时出现（[D90](kb-decisions.md#d90-bash-接管后台命令先等没跑完转后台输出写文件跑完寄信)第 2 阶段）。
+- `还没收到结束通知的任务` 一段只在 `self.jobs` 非空时出现（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）：取自进程记录，命令里的换行换成 ` ⏎ `，“要结束它”是记录里标着 `stopping`。
 - 工作段一行：段里还没有消息时没有“开始于”。消息条数是当前段的。累计用量跨段。
 - 空闲子进程的 ID 不在文字里，要找就用协议 `ps` 的投影按 `parent` 挑。
 
