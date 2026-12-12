@@ -397,8 +397,10 @@ export async function runCommand(spec: CommandSpec, workdir: string, signal: Abo
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
     };
-    // 会被调用多次（error、close、排空计时器）；resolve 只认第一次，其余步骤重复执行无害。
-    const finish = (result: ToolResultContent): void => {
+    // 会被调用多次（error、close、排空计时器）；只认第一次的结果，当场记下（各次的 rm 谁先完不一定），其余步骤重复执行无害。
+    let first: ToolResultContent | undefined;
+    const finish = (r: ToolResultContent): void => {
+      const result = (first ??= r);
       stopWatching();
       child.stdin?.destroy();
       child.stdout.destroy();
