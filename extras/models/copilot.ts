@@ -2,6 +2,7 @@
 // 内核只读这个文件，不懂 Copilot。规则见 .knowledge/kb-extras.md 的“Copilot 的模型列表”。
 // 用法：node copilot.ts [--file <auth.json>] [--dir <模型文件目录>]。退出码：0 成功（或没登录，什么都没做）；1 失败；2 用法错误。
 // 失败（网络、非 2xx、不是 JSON、没有可用的模型）一律不碰旧文件。不导入 src/。
+// codex.ts 共用这里的思考推导、见过状态和写文件、命令行。
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -34,10 +35,10 @@ const ENDPOINTS: readonly (readonly [string, string])[] = [
 
 // ---------- 宽松解析：认不出的值只影响那一项，不丢整批 ----------
 
-const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
-const posInt = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : undefined);
-const obj = (v: unknown): Obj => (isObj(v) ? v : {});
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+export const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+export const posInt = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : undefined);
+export const obj = (v: unknown): Obj => (isObj(v) ? v : {});
+export const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 const isChat = (item: Obj): boolean => {
   const t = obj(item.capabilities).type;
@@ -87,7 +88,7 @@ function sibling(catalog: readonly Model<Api>[], id: string, api: string): Model
 }
 
 /** 思考照 `adaptive_thinking`、`reasoning_effort` 生成，写法照模板那一类条目（Anthropic：自适应加 effort 映射；OpenAI 两种：级别原样，不支持的写 null）。 */
-function deriveThinking(api: string, tpl: Model<Api> | undefined, supports: Obj): { reasoning: boolean; compat: Obj; map: Obj | undefined } {
+export function deriveThinking(api: string, tpl: Model<Api> | undefined, supports: Obj): { reasoning: boolean; compat: Obj; map: Obj | undefined } {
   const efforts = strings(supports.reasoning_effort).map((s) => s.toLowerCase());
   const levels = efforts.filter((e): e is (typeof LEVELS)[number] => (LEVELS as readonly string[]).includes(e));
   const adaptive = supports.adaptive_thinking === true;
@@ -247,12 +248,39 @@ function piAiVersion(): string {
   return "unknown";
 }
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+export const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * 两家通用的后一半：照内核的条件查这次生成的条目，合上 7 天内见过、这次没出现的，写模型文件，再写状态（`extra` 一并写进状态）。
+ * 这次一个合格的条目都没有：什么都不写，返回 `undefined`。写模型文件失败会抛错。
+ */
+export async function writeList(provider: string, built: readonly (Obj | undefined)[], opts: RefreshOptions, extra: Obj = {}): Promise<{ fresh: Obj[]; kept: number } | undefined> {
+  const t = (opts.now ?? Date.now)();
+  const state: State = opts.forgetSeen ? { seen: {} } : readState(opts.stateFile);
+  const seen: Record<string, Seen> = {};
+  const entries: Obj[] = [];
+  const add = (e: Obj, lastSeen: number): boolean => {
+    const id = e.id as string;
+    if (!isValidEntry(e, provider) || id in seen) return false;
+    seen[id] = { lastSeen, entry: e };
+    entries.push(e);
+    return true;
+  };
+  const fresh: Obj[] = [];
+  for (const e of built) if (e && add(e, t)) fresh.push(e);
+  if (fresh.length === 0) return undefined;
+  let kept = 0;
+  for (const [id, s] of Object.entries(state.seen)) if (!(id in seen) && t - s.lastSeen <= GRACE_MS && add(s.entry, s.lastSeen)) kept++;
+
+  await writeModelFile(opts.modelsDir, provider, { generatedAt: new Date(t).toISOString(), piAiVersion: piAiVersion(), models: entries });
+  // 状态在文件之后写：状态写不了，文件已经是新的，下一次照常再来。
+  await writeFileAtomic(opts.stateFile, `${JSON.stringify({ lastSuccess: t, ...extra, seen }, null, 2)}\n`).catch(() => {});
+  return { fresh, kept };
+}
 
 /** 不抛错：什么结果都在返回值里。失败时旧文件原样。 */
 export async function refreshCopilot(opts: RefreshOptions): Promise<RefreshResult> {
   const fail = (why: string): RefreshResult => ({ kind: "failed", summary: `刷新 GitHub Copilot 的模型列表失败：${why}。旧文件没动。` });
-  const now = opts.now ?? Date.now;
   try {
     const catalog = opts.catalog ?? (getBuiltinModels(PROVIDER) as unknown as Model<Api>[]);
     const models = opts.models ?? builtinModels({ credentials: fileCredentials(opts.authFile) });
@@ -288,31 +316,11 @@ export async function refreshCopilot(opts: RefreshOptions): Promise<RefreshResul
       return fail(message(e));
     }
 
-    const t = now();
-    const state: State = opts.forgetSeen ? { seen: {} } : readState(opts.stateFile);
-    const seen: Record<string, Seen> = {};
-    const entries: Obj[] = [];
-    const add = (e: Obj, lastSeen: number): boolean => {
-      const id = e.id as string;
-      if (!isValidEntry(e, PROVIDER) || id in seen) return false;
-      seen[id] = { lastSeen, entry: e };
-      entries.push(e);
-      return true;
-    };
-    let fromCatalog = 0;
-    let generated = 0;
-    for (const item of items) {
-      const e = buildEntry(item, catalog);
-      if (e && add(e, t)) catalog.some((m) => m.id === e.id) ? fromCatalog++ : generated++;
-    }
-    if (entries.length === 0) return fail("没有可用的聊天模型");
-    let kept = 0;
-    for (const [id, s] of Object.entries(state.seen)) if (!(id in seen) && t - s.lastSeen <= GRACE_MS && add(s.entry, s.lastSeen)) kept++;
-
-    await writeModelFile(opts.modelsDir, PROVIDER, { generatedAt: new Date(t).toISOString(), piAiVersion: piAiVersion(), models: entries });
-    // 状态在文件之后写：状态写不了，文件已经是新的，下一次照常再来。
-    await writeFileAtomic(opts.stateFile, `${JSON.stringify({ lastSuccess: t, seen }, null, 2)}\n`).catch(() => {});
-    return { kind: "ok", summary: `GitHub Copilot 的模型列表已更新：${entries.length} 个（pi-ai 目录里有的 ${fromCatalog} 个，按元数据生成 ${generated} 个，保留上次的 ${kept} 个）。` };
+    const written = await writeList(PROVIDER, items.map((item) => buildEntry(item, catalog)), opts);
+    if (!written) return fail("没有可用的聊天模型");
+    const { fresh, kept } = written;
+    const fromCatalog = fresh.filter((e) => catalog.some((m) => m.id === e.id)).length;
+    return { kind: "ok", summary: `GitHub Copilot 的模型列表已更新：${fresh.length + kept} 个（pi-ai 目录里有的 ${fromCatalog} 个，按元数据生成 ${fresh.length - fromCatalog} 个，保留上次的 ${kept} 个）。` };
   } catch (e) {
     return fail(message(e));
   }
@@ -328,13 +336,13 @@ export interface Deps {
 }
 
 /** 凭据文件所在的目录当 tau 的家：模型文件在 `<家>/models`，状态在 `<家>/extras/models`。 */
-export function defaultPaths(authFile: string, modelsDir?: string): { authFile: string; modelsDir: string; stateFile: string } {
+export function defaultPaths(authFile: string, modelsDir?: string, provider: string = PROVIDER): { authFile: string; modelsDir: string; stateFile: string } {
   const home = path.dirname(authFile);
-  return { authFile, modelsDir: modelsDir ?? path.join(home, "models"), stateFile: path.join(home, "extras", "models", `${PROVIDER}.json`) };
+  return { authFile, modelsDir: modelsDir ?? path.join(home, "models"), stateFile: path.join(home, "extras", "models", `${provider}.json`) };
 }
 
-/** 返回退出码。 */
-export async function main(argv: readonly string[], deps: Deps = {}): Promise<number> {
+/** 两家的命令行一样，只有用法、状态文件名和刷新函数不同。返回退出码。 */
+export async function runCli(argv: readonly string[], deps: Deps, o: { usage: string; provider: string; refresh: (opts: RefreshOptions) => Promise<RefreshResult> }): Promise<number> {
   const out = deps.out ?? ((s) => void process.stdout.write(s));
   const err = deps.err ?? ((s) => void process.stderr.write(s));
   let values: { file?: string; dir?: string };
@@ -343,13 +351,15 @@ export async function main(argv: readonly string[], deps: Deps = {}): Promise<nu
     if (parsed.positionals.length > 0) throw new Error(`多余的参数：${parsed.positionals.join(" ")}`);
     values = parsed.values;
   } catch (e) {
-    err(`${message(e)}\n${USAGE}\n`);
+    err(`${message(e)}\n${o.usage}\n`);
     return 2;
   }
   const authFile = path.resolve(values.file ?? path.join(homedir(), ".tau", "auth.json"));
-  const r = await (deps.refresh ?? refreshCopilot)(defaultPaths(authFile, values.dir === undefined ? undefined : path.resolve(values.dir)));
+  const r = await (deps.refresh ?? o.refresh)(defaultPaths(authFile, values.dir === undefined ? undefined : path.resolve(values.dir), o.provider));
   (r.kind === "failed" ? err : out)(`${r.summary}\n`);
   return r.kind === "failed" ? 1 : 0;
 }
+
+export const main = (argv: readonly string[], deps: Deps = {}): Promise<number> => runCli(argv, deps, { usage: USAGE, provider: PROVIDER, refresh: refreshCopilot });
 
 if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

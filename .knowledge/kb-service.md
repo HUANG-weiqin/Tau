@@ -462,7 +462,7 @@ tau job-stop <进程> <任务号>
 
 ### 模型补充文件（D105）
 
-`~/.tau/models/<provider>.json` 给服务的模型目录补模型、改模型。上层写，内核只读。理由、取舍和代价见 [D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)；Copilot 的文件由谁生成，见 [kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)。
+`~/.tau/models/<provider>.json` 给服务的模型目录补模型、改模型。上层写，内核只读。理由、取舍和代价见 [D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)；Copilot、Codex 的文件由谁生成，见 [kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)和 [Codex 的模型列表](kb-extras.md#codex-的模型列表)。
 
 - 一家一个文件，文件名去掉 `.json` 就是 provider ID。只认服务的模型目录里已有的 provider（pi-ai 内置的），别的文件不读。
 - 文件是 JSON 对象，`models` 是数组，每项是一个模型条目。别的顶层键忽略。

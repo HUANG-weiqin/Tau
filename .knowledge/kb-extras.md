@@ -22,6 +22,7 @@
 - 备份：定期调 `backup` 请求的脚本和计划任务。
 - 认证：登录脚本和凭据库的拷贝，凭据文件由内核读写。
 - Copilot 的模型列表：照账号的 `/models` 生成模型补充文件。
+- Codex 的模型列表：照 ChatGPT 后端的名单生成模型补充文件。
 - MCP 中转怎么做。
 - HTTP 桥要做的检查。
 
@@ -472,6 +473,31 @@ schtasks /Create /TN "tau-backup" /SC DAILY /ST 03:30 /TR "node \"<仓库>\extra
   - 桥没开、也没手动跑，列表就旧着：新模型晚一点出现，不丢东西。
   - 目录外的新模型，请求细节是照元数据和模板推的。这一代才有的开关（对话中途改 effort、系统消息、工具）响应里看不出来，照模板抄。推错了，调用会报错。等 pi-ai 收录了它，下一次生成就以 pi-ai 的条目为模板。
   - 没有真账号测过：作者没有 Copilot 订阅。字段和取值照官方插件和别的客户端的源码，测试用自己造的响应。
+
+### Codex 的模型列表
+
+`extras/models/codex.ts` 照 ChatGPT 后端的名单生成 openai-codex 的模型补充文件 `~/.tau/models/openai-codex.json`。内核只读这个文件，不懂 Codex；理由见 [D119](kb-decisions.md#d119-codex-的模型列表跟着账号走)。思考的推导、7 天宽限、写文件和命令行和 [Copilot 的模型列表](#copilot-的模型列表)共用代码。
+
+- 用法：`node extras/models/codex.ts`，参数（`--file`、`--dir`）和退出码同 `copilot.ts`。
+- 凭据：经凭据库和 pi-ai 的 `getAuth` 取 access token。令牌快过期时由 pi-ai 刷新、写回，持锁。没登录就什么都不做。ChatGPT 账号号码从 access token（JWT）第二段的 `["https://api.openai.com/auth"].chatgpt_account_id` 取，取不到算失败。
+- 请求：`GET <pi-ai 目录条目的 baseUrl>/codex/models?client_version=<版本号>`，带 `Authorization`、`chatgpt-account-id`、`originator: pi`、`Accept`。地址不从响应里取，也不跟跳转。
+- 版本号：服务器按 `client_version` 过滤名单，版本低就少给或一个都不给。先问 npm 上 `@openai/codex` 的最新版本（只认 `x.y.z`）；问不到用状态文件里上次成功用过的；再没有用常量 `0.177.3`（`FALLBACK_CLIENT_VERSION`）。
+- 选哪些：`visibility` 是 `list`、有 `slug` 的，按 `priority` 升序。
+- 每个模型生成一个条目：
+  - pi-ai 目录里有同 `id` 的：拷目录条目，只改上下文窗口和 `input`。窗口取 `context_window`，没有用 `max_context_window`。`input` 取 `input_modalities` 里的 `text`、`image`，里面有 `text` 才改。
+  - 没有的，先挑一个目录条目当模板：名单里第一个目录里有、`id` 末段同名（`-sol`、`-astra`）的；没有就名单里第一个目录里有的；再没有就目录最后一个。
+  - 名字用 `display_name`，没有用 `slug`。接口、地址、输出上限、兼容开关照模板。价格写 0。窗口取法同上，两个字段都没有就跳过。能看图时拷模板的 `inputLimits`。
+  - 思考：把 `supported_reasoning_levels` 里的 `effort` 当 `reasoning_effort`，按 Copilot 的 OpenAI 写法推。`ultra`、`persistent` 这类不认识的级别忽略。`compat.supportsMidConvoEffort` 只在 `supports_reasoning_effort_updates` 是 `true` 时写。
+- 失败（网络、非 2xx、不是 JSON、没有 `models` 数组、一个可用的都没有）一律不动旧文件。失败原因里的令牌和账号号码会抹掉。
+- 以前见过、这次没出现的条目照留 7 天。不然用了新型号的预设会突然报模型目录里没有。状态文件是 `~/.tau/extras/models/openai-codex.json`，形状同 Copilot 的，多一个 `clientVersion`（上次成功用的版本号）。`login openai-codex` 之后的那次刷新带 `forgetSeen`，换账号时旧账号的模型不留。
+- 谁跑：`login openai-codex` 成功以后跑一次，失败只警告；桥启动时和列表超过 6 小时时在后台跑，和 Copilot 各跑各的；手动。
+- 代价：
+  - 桥没开、也没手动跑，列表就旧着：新模型晚一点出现，不丢东西。
+  - 响应里没有输出上限。新型号的输出上限和请求细节照模板。推错了，调用会报错。等 pi-ai 收录了它，下一次生成就用 pi-ai 的条目。
+  - 响应不列 `none`。目录外的新型号关不了思考（`off` 是 `null`）：预设不写 `thinking` 时，用服务器的默认级别。
+  - 每次刷新先向 npm 发一个请求。
+  - 接口是 ChatGPT 后端的，没有公开文档，可能变。变了刷新就失败，旧文件照用。
+  - 字段形状照一次真实响应。测试用自己造的数据，不联网。
 
 ### MCP 中转
 

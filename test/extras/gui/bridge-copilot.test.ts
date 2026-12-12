@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { createBridge } from "../../../extras/gui/bridge/server.ts";
 import type { BridgeOptions } from "../../../extras/gui/bridge/server.ts";
-import { createCopilotRefresher, RETRY_MS, STALE_MS } from "../../../extras/gui/bridge/copilot.ts";
+import { createModelRefresher, RETRY_MS, STALE_MS } from "../../../extras/gui/bridge/refresh.ts";
 import { INDIVIDUAL_BASE, refreshCopilot } from "../../../extras/models/copilot.ts";
 import { entry } from "../../modelfile-suite.ts";
 
@@ -19,7 +19,7 @@ async function setup(t: TestContext, opts: Partial<BridgeOptions> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tau-gui-copilot-"));
   const home = join(dir, "home");
   mkdirSync(join(home, "models"), { recursive: true });
-  const bridge = await createBridge({ port: 0, home, pipe: `\\\\.\\pipe\\tau-test-gui-copilot-${process.pid}-${Math.random().toString(16).slice(2)}`, copilotRefresh: async () => ({ kind: "skipped", summary: "" }), ...opts });
+  const bridge = await createBridge({ port: 0, home, pipe: `\\\\.\\pipe\\tau-test-gui-copilot-${process.pid}-${Math.random().toString(16).slice(2)}`, copilotRefresh: async () => ({ kind: "skipped", summary: "" }), codexRefresh: async () => ({ kind: "skipped", summary: "" }), ...opts });
   t.after(async () => {
     await bridge.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -87,7 +87,7 @@ test("桥启动：auth.json 里有 Copilot 凭据就在后台刷新一次，没�
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
   let calls = 0;
-  const open = (calls_: () => void) => createBridge({ port: 0, home, pipe: `\\\\.\\pipe\\tau-test-gui-copilot-${process.pid}-${Math.random().toString(16).slice(2)}`, copilotRefresh: async () => (calls_(), new Promise(() => {})) });
+  const open = (calls_: () => void) => createBridge({ port: 0, home, pipe: `\\\\.\\pipe\\tau-test-gui-copilot-${process.pid}-${Math.random().toString(16).slice(2)}`, copilotRefresh: async () => (calls_(), new Promise(() => {})), codexRefresh: async () => ({ kind: "skipped", summary: "" }) });
   const none = await open(() => calls++);
   await sleep(50);
   assert.equal(calls, 0, "没登录：不刷新");
@@ -133,7 +133,7 @@ test("刷新的调度：单飞；失败或没登录后等够 10 分钟；成功�
   let kind: "ok" | "failed" | "skipped" = "failed";
   let throws = false;
   const runs: (() => void)[] = [];
-  const r = createCopilotRefresher({
+  const r = createModelRefresher({
     run: () => new Promise((resolve, reject) => runs.push(() => (throws ? reject(new Error("boom")) : resolve({ kind, summary: "" })))),
     lastSuccess: () => last,
     loggedIn: () => loggedIn,

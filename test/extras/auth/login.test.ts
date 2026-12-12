@@ -229,3 +229,51 @@ test("login github-copilot（默认刷新）：不认旧的见过状态，换账
   const written = JSON.parse(readFileSync(join(home, "models", "github-copilot.json"), "utf8")) as { models: { id: string }[] };
   assert.deepEqual(written.models.map((m) => m.id), ["new-account-model"]);
 });
+
+// D119：登录 openai-codex 成功以后也生成一次模型补充文件。
+const CODEX_TOKEN = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })).toString("base64url")}.SECRET`;
+function fakeCodex(file: string): MutableModels {
+  const models = createModels({ credentials: fileCredentials(file) });
+  const never = { stream: () => assert.fail("不该调模型"), streamSimple: () => assert.fail("不该调模型") };
+  const auth: OAuthAuth = { name: "Codex", login: async () => ({ type: "oauth", access: CODEX_TOKEN, refresh: "R", expires: Date.UTC(2100, 0, 1) }), refresh: async (c) => c, toAuth: async (c) => ({ apiKey: c.access }) };
+  models.setProvider(createProvider({ id: "openai-codex", name: "OpenAI Codex", auth: { oauth: auth }, models: [], api: never as never }));
+  return models;
+}
+
+test("login openai-codex：登录成功后跑一次刷新；刷新失败只打警告，退出码 0", async (t) => {
+  const { file, out, err, deps } = setup(t);
+  const seen: string[] = [];
+  const refresh = async (f: string, m: Models) => {
+    seen.push(f);
+    assert.ok(await m.getAuth("openai-codex"));
+    return { kind: "ok" as const, summary: "模型列表已更新：5 个。" };
+  };
+  assert.equal(await main(["login", "openai-codex", "--file", file], { ...deps, models: fakeCodex, interaction: scripted([]), refresh }), 0, err.join(""));
+  assert.deepEqual(seen, [file]);
+  assert.match(out.join(""), /已登录 OpenAI Codex[\s\S]*模型列表已更新：5 个。/);
+  assert.equal(await main(["login", "openai-codex", "--file", file], { ...deps, models: fakeCodex, interaction: scripted([]), refresh: async () => ({ kind: "failed", summary: "刷新失败：HTTP 500" }) }), 0);
+  assert.match(err.join(""), /警告：.*HTTP 500/);
+});
+
+test("login openai-codex（默认刷新）：写 openai-codex.json，不认旧的见过状态", async (t) => {
+  const { file, out, err, deps } = setup(t);
+  const home = dirname(file);
+  const stateFile = join(home, "extras", "models", "openai-codex.json");
+  mkdirSync(dirname(stateFile), { recursive: true });
+  const old = { id: "old-account-model", name: "o", api: "openai-codex-responses", provider: "openai-codex", baseUrl: "https://x.test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 };
+  writeFileSync(stateFile, JSON.stringify({ lastSuccess: Date.now(), seen: { [old.id]: { lastSeen: Date.now(), entry: old } } }));
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: unknown) => {
+    urls.push(String(url));
+    return String(url).startsWith("https://registry.npmjs.org/") ? Response.json({ version: "0.180.0" }) : Response.json({ models: [{ slug: "new-account-model", visibility: "list", context_window: 50_000 }] });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  assert.equal(await main(["login", "openai-codex", "--file", file], { ...deps, models: fakeCodex, interaction: scripted([]) }), 0, err.join(""));
+  assert.equal(urls.length, 2);
+  const written = JSON.parse(readFileSync(join(home, "models", "openai-codex.json"), "utf8")) as { models: { id: string }[] };
+  assert.deepEqual(written.models.map((m) => m.id), ["new-account-model"]);
+  assert.doesNotMatch(out.join("") + err.join(""), /SECRET/);
+});

@@ -24,7 +24,7 @@
 | 改内核契约、判断一个改动算不算改契约 | [kb-contract.md](kb-contract.md) |
 | 做上层建筑（`extras/`） | [kb-extras.md](kb-extras.md) |
 | 接新供应商的认证、登录、登出、凭据文件（`~/.tau/auth.json`）、OAuth 令牌刷新 | [kb-service 的启动脚本和入口](kb-service.md#启动脚本和入口)、[kb-extras 的认证](kb-extras.md#认证)、[D83](kb-decisions.md#d83-tau-自己的凭据文件读写支持-oauth不再用-pi-的) |
-| 给模型目录补模型、改上限；Copilot 的模型列表跟着账号走 | [kb-service 的模型补充文件](kb-service.md#模型补充文件d105)、[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)、[D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走) |
+| 给模型目录补模型、改上限；Copilot、Codex 的模型列表跟着账号走 | [kb-service 的模型补充文件](kb-service.md#模型补充文件d105)、[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)、[Codex 的模型列表](kb-extras.md#codex-的模型列表)、[D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)、[D119](kb-decisions.md#d119-codex-的模型列表跟着账号走) |
 | 做图形界面（调度台） | [界面设计稿](../docs/design/gui.md)，再读 [kb-gui.md](kb-gui.md) 和 [kb-extras.md](kb-extras.md)；按什么顺序做见[界面执行清单](../docs/plan/gui-checklist.md) |
 | 改预设的格式和读取规则 | [设计稿第 2 节](../docs/design/mvp.md#2-预设) |
 | v2 为什么这样设计、冻结了什么、每个原语为什么在内核 | [kb-contract.md](kb-contract.md)、[D47](kb-decisions.md#d47-v2-的来由六个缺口和-v1v2-的对照) |
@@ -56,7 +56,7 @@
 | [kb-decisions.md](kb-decisions.md) | 决定的理由、核实过的事实、放弃的方案、未确认的默认值；v2 的来由和六个缺口（D47）、核实时对照的文档估算和需求来源（D48）；v2 也不做的三张表（D46） |
 | [kb-piweb-lessons.md](kb-piweb-lessons.md) | Pi Web 的实测问题，以及 tau 对应的规则 |
 | [kb-contract.md](kb-contract.md) | 冻结的内核契约清单、目标和不变量、每个原语为什么在内核、参与启动检查的量、改契约的程序、不算改契约的事、推导测试的做法、风险表 |
-| [kb-extras.md](kb-extras.md) | 上层建筑（`extras/`）放在哪、依赖规则、Pi Web 功能在 v2 上的做法和代价、上层命令行 `tx`（给用户和外部 harness 的主 Agent 用；命令、约定、退出码）、多 Agent 等待、任务（内置 `bash` 的事，上层怎样看、等、结束）、派工隔离的配方（git worktree）、工具库（含换段以后查旧段的提示）、技能库（`~/.agents/skills`）、领地（`~/.tau/extras/home/`）、备份脚本和计划任务、认证（登录脚本和凭据库的拷贝）、Copilot 的模型列表（生成模型补充文件）、HTTP 桥的检查 |
+| [kb-extras.md](kb-extras.md) | 上层建筑（`extras/`）放在哪、依赖规则、Pi Web 功能在 v2 上的做法和代价、上层命令行 `tx`（给用户和外部 harness 的主 Agent 用；命令、约定、退出码）、多 Agent 等待、任务（内置 `bash` 的事，上层怎样看、等、结束）、派工隔离的配方（git worktree）、工具库（含换段以后查旧段的提示）、技能库（`~/.agents/skills`）、领地（`~/.tau/extras/home/`）、备份脚本和计划任务、认证（登录脚本和凭据库的拷贝）、Copilot 和 Codex 的模型列表（生成模型补充文件）、HTTP 桥的检查 |
 | [kb-extending.md](kb-extending.md) | 扩展的核心原则、取舍顺序（放内核还是上层）、加功能的推导顺序、大致方向 |
 | [kb-ops.md](kb-ops.md) | 运维：服务和桥怎么起、改代码后重启什么、怎么只读查库、备份和恢复的顺序、清理的入口、排错顺序、哪些操作先问用户 |
 | [_template.md](_template.md) | 新页模板 |

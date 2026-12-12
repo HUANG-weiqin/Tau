@@ -99,7 +99,7 @@
 | 审批 | 不做。审批当安全边界会被 bash 绕过。Agent 在回复里先问，再等下一封信。见 [D46](kb-decisions.md#d46-v2-也不做的) 第三张表 | 无 |
 | 新工具、MCP | 先问能不能写成工具定义。MCP 由上层的中转进程为每个 MCP 工具生成工具定义。见 [kb-extras](kb-extras.md#pi-web-的功能在-v2-上的做法)的 MCP 一行 | [Pi Web 的教训](kb-piweb-lessons.md) |
 | 换段阈值、上下文大小 | 不做新功能：预设的可选字段 `handoff`（token 数）把换段阈值调低，只能调低，不能调高。见 [kb-kernel 的换段阈值](kb-kernel.md#换段阈值)和 [D51](kb-decisions.md#d51-预设加-handoff换段阈值只能调低)。运行中按会话改用 `reconfigure`，立即生效，不换 ID（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）；换成另一个预设 ID 才用 `fork` 带另一个预设 | [D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限) |
-| 新模型、模型的上限、模型目录跟着账号走 | 内核只读模型补充文件 `~/.tau/models/<provider>.json`，上层生成它。Copilot 的列表由上层的脚本按账号的 `/models` 生成。见 [kb-service 的模型补充文件](kb-service.md#模型补充文件d105)、[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表) | [D84](kb-decisions.md#d84-pi-ai-升级版本不再写死)、[D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走) |
+| 新模型、模型的上限、模型目录跟着账号走 | 内核只读模型补充文件 `~/.tau/models/<provider>.json`，上层生成它。Copilot、Codex 的列表由上层的脚本按账号的名单生成。见 [kb-service 的模型补充文件](kb-service.md#模型补充文件d105)、[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)和 [Codex 的模型列表](kb-extras.md#codex-的模型列表) | [D84](kb-decisions.md#d84-pi-ai-升级版本不再写死)、[D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)、[D119](kb-decisions.md#d119-codex-的模型列表跟着账号走) |
 | 日志、整理 | 换记忆的实现。整理由一个进程来做，定时用上层的计划任务。见 [D46](kb-decisions.md#d46-v2-也不做的) 第一张表 | [D6](kb-decisions.md#d6-mvp-的记忆是带版本号的键值存储)、[D14](kb-decisions.md#d14-yagni-审查移出-mvp-的-20-项) |
 | 挂载 | 不只是换实现，要改预设和记忆接口。先改 D6 | [D6](kb-decisions.md#d6-mvp-的记忆是带版本号的键值存储) |
 | 沙箱 | 上层用在沙箱里运行命令的工具定义做，预设不给内置的 `bash`。只换 `bash` 的实现要按改契约做。见 [D46](kb-decisions.md#d46-v2-也不做的) 第一张表 | [D7](kb-decisions.md#d7-第一版不做沙箱) |

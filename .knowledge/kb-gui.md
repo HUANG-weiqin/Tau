@@ -54,7 +54,7 @@
   - `--home`：默认 `~/.tau`。测试用临时目录。
   - `--host`：额外认的 `Host` 名字，可以写多次，给 Tailscale 用。`start.ps1` 和 `restart.ps1` 起桥时，默认参数由 `cleanenv.ps1` 的 `Get-BridgeArgs` 算：装了 Tailscale，就从 `tailscale status --json` 取本机名字，加一个 `--host`。
   - 凭据文件默认 `<home>/auth.json`（`~/.tau/auth.json`），路径是 `createBridge` 的选项 `authFile`，没有命令行参数；测试用临时文件。桥用 `extras/auth/store.ts` 读写它，取标题的模型集合也用同一份，所以标题模型是 OAuth 供应商也能刷新令牌。
-  - 模型补充文件的目录是 `createBridge` 的选项 `modelsDir`，默认 `<home>/models`，没有命令行参数。Copilot 的后台刷新是选项 `copilotRefresh`，默认用 `authFile` 里的账号去拉 `/models`、写 `modelsDir`；测试注入假的，不联网。
+  - 模型补充文件的目录是 `createBridge` 的选项 `modelsDir`，默认 `<home>/models`，没有命令行参数。Copilot、Codex 的后台刷新是选项 `copilotRefresh`、`codexRefresh`，默认用 `authFile` 里的账号去拉名单、写 `modelsDir`；测试注入假的，不联网。
 - 管道：`TAU_PIPE` 有值就用它，否则用 `\\.\pipe\tau`，和 CLI 一样。
 - `start.ps1`：管道不在就起服务，端口没人听就起桥，都和终端脱开，日志写进 `~/.tau/extras/gui/`。然后打开页面。不做开机自启。带 `-Popup` 时，出错弹一个对话框，写原因。
 - 桌面快捷方式：`shortcut.ps1` 画图标 `~/.tau/extras/gui/tau.ico`（黄底黑字的 τ，和左上角的标志一样），在桌面放 `tau.lnk`。仓库挪了位置就重新运行它。
@@ -74,8 +74,9 @@
 | 路径 | 内容 |
 |---|---|
 | `presets/` | 预设 |
-| `models/<供应商>.json` | 模型补充文件（D105）：桥叠在目录上，Copilot 的由桥后台生成 |
+| `models/<供应商>.json` | 模型补充文件（D105）：桥叠在目录上，Copilot、Codex 的由桥后台生成 |
 | `extras/models/github-copilot.json` | Copilot 刷新器的状态（见 [kb-extras](kb-extras.md#copilot-的模型列表)） |
+| `extras/models/openai-codex.json` | Codex 刷新器的状态（见 [kb-extras](kb-extras.md#codex-的模型列表)） |
 | `extras/gui/state.json` | 界面数据 |
 | `extras/gui/*.log` | `start.ps1` 起的服务和桥的日志 |
 | `extras/bg/<进程 ID>-<名字>.log` | 老 `bg_run` 留下的后台命令 log（这个工具已退役；界面不再读它，[kb-extras](kb-extras.md#任务d117)） |
@@ -145,8 +146,8 @@
 模型目录和 key 状态（`models.ts`）：
 
 - 目录：用 pi-ai 的 `getBuiltinProviders`、`getBuiltinModels`、`builtinProviders`（显示名）和 `getSupportedThinkingLevels`，桥第一次收到请求时算一次。每次请求再叠上模型补充文件 `~/.tau/models/<provider>.json`，规则和服务一样（[kb-service 的模型补充文件](kb-service.md#模型补充文件d105)），所以界面和服务认同一份目录。只含有模型的供应商。
-- 账号可用清单：回复里的 `models` 再过一遍 provider 自带的 `filterModels`（`accountModels`，每次请求现算，用 `authFile` 里 tau 读得了的条目）。pi-ai 里只有 GitHub Copilot 有：OAuth 条目的 `availableModelIds`（登录和刷新令牌时 pi-ai 从 Copilot 拉的）不在清单里的模型不列；没有这个字段、形状不对、不是 OAuth 都列全部；清单是空数组，那一家 `models` 是 `[]`，供应商还在。Copilot 有补充文件时，补充文件就是账号的清单：只列文件里的模型，不再按 `availableModelIds` 过滤（它只在刷新令牌时更新，会漏掉新模型）。桥不用 `Models.getAvailable`：它会丢掉没配 key 的供应商，设置页要靠这些组填 key。服务那边的校验不变，仍按完整目录。
-- Copilot 的补充文件由桥在启动时和列表旧了时在后台生成（[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)）。其余供应商的目录照旧只随 pi-ai 升级变（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死)）。
+- 账号可用清单：回复里的 `models` 再过一遍 provider 自带的 `filterModels`（`accountModels`，每次请求现算，用 `authFile` 里 tau 读得了的条目）。pi-ai 里只有 GitHub Copilot 有：OAuth 条目的 `availableModelIds`（登录和刷新令牌时 pi-ai 从 Copilot 拉的）不在清单里的模型不列；没有这个字段、形状不对、不是 OAuth 都列全部；清单是空数组，那一家 `models` 是 `[]`，供应商还在。Copilot 有补充文件时，补充文件就是账号的清单：只列文件里的模型，不再按 `availableModelIds` 过滤（它只在刷新令牌时更新，会漏掉新模型）。桥不用 `Models.getAvailable`：它会丢掉没配 key 的供应商，设置页要靠这些组填 key。openai-codex 有补充文件时也一样：只列文件里的模型，账号名单里隐藏的型号不列。服务那边的校验不变，仍按完整目录。
+- Copilot、Codex 的补充文件由桥在启动时和列表旧了时在后台生成，两家各跑各的（`refresh.ts`；[kb-extras 的 Copilot 的模型列表](kb-extras.md#copilot-的模型列表)、[Codex 的模型列表](kb-extras.md#codex-的模型列表)）。其余供应商的目录照旧只随 pi-ai 升级变（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死)）。
 - `providers` 每项：`{ id, name, key, models }`。`models` 每项：`{ id, name, window, image, thinking }`，`thinking` 是支持的级别，已去掉预设不收的 `off`。
 - `key` 每次请求现读 `authFile`，只看每个条目的供应商名和 `type`：`key`（`api_key`）、`oauth`（已登录，字段齐全）、`unreadable`（OAuth 缺 `access`、`refresh` 或 `expires`；`api_key` 的 key 不是字符串、`!` 开头或含 `$`；和凭据库 `read` 的检查一致）、`none`。只有 `env` 没有 `key` 的 `api_key` 条目算 `key`（pi-ai 读得了）。key 的值不进回复、日志和错误文字。
 - `auth` 是 `{ ok: true }`；文件读不出或不是 JSON 对象时是 `{ ok: false, error }`，`error` 是固定的中文，不带文件内容，这时每家都是 `none`。文件不存在算没配，`ok: true`。

@@ -14,7 +14,8 @@ import type { PickFolder } from "./pick.ts";
 import { fileCredentials } from "../../auth/store.ts";
 import { clearKey, setKey } from "./keys.ts";
 import { accountModels, buildCatalog, overlayCatalog, readKeys } from "./models.ts";
-import { createCopilotRefresher } from "./copilot.ts";
+import { createModelRefresher } from "./refresh.ts";
+import { refreshCodex } from "../../models/codex.ts";
 import { readLastSuccess, refreshCopilot } from "../../models/copilot.ts";
 import type { RefreshResult } from "../../models/copilot.ts";
 import type { CatalogProvider } from "./models.ts";
@@ -60,6 +61,8 @@ export interface BridgeOptions {
   modelsDir?: string;
   /** Copilot 模型补充文件的刷新。测试注入假的，不联网。默认用 auth.json 里的账号去拉 `/models`。 */
   copilotRefresh?: () => Promise<RefreshResult>;
+  /** openai-codex 模型补充文件的刷新。测试注入假的，不联网。默认用 auth.json 里的账号去拉 `/codex/models`。 */
+  codexRefresh?: () => Promise<RefreshResult>;
   /** MCP 中转的管道。默认 TAU_MCP_PIPE，再默认 \\.\pipe\tau-mcp。桥只查它，不拉起。 */
   mcpPipe?: string;
 }
@@ -120,11 +123,19 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   const credentials = fileCredentials(authFile);
   let catalog: CatalogProvider[] | null = null;
   const modelsDir = opts.modelsDir ?? path.join(home, "models");
-  const copilotState = path.join(home, "extras", "models", "github-copilot.json");
-  const copilot = createCopilotRefresher({
-    run: opts.copilotRefresh ?? (() => refreshCopilot({ authFile, modelsDir, stateFile: copilotState })),
-    lastSuccess: () => readLastSuccess(copilotState),
-    loggedIn: () => readKeys(authFile).creds.has("github-copilot"),
+  // 模型列表跟着账号走的两家，各刷各的。
+  const refreshers = (
+    [
+      ["github-copilot", opts.copilotRefresh, refreshCopilot],
+      ["openai-codex", opts.codexRefresh, refreshCodex],
+    ] as const
+  ).map(([provider, injected, refresh]) => {
+    const stateFile = path.join(home, "extras", "models", `${provider}.json`);
+    return createModelRefresher({
+      run: injected ?? (() => refresh({ authFile, modelsDir, stateFile })),
+      lastSuccess: () => readLastSuccess(stateFile),
+      loggedIn: () => readKeys(authFile).creds.has(provider),
+    });
   });
   const control = createServiceControl({ pipe, repo: opts.repo ?? DEFAULT_REPO, ...(opts.serviceOps ? { ops: opts.serviceOps } : {}), ...(opts.bridgeStartedAt === undefined ? {} : { bridgeStartedAt: opts.bridgeStartedAt }) });
   const bridgeArgs = opts.bridgeArgs ?? process.argv.slice(2);
@@ -172,7 +183,7 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
         // 目录算一次；key 状态和账号的可用清单每次现读，登录脚本里改了不用重启。
         catalog ??= buildCatalog();
         const { keys, creds, auth } = readKeys(authFile);
-        copilot.maybe();
+        for (const r of refreshers) r.maybe();
         const merged = overlayCatalog(catalog, modelsDir);
         return json(res, 200, { providers: accountModels(merged.catalog, creds, merged.exact).map((p) => ({ ...p, key: keys.get(p.id) ?? "none" })), auth });
       }
@@ -302,7 +313,7 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...extraHosts]);
   allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...extraHosts.flatMap((h) => [`https://${h}`, `http://${h}`])]);
 
-  copilot.start();
+  for (const r of refreshers) r.start();
   return {
     port,
     server,

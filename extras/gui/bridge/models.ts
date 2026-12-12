@@ -42,18 +42,18 @@ export function buildCatalog(): CatalogProvider[] {
 }
 
 /** 有模型补充文件时，列表就是账号的清单，不再按 `availableModelIds` 过滤（那份只在刷新令牌时更新，会漏掉新模型）。 */
-const ACCOUNT_LIST = "github-copilot";
+const ACCOUNT_LIST: ReadonlySet<string> = new Set(["github-copilot", "openai-codex"]);
 
 /**
  * 叠上模型补充文件（D105，规则和服务一样：同 id 换成文件里的，新 id 加在后面；文件坏了、条目不合格按 readModelFile 的规则）。每次请求现读。
- * `exact` 是列表已经是账号清单的供应商：Copilot 有可用的补充文件时，只列文件里的模型。
+ * `exact` 是列表已经是账号清单的供应商：Copilot、Codex 有可用的补充文件时，只列文件里的模型。
  */
 export function overlayCatalog(catalog: CatalogProvider[], dir: string): { catalog: CatalogProvider[]; exact: Set<string> } {
   const exact = new Set<string>();
   const out = catalog.map((c) => {
     const entries = readModelFile(dir, c.id);
     if (entries.length === 0) return c;
-    if (c.id === ACCOUNT_LIST) {
+    if (ACCOUNT_LIST.has(c.id)) {
       exact.add(c.id);
       return { ...c, models: entries.map(info) };
     }
