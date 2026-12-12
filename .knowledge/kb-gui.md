@@ -1,6 +1,6 @@
 # 图形界面的实现
 
-`updated: 2026-11-28`
+`updated: 2026-12-12`
 
 ## 这个模块是干什么的
 
@@ -30,11 +30,14 @@
 | `extras/package.json` | 上层的依赖，精确锁定（[D63](kb-decisions.md#d63-上层的依赖随便加)）。`@earendil-works/pi-ai` 和根目录同一个版本，桥只用它的公开函数读模型目录 |
 | `extras/gui/bridge/main.ts` | 桥的入口，Node 直接运行 |
 | `extras/gui/bridge/server.ts` | `createBridge`：检查和路由。测试用它在进程里起桥，可以换掉 git 和选文件夹 |
-| `extras/gui/bridge/*.ts` | 其余各部分：`forward.ts` 转发，`static.ts` 静态文件，`presets.ts`（经 `check` 列预设，写、改和删预设文件）、`models.ts`（模型目录和 key 状态）、`git.ts`、`bg.ts`（老的后台页）、`jobs.ts`（读任务的输出文件）、`tools.ts`（列、装、删工具定义）、`state.ts`、`pick.ts`，`pipe.ts`（一次性的管道请求、管道在不在）、`service.ts`（服务和桥的状态、旧代码的判断、起重启脚本）、`mcp.ts`（MCP 的服务器、工具定义和 relay 状态）、`keys.ts`（填和清 api_key，登出 OAuth，经凭据库 `extras/auth/store.ts` 写，[D69](kb-decisions.md#d69-界面可以填写和清除-api_key)、[D83](kb-decisions.md#d83-tau-自己的凭据文件读写支持-oauth不再用-pi-的)），`util.ts` 放公用的小函数 |
+| `extras/gui/bridge/*.ts` | 其余各部分：`forward.ts` 转发，`static.ts` 静态文件，`presets.ts`（经 `check` 列预设，写、改和删预设文件）、`models.ts`（模型目录和 key 状态）、`git.ts`、`jobs.ts`（读任务的输出文件）、`tools.ts`（列、装、删工具定义）、`state.ts`、`pick.ts`，`pipe.ts`（一次性的管道请求、管道在不在）、`service.ts`（服务和桥的状态、旧代码的判断、起重启脚本）、`mcp.ts`（MCP 的服务器、工具定义和 relay 状态）、`keys.ts`（填和清 api_key，登出 OAuth，经凭据库 `extras/auth/store.ts` 写，[D69](kb-decisions.md#d69-界面可以填写和清除-api_key)、[D83](kb-decisions.md#d83-tau-自己的凭据文件读写支持-oauth不再用-pi-的)），`util.ts` 放公用的小函数 |
 | `extras/gui/web/index.html` | 页面 |
 | `extras/gui/web/lib/*.js` | 页面的纯逻辑。不碰 DOM，不发请求。文件头写 `// @ts-check`，类型用 JSDoc |
 | `extras/gui/web/ui/*.js` | 组件 |
-| `extras/gui/web/*.js` | 根组件、请求、连接 |
+| `extras/gui/web/*.js` | 根组件、请求、连接。`jobsdata.js` 是聚焦进程的任务数据：磁盘清单和末尾预览什么时候读、读到了存哪 |
+| `extras/gui/web/lib/jobs.js`、`joblog.js`、`jobreader.js` | 任务的纯逻辑：任务表、认通知和结果、命令条和通知卡认的事实（`jobs.js`）；输出窗口、去控制序列、搜索、小地图、虚拟滚动（`joblog.js`）；读输出文件的状态机（`jobreader.js`） |
+| `extras/gui/web/ui/jobs.js`、`jobview.js`、`jobcall.js` | 任务坞、详情栏的“任务”页、结束键（`jobs.js`）；任务查看器（`jobview.js`）；消息流里的命令条和通知卡（`jobcall.js`） |
+| `extras/gui/web/css/jobs.css` | 任务各处的样式（命令条、通知卡、任务坞、查看器、任务页、铭牌和进程栏的小标） |
 | `extras/gui/web/*.css` | 样式 |
 | `extras/gui/start.ps1` | 起服务和桥，打开页面 |
 | `extras/gui/restart.ps1` | 重启服务、桥，或者两个都重启 |
@@ -75,8 +78,8 @@
 | `extras/models/github-copilot.json` | Copilot 刷新器的状态（见 [kb-extras](kb-extras.md#copilot-的模型列表)） |
 | `extras/gui/state.json` | 界面数据 |
 | `extras/gui/*.log` | `start.ps1` 起的服务和桥的日志 |
-| `extras/bg/<进程 ID>-<名字>.log` | 老 `bg_run` 留下的后台命令 log（这个工具已退役，只为看没跑完的老进程还认；[kb-extras](kb-extras.md#任务d117)） |
-| `extras/shell/<进程 ID>.<createdAt>/<n>.log`、`<n>.exit` | 任务的输出和退出码（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)，文件布局见 [kb-tools](kb-tools.md#任务文件和判定)）。桥只读，不写；`/api/job/*` 和“后台”页都读它 |
+| `extras/bg/<进程 ID>-<名字>.log` | 老 `bg_run` 留下的后台命令 log（这个工具已退役；界面不再读它，[kb-extras](kb-extras.md#任务d117)） |
+| `extras/shell/<进程 ID>.<createdAt>/<n>.log`、`<n>.exit` | 任务的输出和退出码（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)，文件布局见 [kb-tools](kb-tools.md#任务文件和判定)）。桥只读，不写；`/api/job/*` 读它 |
 
 ### GET 路由
 
@@ -107,7 +110,6 @@
 | `/api/models` | `{}` | `{ providers, auth }`，见下 |
 | `/api/presets/delete` | `{ id }` | `{ ok: true }`。ID 的检查和新建一样；没有这个文件回 404。只删 `presets/<ID>.md`，记忆库不动。桥不查这个预设还有没有进程，由页面拦：连着服务、这次连上以后收到过进程表，才让删 |
 | `/api/git` | `{ workdir, what, file? }` | 见下 |
-| `/api/bg` | `{ processes }` | `{ logs }`，见下 |
 | `/api/job/list` | `{ process, createdAt }` | `{ jobs }`，见下“任务” |
 | `/api/job/read` | `{ process, createdAt, n, offset?, limit? }` | `{ data, offset, next, size, exit }`，见下“任务” |
 | `/api/tools` | `{}` | `{ installed, library }`，见下 |
@@ -178,11 +180,6 @@ git：
   - `data` 两头都落在 UTF-8 字符的边界上：开头在字符中间就往后挪（`offset` 比请求的大，最多 3）；结尾在字符中间就往前收，文件末尾只写了半个字符也一样，`next` 回收完的位置，写全以后从它续读。
 - 结束任务不走这两个接口：走 `/api/tau` 转发协议的 `job_stop`（`api.js` 的 `jobStop`，回执就是成功；任务不在记录里服务什么都不做，死讯作为通知回到进程）。
 - 页面的接口是 `api.js` 的 `jobList`、`jobRead`、`jobStop`。
-
-后台页和 `/api/bg`（界面换成“任务”页是后面的步骤，到时这一段要改）：
-
-- 现在还在，照老样子列 log：`extras/bg/` 下以这些进程 ID 开头的 log（老 `bg_run` 的），和每个 `extras/shell/<进程 ID>.<createdAt>/` 下的任务 log。同一个进程 ID 可以有几个目录（ID 会被复用），都列；每个目录最多列最近 20 个任务。
-- 每个回 `{ process, name, file, size, mtime, tail, exit }`。`file` 是相对 `extras/` 的路径。`tail` 是最后 8 KB。任务的 `name` 是任务号，`exit` 读 `<n>.exit`；老 `bg_run` 的 `exit` 取最后一行 `[后台任务 <名字>] 退出码 N` 的 N。没有退出码是 `null`。
 
 工具定义（`bridge/tools.ts`，工具库在 `extras/tools/`，做什么见 [kb-extras 的工具库](kb-extras.md#工具库)）：
 
@@ -301,13 +298,23 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - `text` 引起的重画走 `schedule(true)`，复用上一份 `app` 和外围三栏（`Rail`、`ProcList`、`Inspector`）的 vnode（`app.js` 的 `SIDE`）。资产页打开时不生成 `ProcList` 与 `Inspector`。Preact 见同一个 vnode 就跳过整棵子树。
   - 所以外围三栏和 `compute()` 不许读 `store.text`。流式文字只能经 `app.streamText`、`app.streamLive`、`app.streamOutput` 的闭包现读。
   - `S` 的其它改动必须调不带参数的 `schedule()`，它把 `app` 标脏，下一帧重算。
-  - 助手消息行（`ui/messages.js` 的 `AssistantRow`）用 `shouldComponentUpdate` 挡住没变的重画。比较 `item`、`slot`、`app.skew`；有 pending 调用时再比 `running`、`out`、`app.now`。
+  - 助手消息行（`ui/messages.js` 的 `AssistantRow`）用 `shouldComponentUpdate` 挡住没变的重画。比较 `item`、`slot`、`starts`、`app.skew`；有 pending 调用时再比 `running`、`out`、`app.now`；有调用和任务有关（pending 的，或结果带 `job`）时再比 `app.jobs`、`app.now`。
   - 这依赖 `itemsOf` 内容不变时条目引用不变。子树以后多读 `app` 的别的东西，比较函数要同步改。
   - `tauAll`、读历史（`createHistoryReader`）、读尾部（`createPeeker`）收到结束行就断开，不等管道关闭。`tauAll` 认的结束行：`ps`、`inspected`、`swept`、`blob`、`namespaces`、`memory`、`memory_written`、`memory_rejected`、`error`。
 - 命令边跑边写的输出（D88）也在 `Live` 里（`output`，只留最后 20000 字），等工具时接在正在跑的那条调用下面，跑完以工具结果为准；等工具时不清 `Live`，回到空闲才清。
 - 运行中的命令预览（`.cout.live`）：收起时只留最后 24 行，有更多行时给一个「展开（还有 N 行）」；展开后显示界面留住的全部输出（`stream.js` 的 `OUTPUT_KEEP`，20 万字），`.cout pre` 的 `max-height` 让它自己滚。跑完以工具结果为准。
 - 流式文本按进程存成 `Live`：`n`、正文、思考、工具调用参数（`lib/stream.js` 的 `appendDelta` 按 `kind` 分开；不认识的 `kind` 丢掉，不当正文）。`n` 变了三样一起清掉重来，进程离开 `awaitingModel` 也清。参数只存最后 2000 字，总字数另记。
 - 思考和参数（`ui/messages.js`）：`LiveRow` 在正文上面画思考块 `ThinkLive`，下面画参数块 `ArgsLive`。思考不走 `Typer`，直接追加。一步写完、消息还没读到时，`HeldRow` 用模块里留的思考画收起的样子，10 秒后清掉。正文的吐字衔接不变。
+- 任务视图（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)，设计稿 5.1、7.16、第 10 节）。数据只有聚焦的进程有（`app.jobs`），事实都在 `lib/jobs.js`，界面不解析消息文字、不按工具名判断：
+  - 任务表（`jobTable`）从三样合成，一个任务号一行：投影的 `self.jobs`（在跑的：已放手、结束中）和阶段的 `n`（等待中的）；磁盘清单 `job/list`（有没有文件、大小、时刻、退出码）；已读的消息（通知的 `tau.jobs` 给命令、结果、用时；工具结果的 `tau.job` 给启动它的调用：只认带 `own` 的那条，它是启动任务的 bash 自己的结果，job_wait、job_stop 的结果没有；启动它的 bash 不在已读的消息里时，行没有调用）。投影说在跑就是在跑；等待中的还要磁盘清单里有这个号（不是 bash 的调用没有任务文件）。只在消息里见过放手、磁盘上没有、投影也不在跑的，不出行。消息里已有它结束的结果、磁盘清单还没读到退出码时，结果是未知（刚跑完，清单是旧的），不是“没留下退出码”。
+  - 磁盘清单和末尾预览由 `jobsdata.js` 读：聚焦换了、等工具的编号变了、放手的任务号集合变了、“任务”页或查看器刚打开，立刻读；等工具时 0.5 秒后补读一次；之后等工具、有放手的任务、页或查看器开着三者有一个就每 2 秒读。末尾预览（每个任务文件最后 4 KiB）只在有组件声明要显示时才读（`useJobTails`，命令条、任务页用）：已放手的都读；等待中的只在实时输出（`Live`）还没来时读。读失败不清旧的。进程的创建时刻 `createdAt` 是 `now − self.age`，`update` 不带 `now`，要向服务要一份 `ps`。
+  - 查看器（`ui/jobview.js`，状态机在 `lib/jobreader.js`）按偏移读输出文件：打开时读末尾一块（256 KiB），在跑的任务每秒往后续读（一次轮询读几块也只通知一次），往前读一块只由用户的动作触发（往上滚到顶、`Home`、短内容顶上的“前面还有 N，点这里读”一个键），渲染本身不读；一次动作最多读 4 块（整块都并进已有的第一行时才读下一块），跟到末尾时往回读不丢末尾；位置按行数补偿不跳；键盘只在目标不是查看器之外的输入控件时收，右键菜单开着时 `Esc` 让给它；窗口超过 2 MiB 丢离锚点最远的一头；文件变短就清空重读；404 是文件不在了，不再读。正文去控制序列，每行一样高，只画看得见的行。“复制”复制的是去掉控制序列后的文字。
+  - 命令条认调用和任务的关系只看事实（`lib/jobs.js` 的 `callJob`）：调用没有结果时，是任务表里 `waiting` 的行且调用 id 和消息序号都对得上；有结果时看结果的 `job`，再看结果的 `job.own` 和 `jobStarts`（每个任务号取结果带 `own` 的那条调用）：是启动它的才画命令条，否则（`job_wait`、`job_stop` 的结果）只多一个“任务 n”小牌，点它打开查看器。对不上任务的调用样子照旧。
+  - 命令条四种样子：等待中（实时输出照旧是 `.cout.live`，没有实时输出时读文件末尾，都没有写“还没有输出”）；已放手还在跑（行是 `released` 或 `stopping`：条上写已放手或结束中和跑了多久，下面是文件最后 3 行，右边“看输出”和结束键）；已放手后来结束了（结果说放手、行已 `ended` 或查不到在跑的它：写“已放手 · 已结束”、结果和用时，知道才写，不显示末尾几行）；等到了结束（结果的 `job.state` 是 `ended`：样子照旧，多任务号小牌和“看输出”）。放手那一刻模型看到的结果原文照旧折在条里，能展开。`app.jobs.loaded` 为假（磁盘清单还没读到）时，等待中的按旧样子画，“看输出”不下“文件不在了”的结论（`fileGone`）。
+  - 结束键 `StopKey` 两步确认：点一下变“确认结束”，3 秒不点还原；只对已放手的任务有。等待中的没有，要结束它用铭牌上的“停止”。
+  - 通知卡（`ui/jobcall.js` 的 `NoticeCard`）画 `notice`：每个任务一块，标题（`noticeTitle`，退出码不是 0 或没留下退出码用警告色）、命令（一行，悬停看全）、两个键；底下通知原文只放一份，原样，放在终端槽里，默认露最后 6 行，能展开。不从原文里解析任何东西，没有分叉。总管弹窗里的通知只有一行标题加原文，没有键。
+  - “跳到调用”（`app.gotoCall(callSeq, callId)`）：从任务表的行取 `callSeq`、`callId`，行里没有或没有行时键不可用，提示“启动它的调用不在已读的消息里”。点了先关查看器，再在 `S.goto` 里记一笔，由消息流（`Stream`）办：停掉跟随末尾（`Follower.leave`，用户往下滚到底或点“有新消息”再恢复）；“中间还有 n 条消息”折着的和出错时“这一轮前面”折着的先展开；下一帧按调用 id 加消息序号（`data-call`、`data-seq`）找条，滚到中间，闪一下（`.flash`）。找不到（调用在旧段里或不在已读的消息里）弹同一句提示。`S.goto` 带进程 ID，不是聚焦的进程就丢掉。
+  - 铭牌和进程栏：进程有已放手的任务在跑（`self.jobs` 不空，`derive.js` 的 `jobCount`）时，铭牌阶段旁多一个“任务 N”，点它打开详情栏的“任务”页（`setTab(2)`）；进程栏的行末多一个小标（`.jm`），空闲的进程“在做什么”写“空闲 · N 个任务在跑”。临时组里这种空闲的进程不折进“空闲的 N 个”：`projectView` 的 `temps.jobIdle`，排在出错和在跑的后面，按最近动静排；“全部 / 在跑 / 出错”三个计数只看阶段，不变。常驻团队行带小标，折叠规则不变。
 - 吐字（设计稿第 5.1 节）：
   - `ui/typer.js` 的 `Typer` 自己管 `.atext` 里的 DOM，Preact 不给它子节点。匀速的节奏是 `lib/pace.js` 的纯函数。所有 `Typer` 共用一个 rAF，没有在动的就停。
   - 衔接按序号：等模型时正在写的字，将来是当前段第 `self.messages` 条消息。记录的键是“进程、段、序号”（`slotKey`）。正在写的行、写完后留住的行（`HeldRow`）、最后读到的消息行，依次接手同一条记录，字接着出，不重来。
@@ -385,10 +392,10 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 - 界面数据写失败以后 30 秒内不再自动写（清理旧键），不会反复重试。
 - 信的来历读段里消息的 `tau`（`lib/messages.js` 的 `parseUser`），不解析文字：
   - 一封信的发送者、跳数、`replyTo`（写信时它在等回信）、回信的结束原因来自 `tau.letters`；正文是消息文本里 `at` 指的那段。
-  - 上一轮的说明来自 `tau.after`，换段后的第一条来自 `tau.handoff`（说明和带过来的信用 `at` 切），被中断和未执行的工具结果来自 `tau.filled`，一轮的开头看 `tau.after` 和 `tau.handoff`。
+  - 上一轮的说明来自 `tau.after`，换段后的第一条来自 `tau.handoff`（说明和带过来的信用 `at` 切），被中断和未执行的工具结果来自 `tau.filled`，一轮的开头看 `tau.after` 和 `tau.handoff`；通知前面不是工具结果、后面紧跟着助手消息，才算开了一轮（它是最后一条时看进程在不在跑，不知道按没开算）：运行中到的通知在安全点并进段；上一轮被停止、步数用完或出错的空闲进程，内核只把通知写进段，不叫醒。
   - 没有 `tau` 的旧消息按普通用户消息显示，整段文字一封信。文字被截过的消息没有 `at`，整段文字当一封信，发送者取第一封。
-  - 任务的结束通知（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）是内核写的用户消息，不是信，`letters` 是空的。界面只认 `tau.jobs`（`lib/jobs.js` 的 `noticeJobs`：用户消息、有非空的 `jobs`、不是换段后的第一条，那一条带着并进来的旧通知），不看文字前缀。它显示成“后台任务 · 任务 n”，不显示“你”。认工具结果带的任务事实（放手了、等到了结束）也只看 `tau.job`（`lib/jobs.js` 的 `resultJob`），结果挂在那次调用上（`CallResult.job`）。
-  - 旧段里 D117 以前的完成信是带前缀的用户的信，正文开头是 `[后台任务 <名字>] `，靠它认，显示“后台任务 · 名字”（`bgName`）。这条只为库里的旧段和升级前排进信箱的旧信；前缀由已删的 `src/tools/notify.ts` 写过，字符和空格要和它一致。消息流、这一轮的开头、详情栏的信箱都这样标。
+  - 任务的结束通知（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）是内核写的用户消息，不是信，`letters` 是空的。界面只认 `tau.jobs`（`lib/jobs.js` 的 `noticeJobs`：用户消息、有非空的 `jobs`、不是换段后的第一条，那一条带着并进来的旧通知），不看文字前缀。`parseUser` 返回 `notice: { jobs, text }`，条目 `user` 带着它；一轮的开头（`describeStart`）也据此写“由后台任务的完成通知开始”。认工具结果带的任务事实（放手了、等到了结束）也只看 `tau.job`（`lib/jobs.js` 的 `resultJob`），结果挂在那次调用上（`CallResult.job`）。
+  - 旧段里 D117 以前的完成信是带前缀的用户的信，正文开头是 `[后台任务 <名字>] `，靠它认，按信画（`from: "bg"`，显示“后台任务 · 名字”，`bgName`），不走通知卡。这条只为库里的旧段和升级前排进信箱的旧信；前缀由已删的 `src/tools/notify.ts` 写过，字符和空格要和它一致。消息流、详情栏的信箱都这样标。
   - 交接说明用 `tau.note` 切出来（D116，[kb-kernel](kb-kernel.md#新段第一条的结构d116)）：新段第一条前面还有用户原话块和简略视图，都不算说明；原话块界面不单独显示。D116 以前的第一条没有 `tau.note`，照旧：从旧开头之后切到简略视图前面的空行。
   - 旧段的简略视图用 `tau.brief` 切出来（D103）：新格式里它在说明前面，旧格式里在说明后面。交接说明展开后，它是一个收起的“上一段的简略视图”，原样显示，不解析里面的行。
   - 快到换段阈值的提醒来自 `tau.near`（D113，[kb-kernel](kb-kernel.md#快到阈值的提醒d113)）：`parseUser` 返回全文 `nearText`，`note` 是 null，没有信。消息流里是一行“程序提醒”（短标签是 `NEAR_NOTE`）加一个收起的“提醒原文”。它不能分叉（`forkPoints`），不算一轮的开头（`opensTurn`、`turnStart` 跳过它）。只认 `tau.near`，不看文字。
@@ -414,8 +421,10 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 | `test/extras/gui/memory.test.ts` | 记忆页与记忆库管理页的纯逻辑（字节序排序、折叠、编辑状态、写回复判读、冲突处理、摘要、`MEMORY_VIEW_MAX_BYTES` 与 `viewBytes` 对齐真实 `sqliteMemory.view()`、`buildVaults`/`vaultCounts`/`filterVaults`、`filterEntries`、`batchDeleteOps`、`migrateOps`、`migrateAgents` 去重）；经桥对着真的服务：`namespaces` 列出全部非空库、新键带摘要、改值不丢摘要、兄弟先写冲突不覆盖、删、已删键冲突、超限、原子清 `tmp.*`、原子清空库、原子复制/搬家与冲突整批回滚 |
 | `test/extras/gui/assets-lib.test.ts` | 资产页路由（`lib/route.js` 的 `parseHash`/`formatHash` 及老书签 `#dlg=tools`/`#dlg=newpreset` 映射）、预设页纯逻辑（`lib/presets-view.js` 的分类、列表排序、计数、筛选搜索、`duplicatePresetDraft` 不分大小写去重并清空记忆）、`api.memoryNamespaces` |
 | `test/extras/gui/image.test.ts` | 图片常量和 `src/` 的真常量一致；缩放尺寸、原样发的条件、压缩尝试的顺序、张数；快照多带的输入类型和阈值、不收图片的判断；段尺比例和九成警告；排队的信、谁在等谁、旧信箱里带前缀的后台任务的信标成后台任务 |
+| `test/extras/gui/jobs-lib.test.ts` | 任务表（三种在跑的状态、等待中要磁盘上有这个号、结果和命令的几种来历、调用位置、预览的绝对序号）、标签和通知标题、输出窗口（接头接尾、裁剪、控制序列被块边界切开、`\r`、超长行）、搜索、小地图、虚拟滚动；命令条认调用和任务的关系（`callJob` 五种、不看工具名和文字）、`fileGone`、`canJump` |
+| `test/extras/gui/jobs-data.test.ts` | 任务视图的小函数（时长、输出的时间、状态块、任务页的行）；读输出的状态机（末尾一块、续读、往前读、丢远的一头、文件变短、404）；任务数据什么时候读（聚焦换了、编号变了、补读、末尾预览要声明、读失败不清旧的） |
 | `test/extras/gui/panzoom.test.ts` | 平移缩放的数学（适应、以点为中心缩放和上下限、移到中间、视野矩形和小地图、双指、搜索匹配）、存图的比例和文件名、SVG 的 viewBox 和宽高改写；mermaid 代码块的占位 |
-| `test/extras/gui/lib.test.ts` | 纯逻辑：信的来历读 `tau`（发送者、跳数、回信、`after`、换段、`filled`，旧消息、被截过的消息）、旧段的完成信认前缀（名字的字符、空格、不是进程的信不认）、任务的通知和放手的结果只看 `tau`（换段第一条不是通知）、`createdAt` 是 `now − self.age`、`api.js` 的 `jobList`、`jobRead` 走 `/api/job/*`，`jobStop` 走转发、`canHandoff`、进程按会话快照归类、增量读跨换段、重连后不丢不重、标题、当前进程、筛选计数、全部停止和清理的顺序、删进程的拒绝条件、`prunePatch`；模型选择（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、key 提示）、预设表变成请求（只发变了的字段）、会话表变成 `reconfigure` 的 `fields`（只发变了的，去掉的发 `null`）、重读工具定义发已存的工具列表、保存失败的原文表一动就不显示、转成上下文文件要项目里有 `AGENTS.md`（`convertGate`、`convertPatch`）、待换段条的字段名、换模型的补丁、界面数据的新键、快照多带的几项；流式文本按 `kind` 分开、`text` 回复要不要重画（`textShown`）、消息变条目按数组缓存（`itemsOf`，同一数组 `base` 不同就重算）、`toItems` 带 `base` 等于整段里 seq 不小于 `base` 的条目、`applyMessages` 和逐条 `applyMessage` 对拍、预览（`alignPreview` 去开头的工具结果、`pushPreview` 只收接得上的且不原地改）、`tailLines`、`charCount`、`firstTextLine` 和原实现逐一对拍、`tauAll` 收到结束行就返回、watch 推来的消息并进缓存（重复、跳号、换段）、末尾几条的推送并进；吐字的节奏（平稳的小块、成批到、收尾追平、一次来一大块）和 `latestSeq`；Markdown（GFM、原始 HTML 转义、链接和图片的过滤、代码块）；通知（谁刚进入待你看、该不该弹、正文、标题）；`notify` 键 |
+| `test/extras/gui/lib.test.ts` | 纯逻辑：信的来历读 `tau`（发送者、跳数、回信、`after`、换段、`filled`，旧消息、被截过的消息）、旧段的完成信认前缀（名字的字符、空格、不是进程的信不认）、任务的通知和放手的结果只看 `tau`（换段第一条不是通知；`parseUser` 给 `notice`，不是信）、空闲但有任务在跑的临时进程不折（`jobIdle`）、`createdAt` 是 `now − self.age`、`api.js` 的 `jobList`、`jobRead` 走 `/api/job/*`，`jobStop` 走转发、`canHandoff`、进程按会话快照归类、增量读跨换段、重连后不丢不重、标题、当前进程、筛选计数、全部停止和清理的顺序、删进程的拒绝条件、`prunePatch`；模型选择（窗口的写法、思考级别取最近一档、搜索、供应商排序、最近用过、默认模型、key 提示）、预设表变成请求（只发变了的字段）、会话表变成 `reconfigure` 的 `fields`（只发变了的，去掉的发 `null`）、重读工具定义发已存的工具列表、保存失败的原文表一动就不显示、转成上下文文件要项目里有 `AGENTS.md`（`convertGate`、`convertPatch`）、待换段条的字段名、换模型的补丁、界面数据的新键、快照多带的几项；流式文本按 `kind` 分开、`text` 回复要不要重画（`textShown`）、消息变条目按数组缓存（`itemsOf`，同一数组 `base` 不同就重算）、`toItems` 带 `base` 等于整段里 seq 不小于 `base` 的条目、`applyMessages` 和逐条 `applyMessage` 对拍、预览（`alignPreview` 去开头的工具结果、`pushPreview` 只收接得上的且不原地改）、`tailLines`、`charCount`、`firstTextLine` 和原实现逐一对拍、`tauAll` 收到结束行就返回、watch 推来的消息并进缓存（重复、跳号、换段）、末尾几条的推送并进；吐字的节奏（平稳的小块、成批到、收尾追平、一次来一大块）和 `latestSeq`；Markdown（GFM、原始 HTML 转义、链接和图片的过滤、代码块）；通知（谁刚进入待你看、该不该弹、正文、标题）；`notify` 键 |
 
 ## 坑点
 

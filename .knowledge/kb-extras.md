@@ -196,7 +196,7 @@
 
 - 数和列：投影的 `self.jobs`（编号、命令、已跑多久，在结束的带 `stopping`）。`tx ps` 写任务数，`tx jobs` 列任务和输出文件。
 - 读输出：`~/.tau/extras/shell/<进程 ID>.<createdAt>/<n>.log`，退出码在旁边的 `<n>.exit`；`createdAt` 是 `now − self.age`（[kb-tools 的任务文件和判定](kb-tools.md#任务文件和判定)）。界面的桥按字节偏移读它（[kb-gui](kb-gui.md#post-接口)）。
-- 认通知和任务的结果：看段里消息的 `tau`，不解析文字。通知的 `tau.jobs` 每项带 `n`、`command`、`outcome`，有退出码时带 `code`、`ms`；工具结果的 `tau.job` 是 `{ n, state }`，`running` 是放了手，`ended` 是等到了结束。
+- 认通知和任务的结果：看段里消息的 `tau`，不解析文字。通知的 `tau.jobs` 每项带 `n`、`command`、`outcome`，有退出码时带 `code`、`ms`；工具结果的 `tau.job` 是 `{ n, state, own? }`，`running` 是放了手（或 `job_wait` 没等到），`ended` 是这个结果结束了任务。带 `own` 的是启动任务的那次 `bash` 自己的结果；`job_wait`、`job_stop` 的结果不带。要找启动任务 n 的调用，找带 `own` 的那条，不要取“最早带这个号的”：换段以后启动它的调用不在当前段里。
 - 等：`tx wait` 和 `tx result` 把还有任务当没结束（见上面 `wait` 的结束判断）。
 - 结束：`tx job-stop`，或者协议的 `job_stop`。`stop_process` 和 `tx stop` 只停这一轮，不结束任务。
 

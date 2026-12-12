@@ -409,7 +409,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
   - `at` 是这封信的正文（不含头）在消息文本里的起止位置，按 UTF-16 算。消息文本：`content` 是字符串时就是它，是数组时是第一个文本块。
   - `after` 是 [D25](kb-decisions.md#d25-上一轮没有正常结束时下一条消息加说明) 那句说明对应的上一轮结束原因，只在加了说明的那条消息上有。说明在正文里，不在任何一封信的 `at` 里。
   - `handoff: true` 只在换段后新段的第一条上。
-- 工具结果：`decide` 补的带 `tau: { filled: "interrupted" | "skipped" }`，对应 `INTERRUPTED` 和 `SKIPPED`；`filled` 是可选的。和任务有关的结果带 `job: { n, state: "running" | "ended" }`（规则 1、2、3）。别的真实的工具结果没有 `tau`。
+- 工具结果：`decide` 补的带 `tau: { filled: "interrupted" | "skipped" }`，对应 `INTERRUPTED` 和 `SKIPPED`；`filled` 是可选的。和任务有关的结果带 `job: { n, state: "running" | "ended", own?: true }`（规则 1、2、3）。`own` 只有启动这个任务的那次 `bash` 自己的结果带：n 就是这次副作用的编号、调用又解析成 `bash`。`job_wait`、`job_stop` 接住任务的结果不带。别的真实的工具结果没有 `tau`。
 - 文本被 `clip` 截过（消息文本不再以渲染出的正文开头）：这条消息的 `at`、`brief`、`note` 全部去掉，别的字段（含 `users`）照留。`userMessage` 统一做这个检查。
 - 换段：带过去的消息，它们的信带着 `at` 平移到新段第一条的文本里，仍然截得出原文。带过去的消息原来的 `after` 不带：说明的文字照旧在正文里，不属于任何一封信。没有文本的消息不占位，它的信没有 `at`。
 - `buildContext` 发请求前去掉 `tau`，给模型看的文字一个字不变。`messageBytes` 只数内容，用量估算不受影响。
@@ -593,7 +593,7 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 - 输入 `{ kind: "jobResult"; job: n; log; outcome }`：执行器看着的任务结束了。`outcome` 是 `{ status: "exited"; code; ms; tail }`、`{ status: "stopped"; ms; tail }` 或 `{ status: "lost" }`（没留下退出码）。`log` 是输出文件的路径，`tail` 是输出的最后几行，`ms` 是命令实际跑了多久，都由执行器按磁盘上的事实给。`decide` 不信执行器给的长度：进状态之前，`tail` 只留最后 `NOTICE_TAIL_MAX_BYTES`（4 KiB），`log` 截到 `NOTICE_LOG_MAX_BYTES`（400）。
 - 输入 `{ kind: "jobStop"; job: n }`：要结束一个任务。和 `stop` 一样进信箱，所以请求不会丢。
 - `toolResult` 的 `ok` 结果多一个可选键 `job`：`{ n, state: "running", seen }` 或 `{ n, state: "ended" }`。它和 `calls` 一样由执行器原样带上，`decide` 核对以后才认。
-- 段里消息的 `tau`：通知是用户消息，`tau` 是 `{ letters: [], jobs: [{ n, command, outcome, code?, ms? }] }`（`command` 是截过的命令原文；`code` 只有 `exited` 有，`lost` 没有 `ms`）；工具结果的 `tau` 多一个可选键 `job: { n, state }`，`filled` 改成可选。上层靠这两个键认任务和通知，不解析文字。
+- 段里消息的 `tau`：通知是用户消息，`tau` 是 `{ letters: [], jobs: [{ n, command, outcome, code?, ms? }] }`（`command` 是截过的命令原文；`code` 只有 `exited` 有，`lost` 没有 `ms`）；工具结果的 `tau` 多一个可选键 `job: { n, state, own? }`，`filled` 改成可选。上层靠这两个键认任务和通知，靠 `own` 认哪条调用启动了任务，不解析文字。
 - 投影：`self.jobs`、不处于 `idle` 的阶段的 `n`，见[投影与命令](#投影与命令)。
 
 `decide` 的规则：
