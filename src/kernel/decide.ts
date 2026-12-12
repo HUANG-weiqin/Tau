@@ -357,15 +357,17 @@ function trackJob(d: Draft, turn: Turn, call: ToolCall, n: number, job: JobRepor
   const known = jobs.some((j) => j.n === job.n);
   const queued = (turn.notices ?? []).some((x) => x.n === job.n);
   if (job.state === "running") {
+    const own = !known && job.n === n && isBash(d, call);
     if (known) setJobs(d, jobs.map((j) => (j.n === job.n ? { ...j, seen: job.seen } : j)));
-    else if (job.n === n && isBash(d, call)) setJobs(d, [...jobs, { n, command: commandOf(d, call), startedAt: d.p.since ?? d.env.now, seen: job.seen }]);
+    else if (own) setJobs(d, [...jobs, { n, command: commandOf(d, call), startedAt: d.p.since ?? d.env.now, seen: job.seen }]);
     else return { turn };
-    return { turn, tau: { job: { n: job.n, state: "running" } } };
+    return { turn, tau: { job: { n: job.n, state: "running", ...(own ? { own: true as const } : {}) } } };
   }
   setJobs(d, jobs.filter((j) => j.n !== job.n));
   const { notices, ...bare } = turn;
   const left = (notices ?? []).filter((x) => x.n !== job.n);
-  return { turn: left.length === 0 ? bare : { ...bare, notices: left }, ...(known || queued || (job.n === n && isBash(d, call)) ? { tau: { job: { n: job.n, state: "ended" as const } } } : {}) };
+  const own = job.n === n && isBash(d, call);
+  return { turn: left.length === 0 ? bare : { ...bare, notices: left }, ...(known || queued || own ? { tau: { job: { n: job.n, state: "ended" as const, ...(own ? { own: true as const } : {}) } } } : {}) };
 }
 
 /**
@@ -484,7 +486,7 @@ function endTurn(d: Draft, turn: Turn, ended: Ended): void {
     if (interrupted && isBash(d, c)) {
       const n = d.p.lastEffect;
       setJobs(d, [...(d.p.jobs ?? []).filter((j) => j.n !== n), { n, command: commandOf(d, c), startedAt: d.p.since ?? d.env.now, seen: 0, ...(ended === "stopped" ? { stopping: true as const } : {}) }]);
-      push(d, toolResult(c, textContent(ended === "stopped" ? stoppedJob(n) : interruptedJob(n)), true, d.env.now, { filled: "interrupted", job: { n, state: "running" } }));
+      push(d, toolResult(c, textContent(ended === "stopped" ? stoppedJob(n) : interruptedJob(n)), true, d.env.now, { filled: "interrupted", job: { n, state: "running", own: true } }));
     } else push(d, toolResult(c, textContent(interrupted ? INTERRUPTED : SKIPPED), true, d.env.now, { filled: interrupted ? "interrupted" : "skipped" }));
   });
   // 最终回复在写通知和合并排队的信之前算（设计稿 5.3 规则 3）。

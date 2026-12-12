@@ -60,7 +60,7 @@ describe("规则 1：放手", () => {
     const n = releaseJob(w, "sleep 100");
     assert.deepEqual(jobsOf(w), [{ n, command: "sleep 100", startedAt: 1_000, seen: 5 }]);
     const result = current(w).find((m) => m.role === "toolResult")!;
-    assert.deepEqual(result.tau, { job: { n, state: "running" } });
+    assert.deepEqual(result.tau, { job: { n, state: "running", own: true } });
     assert.equal(w.p.phase.tag, "awaitingModel", "照旧走完工具结果的其余逻辑");
   });
 
@@ -236,7 +236,7 @@ describe("规则 3：等待被打断", () => {
     const [first, second] = current(w).filter((m) => m.role === "toolResult");
     assert.equal(textOf(first!), interruptedJob(n));
     assert.equal(textOf(first!), `等待被打断：服务重启了。命令可能还在运行，它现在是任务 ${n}。查明结果以后会通知你。`);
-    assert.deepEqual(first!.tau, { filled: "interrupted", job: { n, state: "running" } });
+    assert.deepEqual(first!.tau, { filled: "interrupted", job: { n, state: "running", own: true } });
     assert.equal(textOf(second!), SKIPPED);
     assert.deepEqual(second!.tau, { filled: "skipped" });
   });
@@ -675,7 +675,7 @@ describe("修正：停止和 endTurn", () => {
     const [first, second] = current(w).filter((m) => m.role === "toolResult");
     assert.equal(textOf(first!), stoppedJob(n));
     assert.equal(textOf(first!), `已停止。正在结束这条命令（任务 ${n}），结束以后会通知你。`);
-    assert.deepEqual(first!.tau, { filled: "interrupted", job: { n, state: "running" } });
+    assert.deepEqual(first!.tau, { filled: "interrupted", job: { n, state: "running", own: true } });
     assert.equal(textOf(second!), SKIPPED);
   });
 
@@ -843,7 +843,7 @@ describe("D117 事实：任务号和命令", () => {
     const n = w.p.lastEffect;
     const before = w.p.jobs;
     feed(w, toolJob(n, "退出码 0", ended(n)), env(2_000));
-    assert.deepEqual(current(w).find((m) => m.role === "toolResult")!.tau, { job: { n, state: "ended" } });
+    assert.deepEqual(current(w).find((m) => m.role === "toolResult")!.tau, { job: { n, state: "ended", own: true } });
     assert.equal(w.p.jobs, before);
     assert.ok(!("jobs" in w.p));
     assert.ok(!("notices" in turnOf(w)!));

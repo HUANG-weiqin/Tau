@@ -266,7 +266,7 @@ describe("bash 放手、job_wait、停止（真的工具）", { skip, timeout: 2
     assert.deepEqual(roles(svc.db, "p1"), ["user", "assistant+call", "toolResult", "assistant", "notice", "assistant"]);
     const msgs = messagesOf(svc.db, "p1");
     const result = msgs[2]!;
-    assert.deepEqual(result.role === "toolResult" ? result.tau?.job : undefined, { n: job.n, state: "running" });
+    assert.deepEqual(result.role === "toolResult" ? result.tau?.job : undefined, { n: job.n, state: "running", own: true });
     assert.match(textOfMsg(result as never), new RegExp(`\\[任务 ${job.n} 还在运行\\] 已经等了 1 秒。\\n输出文件：`));
     const note = msgs[4]!;
     assert.deepEqual(note.role === "user" ? note.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: job.n, command: "sleep 3; echo hi", outcome: "exited", code: 0 }]);

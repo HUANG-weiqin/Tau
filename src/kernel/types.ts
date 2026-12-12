@@ -40,7 +40,8 @@ export interface UserTau {
 /** `decide` 补的工具结果：被中断，或者未执行；`job` 是这个结果和任务有关（D117）。 */
 export interface ToolTau {
   filled?: "interrupted" | "skipped";
-  job?: { n: number; state: "running" | "ended" };
+  /** `own`：这个结果是启动任务 n 的那次 bash 调用自己的。 */
+  job?: { n: number; state: "running" | "ended"; own?: true };
 }
 
 /** 工作段里只有这三种消息。`tau` 是内核写的可选结构，旧消息没有。 */
