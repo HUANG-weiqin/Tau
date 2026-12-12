@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import * as files from "../../src/tools/files.ts";
 import { plain } from "../plain.ts";
-import { noted } from "../../src/tools/args.ts";
+import { noted } from "../../src/kernel/args.ts";
 import { MESSAGE_MAX_BYTES } from "../../src/kernel/derive.ts";
 import { checkImages, IMAGE_MAX_BYTES } from "../../src/images.ts";
 import { IMAGE_UNSUPPORTED } from "../../src/kernel/context.ts";

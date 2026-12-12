@@ -159,7 +159,7 @@ function abortOnStart(name: string): AbortSignal {
 describe("bash：跑完的命令", () => {
   test("echo 成功，退出码 0；四个任务文件都在，输出文件就是结果里的输出", async () => {
     const g = await go("echo hello");
-    assert.deepEqual({ text: g.text, isError: g.isError, job: g.job }, { text: "hello\n[退出码 0]", isError: false, job: undefined });
+    assert.deepEqual({ text: g.text, isError: g.isError, job: g.job }, { text: "hello\n[退出码 0]", isError: false, job: { n: g.ctx.n, state: "ended" } });
     const f = filesOf(g.ctx.n);
     assert.equal(readFileSync(f.log, "utf8"), "hello\n");
     assert.equal(readFileSync(f.exit, "utf8"), "0\n");
@@ -331,11 +331,11 @@ describe("bash：跑完的命令", () => {
     assert.equal(probe(shellDir, g.ctx.n).state, "exited");
   });
 
-  test("没留下退出码（包装脚本被杀）：结果是错误，带已有的输出，不带 job", async () => {
+  test("没留下退出码（包装脚本被杀）：结果是错误，带已有的输出，带 job ended", async () => {
     const g = await go("echo partial; kill -9 $$", 30);
     assert.equal(g.isError, true);
     assert.match(g.text, /^partial\n\[命令没有留下退出码：/);
-    assert.equal(g.job, undefined);
+    assert.deepEqual(g.job, { n: g.ctx.n, state: "ended" });
   });
 });
 
@@ -424,12 +424,12 @@ describe("bash：放手", () => {
     let released = 0;
     for (let i = 0; i < 12; i++) {
       const g = await go(`sleep 0.${40 + i * 5}; echo done${i}`, 1);
-      if (g.job === undefined) {
+      if (g.job?.state === "ended") {
         assert.deepEqual({ text: g.text, isError: g.isError }, { text: `done${i}\n[退出码 0]`, isError: false });
         assert.equal(probe(shellDir, g.ctx.n).state, "exited");
         normal++;
       } else {
-        assert.equal(g.job.state, "running");
+        assert.equal(g.job!.state, "running");
         assert.equal((await untilState(g, "exited")).state, "exited");
         assert.equal(readFileSync(logOf(g), "utf8"), `done${i}\n`);
         released++;
@@ -446,7 +446,7 @@ describe("bash：预览（D88）", () => {
     const one = async (): Promise<void> => {
       const chunks: Buffer[] = [];
       const g = await go(command, 1, undefined, { onData: (c) => chunks.push(c) });
-      const body = g.job === undefined ? g.text.slice(0, g.text.lastIndexOf("[退出码")) : g.text.slice(0, g.text.indexOf("[任务"));
+      const body = g.job?.state !== "running" ? g.text.slice(0, g.text.lastIndexOf("[退出码")) : g.text.slice(0, g.text.indexOf("[任务"));
       assert.equal(Buffer.concat(chunks).toString(), body);
       await untilState(g, "exited");
     };
@@ -564,7 +564,7 @@ describe("有信排队时催等的 bash", { timeout: 60_000 }, () => {
 
   test("一开始就催过：快命令照常返回，没有说明", async () => {
     const g = await hurryGo("echo hi", 60, AbortSignal.abort());
-    if (g.job) {
+    if (g.job?.state === "running") {
       // bash 启动卡住超过 1 秒：催的截止时间先到，放了手。
       assert.ok(g.text.includes(NOTE), g.text);
     } else {
@@ -743,7 +743,7 @@ describe("job_stop", { timeout: 120_000 }, () => {
     assert.deepEqual(r.job, { n: g.ctx.n, state: "ended" });
   });
 
-  test("不在 jobs 里、已经结束的：回它的退出码，不带 job", async () => {
+  test("不在 jobs 里、已经结束的：回它的退出码，job 带 ended", async () => {
     const g = await go("echo x; exit 6", 60);
     const r = await jobStop({ job: g.ctx.n }, new AbortController().signal, ctxOf());
     assert.deepEqual(plain(r), { text: `x\n[任务 ${g.ctx.n} 已结束，退出码 6]`, isError: true });

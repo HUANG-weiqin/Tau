@@ -1,4 +1,5 @@
 // start、decide、effectOf：纯函数（见 .knowledge/kb-kernel.md）。
+import { fixArgs } from "./args.ts";
 import { briefBlock, briefLines, BRIEF_FIXED_BYTES, BRIEF_MAX_BYTES } from "./brief.ts";
 import { CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNote, tailStart } from "./context.ts";
 import { BYTES_PER_TOKEN, briefOf, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, JOB_COMMAND_MAX_BYTES, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
@@ -24,6 +25,7 @@ export function start(id: ProcessId, preset: PresetSnapshot, env: Env, contextVi
 /**
  * 从源进程的当前段分叉出一个新进程（见 .knowledge/kb-kernel.md 的 fork）。`before` 是当前段里一条用户消息的段内序号：新进程的第 1 段是它前面的全部消息，阶段是没有结束原因的 idle。
  * 不带 `before` 时复制整个当前段和 idle 阶段，源进程必须是 idle。不合格就抛错。
+ * `lastEffect` 沿用源进程的：复制来的段里的任务号都不大于它，新进程自己的副作用编号都比它大，不会撞（D117）。
  * 带 `to` 是换角色：新进程的快照、记忆视图和上下文视图用 `to` 的，不用源进程的。新模型不收图片就把复制的图片换成说明；不用用量锚点估算，复制来的段要低于新预设的换段阈值，否则抛错。
  */
 export function fork(id: ProcessId, source: Process, segment: readonly Message[], before: number | undefined, now: Instant, to?: { preset: PresetSnapshot; memoryView: string; contextView?: string }): { process: Process; messages: Message[] } {
@@ -43,7 +45,7 @@ export function fork(id: ProcessId, source: Process, segment: readonly Message[]
   const preset = to?.preset ?? source.preset;
   if (to && !preset.input.includes("image")) messages = messages.map(withoutImages);
   const contextView = to ? to.contextView : source.segment.contextView;
-  const process: Process = { id, preset, createdAt: now, segment: { seq: 1, memoryView: to?.memoryView ?? source.segment.memoryView, ...(contextView ? { contextView } : {}) }, lastEffect: 0, phase, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: now };
+  const process: Process = { id, preset, createdAt: now, segment: { seq: 1, memoryView: to?.memoryView ?? source.segment.memoryView, ...(contextView ? { contextView } : {}) }, lastEffect: source.lastEffect, phase, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: now };
   if (to) {
     // 超过阈值时第一次调用就是交接调用，带着整段，换到小窗口会失败。
     const used = estimatedUsed(process, messages);
@@ -332,9 +334,11 @@ function setJobs(d: Draft, jobs: Job[]): void {
   d.p = jobs.length === 0 ? rest : { ...rest, jobs };
 }
 
-/** 调用参数里的命令，截到 `JOB_COMMAND_MAX_BYTES` 字节（含 `…`）；不是字符串就是空串。 */
-function commandOf(call: ToolCall): string {
-  const c = (call.arguments as Record<string, unknown>).command;
+/** 这次调用实际要跑的命令，和执行器用同一个函数、同样的输入（`fixArgs`）；参数不合格（命令不会启动）或没有字符串命令是空串。截到 `JOB_COMMAND_MAX_BYTES` 字节（含 `…`）。 */
+function commandOf(d: Draft, call: ToolCall): string {
+  const spec = findTool(d.p.preset, call.name);
+  const fixed = spec && fixArgs(spec, call, !d.p.preset.toolDefs.some((x) => x.name === spec.name));
+  const c = fixed && "args" in fixed ? fixed.args.command : undefined;
   const s = typeof c === "string" ? c : "";
   return utf8Bytes(s) <= JOB_COMMAND_MAX_BYTES ? s : `${briefOf(s, JOB_COMMAND_MAX_BYTES - utf8Bytes("…"))}…`;
 }
@@ -345,7 +349,7 @@ const isBash = (d: Draft, call: ToolCall): boolean => findTool(d.p.preset, call.
 /**
  * 工具结果带的任务事实（D117 规则 1、2）：执行器原样带来，这里核对以后才认。返回本轮（`notices` 可能变了）和要写进结果消息的 `tau.job`。
  * `running`：已在 `jobs` 里只更新 `seen`；否则要 `job.n` 就是这次副作用的编号、调用又是 `bash`，才加进 `jobs`；别的不认。
- * `ended`：从 `jobs` 和 `turn.notices` 里拿掉；`tau.job` 在它原来在其中任何一处时写。
+ * `ended`：从 `jobs` 和 `turn.notices` 里拿掉；`tau.job` 在它原来在其中任何一处时写，或者 n 就是这次的编号、调用又是 `bash`（等到结束的命令）。
  */
 function trackJob(d: Draft, turn: Turn, call: ToolCall, n: number, job: JobReport | undefined): { turn: Turn; tau?: ToolTau } {
   if (job === undefined) return { turn };
@@ -354,14 +358,14 @@ function trackJob(d: Draft, turn: Turn, call: ToolCall, n: number, job: JobRepor
   const queued = (turn.notices ?? []).some((x) => x.n === job.n);
   if (job.state === "running") {
     if (known) setJobs(d, jobs.map((j) => (j.n === job.n ? { ...j, seen: job.seen } : j)));
-    else if (job.n === n && isBash(d, call)) setJobs(d, [...jobs, { n, command: commandOf(call), startedAt: d.p.since ?? d.env.now, seen: job.seen }]);
+    else if (job.n === n && isBash(d, call)) setJobs(d, [...jobs, { n, command: commandOf(d, call), startedAt: d.p.since ?? d.env.now, seen: job.seen }]);
     else return { turn };
     return { turn, tau: { job: { n: job.n, state: "running" } } };
   }
   setJobs(d, jobs.filter((j) => j.n !== job.n));
   const { notices, ...bare } = turn;
   const left = (notices ?? []).filter((x) => x.n !== job.n);
-  return { turn: left.length === 0 ? bare : { ...bare, notices: left }, ...(known || queued ? { tau: { job: { n: job.n, state: "ended" as const } } } : {}) };
+  return { turn: left.length === 0 ? bare : { ...bare, notices: left }, ...(known || queued || (job.n === n && isBash(d, call)) ? { tau: { job: { n: job.n, state: "ended" as const } } } : {}) };
 }
 
 /**
@@ -400,7 +404,7 @@ function onJobResult(d: Draft, input: Extract<Input, { kind: "jobResult" }>): vo
  * 会读到才附输出，k 个通知的输出合计不超过 `NOTICES_TAIL_BYTES`；不会读到的（停下的进程）只写结论、命令和文件，免得堆在段末撑大换段。
  */
 function pushNotices(d: Draft, notices: readonly Notice[], read: boolean): void {
-  const jobs = notices.map((x) => ({ n: x.n, outcome: x.outcome.status, ...(x.outcome.status === "exited" ? { code: x.outcome.code } : {}), ...(x.outcome.status === "lost" ? {} : { ms: x.outcome.ms }) }));
+  const jobs = notices.map((x) => ({ n: x.n, command: x.command, outcome: x.outcome.status, ...(x.outcome.status === "exited" ? { code: x.outcome.code } : {}), ...(x.outcome.status === "lost" ? {} : { ms: x.outcome.ms }) }));
   const cap = read ? Math.min(NOTICE_TAIL_MAX_BYTES, Math.floor(NOTICES_TAIL_BYTES / notices.length)) : 0;
   push(d, userMessage(notices.map((x) => noticeText(x, cap)).join("\n\n"), [], false, d.env.now, { letters: [], jobs }));
 }
@@ -479,7 +483,7 @@ function endTurn(d: Draft, turn: Turn, ended: Ended): void {
     const interrupted = waiting && i === 0;
     if (interrupted && isBash(d, c)) {
       const n = d.p.lastEffect;
-      setJobs(d, [...(d.p.jobs ?? []).filter((j) => j.n !== n), { n, command: commandOf(c), startedAt: d.p.since ?? d.env.now, seen: 0, ...(ended === "stopped" ? { stopping: true as const } : {}) }]);
+      setJobs(d, [...(d.p.jobs ?? []).filter((j) => j.n !== n), { n, command: commandOf(d, c), startedAt: d.p.since ?? d.env.now, seen: 0, ...(ended === "stopped" ? { stopping: true as const } : {}) }]);
       push(d, toolResult(c, textContent(ended === "stopped" ? stoppedJob(n) : interruptedJob(n)), true, d.env.now, { filled: "interrupted", job: { n, state: "running" } }));
     } else push(d, toolResult(c, textContent(interrupted ? INTERRUPTED : SKIPPED), true, d.env.now, { filled: interrupted ? "interrupted" : "skipped" }));
   });

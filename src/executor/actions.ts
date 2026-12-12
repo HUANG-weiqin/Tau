@@ -9,7 +9,7 @@ import { findTool, renamed, unknownTool } from "../kernel/tools.ts";
 import { textContent } from "../kernel/types.ts";
 import type { ProcessId } from "../kernel/types.ts";
 import { resolveImages } from "../store/blobs.ts";
-import { fixArgs, noted } from "../tools/args.ts";
+import { fixArgs, noted } from "../kernel/args.ts";
 import { bash, jobStop, jobWait } from "../tools/bash.ts";
 import type { BashContext, JobContext } from "../tools/bash.ts";
 import { edit, read, write } from "../tools/files.ts";

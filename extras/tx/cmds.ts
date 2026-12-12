@@ -431,7 +431,7 @@ async function jobs(argv: string[], c: Ctx): Promise<number> {
   return 0;
 }
 
-/** 要求结束一个任务。死讯作为通知回到进程，不叫醒它（它停着就停着）。 */
+/** 要求结束一个任务。死讯作为通知回到进程。空闲、上一轮正常结束或还没跑过的进程会被叫醒；上一轮被停止、步数用完或出错的只记下通知，不叫醒。 */
 async function jobStop(argv: string[], c: Ctx): Promise<number> {
   const [rawProc, rawJob, ...extra] = parse(argv, {}).rest;
   if (rawProc === undefined || rawJob === undefined || extra.length > 0) throw usage("tx job-stop 要进程和任务号：tx job-stop <进程> <任务号>。任务号用 tx jobs 看。");

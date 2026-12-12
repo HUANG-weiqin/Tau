@@ -145,7 +145,8 @@ function assertNotice(m: Message, n: number, outcome: "stopped" | "lost" | "exit
   assert.equal(m.role, "user");
   const jobs = m.role === "user" ? m.tau?.jobs : undefined;
   assert.equal(jobs?.length, 1);
-  const { ms, ...rest } = jobs![0]!;
+  const { ms, command, ...rest } = jobs![0]!;
+  assert.ok(typeof command === "string" && command.includes("started.txt"), `command：${String(command)}`);
   assert.deepEqual(rest, outcome === "exited" ? { n, outcome, code: 0 } : { n, outcome });
   if (outcome !== "lost") assert.ok(typeof ms === "number" && ms >= 0, `ms：${String(ms)}`);
   else assert.equal(ms, undefined);

@@ -59,13 +59,13 @@ test("新进程记录的每个字段", () => {
     preset: w.p.preset,
     createdAt: 777,
     segment: { seq: 1, memoryView: "记忆：甲" },
-    lastEffect: 0,
+    lastEffect: 3,
     phase: { tag: "idle" },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     since: 777,
   });
   assert.equal("parent" in p, false);
-  assert.ok(w.p.usage.input > 0 && w.p.lastEffect === 3, "源进程有用量和编号，新进程都不继承");
+  assert.ok(w.p.usage.input > 0 && w.p.lastEffect === 3, "用量不继承；lastEffect 沿用源进程的，抄来的任务号不会和新进程的编号撞");
 });
 
 test("源进程换过段：只复制当前段，新进程是第 1 段，不带旧段", () => {
@@ -113,7 +113,7 @@ test("反例：在安全点并入的信之前切，前缀以工具结果结尾�
   assertInvariants(f.p, f.segments.get(1)!);
   feed(f, userInput("接着"), env(1));
   assert.equal(f.p.phase.tag, "awaitingModel");
-  assert.deepEqual(effectOf(f.p, current(f)), { kind: "callModel", n: 1, purpose: "turn" });
+  assert.deepEqual(effectOf(f.p, current(f)), { kind: "callModel", n: r.process.lastEffect + 1, purpose: "turn" });
   assert.deepEqual(current(f).map((m) => m.role), ["user", "assistant", "toolResult", "toolResult", "user"]);
   assert.equal(textOf(current(f).at(-1)!), "接着");
 });

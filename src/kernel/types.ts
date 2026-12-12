@@ -34,7 +34,7 @@ export interface UserTau {
   /** 快到换段阈值的提醒（D113）：每段最多一条，不是第一条。 */
   near?: true;
   /** 任务的结果通知（D117）：这条用户消息不是信，`letters` 是空的。`code` 只有 `exited` 才有。 */
-  jobs?: { n: number; outcome: JobOutcome["status"]; code?: number; ms?: number }[];
+  jobs?: { n: number; command: string; outcome: JobOutcome["status"]; code?: number; ms?: number }[];
 }
 
 /** `decide` 补的工具结果：被中断，或者未执行；`job` 是这个结果和任务有关（D117）。 */

@@ -111,12 +111,13 @@ test("awaitingTool：已有结果后用量到阈值，就不该再等下一个�
   assertInvariants(p, [user("u"), assistant({ usage: full, calls: [call("c1"), call("c2")] })]);
 });
 
-test("idle：ended 缺省表示这个进程自己还没跑过一轮；fork 出来的进程可以带复制的段，lastEffect 为 0", () => {
+test("idle：ended 缺省表示这个进程自己还没跑过一轮；fork 出来的进程可以带复制的段，lastEffect 沿用源进程的", () => {
   const fresh = world().p;
-  broken({ ...fresh, lastEffect: 3 }, [], /还没跑过一轮，lastEffect 却是 3/);
+  assertInvariants({ ...fresh, lastEffect: 3 }, [user("u")]); // fork 带 before：lastEffect 沿用源进程的
   assertInvariants(fresh, [user("u")]); // fork 带 before：复制的前缀
   broken({ ...fresh, segment: { seq: 2, memoryView: "" } }, [], /还没跑过一轮，段号却是 2/);
-  assertInvariants({ ...fresh, phase: { tag: "idle", ended: "done" } }, [user("u")]); // fork 不带 before：复制的结束原因
+  assertInvariants({ ...fresh, lastEffect: 3, phase: { tag: "idle", ended: "done" } }, [user("u")]); // fork 不带 before：复制的结束原因，lastEffect 也沿用源进程的
+  broken({ ...fresh, phase: { tag: "idle", ended: "done" } }, [user("u")], /lastEffect 却是 0/); // 有结束原因就跑过至少一个副作用
   broken({ ...fresh, segment: { seq: 2, memoryView: "" }, phase: { tag: "idle", ended: "done" } }, [user("u")], /lastEffect 却是 0/);
   broken({ ...fresh, lastEffect: 1, phase: { tag: "idle", ended: "done" } }, [], /工作段却是空的/);
   broken({ ...fresh, lastEffect: 1, phase: { tag: "idle", ended: "nope" as "done" } }, [user("u")], /未知的结束原因/);

@@ -4,7 +4,7 @@
 /** @typedef {import("./types.js").Message} Message */
 /** @typedef {import("./types.js").Ended} Ended */
 /** @typedef {import("./types.js").PhaseView} PhaseView */
-import { heldJob, noticeJobs } from "./jobs.js";
+import { noticeJobs, resultJob } from "./jobs.js";
 import { plainFirstLine } from "./plain.js";
 
 /** 新段第一条消息的开头和带过来的用户消息前的一行（`src/kernel/context.ts`）：只用来切出交接说明和带过来的消息。 */
@@ -186,7 +186,7 @@ export function summarizeCall(name, args) {
 /** @param {import("./types.js").ToolResultMessage} m @param {number} seq @returns {CallResult} */
 function resultOf(m, seq) {
   const text = textOf(m.content);
-  const job = heldJob(m);
+  const job = resultJob(m);
   return { seq, ts: m.timestamp, text, summary: clipText(firstTextLine(text), 100), images: imagesOf(m.content), isError: m.isError, filled: m.tau?.filled ?? null, ...(job === null ? {} : { job }) };
 }
 

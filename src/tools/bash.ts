@@ -272,8 +272,9 @@ export async function bash(args: { command: string; timeout?: number }, workdir:
   push(size); // 轮询以后写的那几行，补到结果读到的位置
   const note = cut ? cutNote("输出共", size, log) : "";
   if (w.end === "ended") {
-    if (w.state.state === "exited") return { content: textContent(clip(`${body}${lineEnd(body)}${note}[退出码 ${w.state.code}]`)), isError: w.state.code !== 0 };
-    return fail(clip(`${body}${lineEnd(body)}${note}[命令${LOST_TEXT}]`));
+    const job = { n, state: "ended" as const };
+    if (w.state.state === "exited") return { content: textContent(clip(`${body}${lineEnd(body)}${note}[退出码 ${w.state.code}]`)), isError: w.state.code !== 0, job };
+    return { ...fail(clip(`${body}${lineEnd(body)}${note}[命令${LOST_TEXT}]`)), job };
   }
   const text = `${body}${lineEnd(body)}${w.end === "hurry" ? HURRY_NOTE : ""}[任务 ${n} 还在运行] 已经等了 ${Math.round((Date.now() - t0) / 1000)} 秒。\n输出文件：${winPath(log)}\n结束时会通知你。要现在等它：job_wait，job 填 ${n}。要结束它：job_stop。`;
   return { content: textContent(clip(text)), isError: false, job: { n, state: "running", seen: size } };

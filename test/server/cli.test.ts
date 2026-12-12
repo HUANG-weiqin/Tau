@@ -407,7 +407,7 @@ test("self 显示上下文用量、时间和运行中的兄弟进程；tau ps �
   // 自己的阶段：self 在事务里执行，所以总是“等工具结果”。兄弟进程：另一个还在等模型。
   assert.match(text, /^阶段：等工具结果，本轮第 1 步，排队消息 0 条$/m);
   assert.deepEqual(siblings, [[busyId, "等模型回复，本轮第 1 步，排队消息 0 条"]]);
-  assert.deepEqual(mine.siblings.map((s) => [s.id, s.phase]), [[busyId, { tag: "awaitingModel", purpose: "turn", steps: 1, queued: 0 }]]);
+  assert.deepEqual(mine.siblings.map((s) => [s.id, s.phase]), [[busyId, { tag: "awaitingModel", purpose: "turn", steps: 1, queued: 0, n: 1 }]]);
   assert.deepEqual(theirs.siblings.map((s) => s.id), [lookerId]);
 
   // self 的文字和 ps 的投影一致。

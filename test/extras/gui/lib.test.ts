@@ -17,7 +17,7 @@ import { firstLine, lastReply, notifyText, shouldNotify, tabTitle, trackResults,
 import { applyTheme } from "../../../extras/gui/web/lib/theme.js";
 import { buildSession, EFFECT, EFFECT_TEXT, hasStructural, isStructural, needsInspect, pendingOf, pendingText, receiptNote, reloadFields, sessionInfo, shownErr } from "../../../extras/gui/web/lib/session.js";
 import { reconfigure as apiReconfigure, inspect as apiInspect, jobList, jobRead, jobStop, tauAll, tauCommand } from "../../../extras/gui/web/api.js";
-import { heldJob, jobsCreatedAt, noticeJobs } from "../../../extras/gui/web/lib/jobs.js";
+import { jobsCreatedAt, noticeJobs, resultJob, waitingJob } from "../../../extras/gui/web/lib/jobs.js";
 
 type Self = import("../../../extras/gui/web/lib/types.js").Self;
 type Msg = import("../../../extras/gui/web/lib/types.js").Message;
@@ -359,7 +359,7 @@ test("messages: 任务的结束通知（D117）靠 tau.jobs 认，不解析文�
 
 test("jobs: 认任务的通知和放手的结果只看 tau 结构，不看文字；换段第一条不是通知", () => {
   const text = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:\\x\\7.log";
-  const jobs = [{ n: 7, outcome: "exited", code: 0, ms: 3000 }];
+  const jobs = [{ n: 7, command: "sleep 3", outcome: "exited", code: 0, ms: 3000 }];
   const notice = { role: "user", content: text, timestamp: 1, tau: { letters: [], jobs } } as any;
   assert.deepEqual(noticeJobs(notice), jobs);
   assert.equal(noticeJobs({ ...notice, tau: undefined }), null, "文字一样、没有 tau.jobs：不是通知");
@@ -367,12 +367,12 @@ test("jobs: 认任务的通知和放手的结果只看 tau 结构，不看文字
   assert.equal(noticeJobs({ ...notice, tau: { letters: [{ from: U, hops: 0 }] } }), null);
   assert.equal(noticeJobs({ role: "assistant", content: [], timestamp: 1 } as any), null);
   const held = { ...result("c", "[任务 3 还在运行] 已经等了 60 秒。"), tau: { job: { n: 3, state: "running" } } } as any;
-  assert.deepEqual(heldJob(held), { n: 3, state: "running" });
-  assert.deepEqual(heldJob({ ...held, tau: { job: { n: 3, state: "ended" } } }), { n: 3, state: "ended" });
-  assert.equal(heldJob(result("c", "[任务 3 还在运行] 已经等了 60 秒。")), null, "只有文字：不认");
-  assert.equal(heldJob({ ...held, tau: { job: { n: "3", state: "running" } } }), null);
-  assert.equal(heldJob({ ...held, tau: { job: { n: 3, state: "weird" } } }), null);
-  assert.equal(heldJob({ ...held, role: "user" }), null);
+  assert.deepEqual(resultJob(held), { n: 3, state: "running" });
+  assert.deepEqual(resultJob({ ...held, tau: { job: { n: 3, state: "ended" } } }), { n: 3, state: "ended" });
+  assert.equal(resultJob(result("c", "[任务 3 还在运行] 已经等了 60 秒。")), null, "只有文字：不认");
+  assert.equal(resultJob({ ...held, tau: { job: { n: "3", state: "running" } } }), null);
+  assert.equal(resultJob({ ...held, tau: { job: { n: 3, state: "weird" } } }), null);
+  assert.equal(resultJob({ ...held, role: "user" }), null);
   // 放手的结果：工具调用的结果里带 job，给界面把调用和任务连起来。
   const items = toItems([asst([call("c", "bash", { command: "sleep 99", timeout: 0 })]), held] as any);
   const r = (items[0] as any).calls[0].result;
@@ -2228,4 +2228,13 @@ test("预设表: 改预设——工作目录清空就是通用预设（发 null�
   // 中文库名能存能改。
   assert.deepEqual(buildUpdate(orig, "p", { ...base, memory: "我的-库" }), { ok: true, patch: { memory: "我的-库" } });
   assert.equal(buildUpdate(orig, "p", { ...base, memory: "有 空格" }).ok, false);
+});
+
+test("jobs: waitingJob：等工具时给当前副作用的编号（投影阶段的 n），别的阶段和没有 n 时 null", () => {
+  const tool = (n?: number) => ({ phase: { tag: "awaitingTool", steps: 1, queued: 0, ...(n === undefined ? {} : { n }) } });
+  assert.equal(waitingJob(tool(9)), 9);
+  assert.equal(waitingJob(tool()), null, "旧服务没有 n");
+  assert.equal(waitingJob({ phase: { tag: "awaitingModel", steps: 1, queued: 0, n: 9 } }), null);
+  assert.equal(waitingJob({ phase: { tag: "idle" } }), null);
+  assert.equal(waitingJob(null), null);
 });

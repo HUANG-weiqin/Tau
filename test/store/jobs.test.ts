@@ -115,7 +115,7 @@ test("2. exited：信箱里一条 jobResult，wake 被调，处理后任务没�
   const notes = jobMessages(r.db, "p1");
   assert.equal(notes.length, 1);
   assert.match(JSON.stringify(notes[0]), /任务 2 结束：退出码 3/);
-  assert.deepEqual(notes[0]?.role === "user" && notes[0].tau?.jobs, [{ n: 2, outcome: "exited", code: 3, ms: 5000 }]);
+  assert.deepEqual(notes[0]?.role === "user" && notes[0].tau?.jobs, [{ n: 2, command: "exit 3", outcome: "exited", code: 3, ms: 5000 }]);
   r.exec.watch(after); // 记录里没有了：表里的条目删掉
   r.exec.tick();
   assert.equal(r.wakes(), 1);

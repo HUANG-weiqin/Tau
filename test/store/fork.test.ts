@@ -60,7 +60,7 @@ test("fork 不带 before：新进程和复制的消息写进库，源进程不�
   const h = forkProcess(db, memory, "b", "a", undefined, 500);
   const p = loadProcess(db, "b")!;
   assert.deepEqual(p, h.process);
-  assert.deepEqual(p, { id: "b", preset: src.preset, createdAt: 500, segment: { seq: 1, memoryView: src.segment.memoryView }, lastEffect: 0, phase: { tag: "idle", ended: "done" }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: 500 });
+  assert.deepEqual(p, { id: "b", preset: src.preset, createdAt: 500, segment: { seq: 1, memoryView: src.segment.memoryView }, lastEffect: src.lastEffect, phase: { tag: "idle", ended: "done" }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: 500 });
   assert.deepEqual(loadSegment(db, p), seg);
   assert.deepEqual(h.segment, seg);
   assert.deepEqual(loadProcess(db, "a"), src);
@@ -86,7 +86,7 @@ test("fork 带 before：前缀，idle 不带结束原因；之后 send 一封信
   send(db, "b", userLetter("改问"));
   drain(db);
   assert.deepEqual(loadSegment(db, loadProcess(db, "b")!).map((m: Message) => m.role), ["user", "assistant", "user"]);
-  assert.deepEqual(effectRows(db), [{ id: "b", n: 1, status: "pending" }]);
+  assert.deepEqual(effectRows(db), [{ id: "b", n: loadProcess(db, "a")!.lastEffect + 1, status: "pending" }]);
   assertStoreInvariants(db);
   assert.deepEqual(loadSegment(db, loadProcess(db, "a")!), seg);
 });
@@ -184,7 +184,7 @@ test("fork 带预设：快照和记忆视图来自新预设，复制的消息不
   assert.deepEqual(p.preset, target);
   assert.equal(p.segment.memoryView, "k: 新预设的记忆");
   assert.deepEqual(loadSegment(db, p), seg);
-  assert.deepEqual({ ...p, preset: null, segment: null }, { id: "b", preset: null, createdAt: 500, segment: null, lastEffect: 0, phase: { tag: "idle", ended: "done" }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: 500 });
+  assert.deepEqual({ ...p, preset: null, segment: null }, { id: "b", preset: null, createdAt: 500, segment: null, lastEffect: loadProcess(db, "a")!.lastEffect, phase: { tag: "idle", ended: "done" }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, since: 500 });
   assert.equal(mailbox(db).length, 0);
   assert.deepEqual(effectRows(db), []);
   assertStoreInvariants(db);

@@ -7,8 +7,9 @@ import type { Ended, Instant, Message, Process, ProcessId, Purpose, Usage } from
 
 export type PhaseView =
   | { tag: "idle"; ended?: Ended }
-  | { tag: "awaitingModel"; purpose: Purpose; steps: number; queued: number }
-  | { tag: "awaitingTool"; steps: number; queued: number };
+  // `n`：当前在等的副作用的编号，和 `watch` 的 `text` 事件里的 `n` 是同一个；等的是 `bash` 时它就是这条命令的任务号（D117）。写成可选键，因为契约只加可选键；`observe` 总是给。
+  | { tag: "awaitingModel"; purpose: Purpose; steps: number; queued: number; n?: number }
+  | { tag: "awaitingTool"; steps: number; queued: number; n?: number };
 
 export interface ProcessView {
   id: ProcessId;
@@ -94,9 +95,9 @@ function phaseView(p: Process): PhaseView {
       // 出错的原因截短，和 `self` 的文字、回信的头一样（设计稿第 4 节）。
       return phase.ended === undefined ? { tag: "idle" } : { tag: "idle", ended: typeof phase.ended === "object" ? { error: endedReason(phase.ended.error) } : phase.ended };
     case "awaitingModel":
-      return { tag: "awaitingModel", purpose: phase.purpose, steps: phase.turn.steps, queued: phase.turn.queued.length };
+      return { tag: "awaitingModel", purpose: phase.purpose, steps: phase.turn.steps, queued: phase.turn.queued.length, n: p.lastEffect };
     case "awaitingTool":
-      return { tag: "awaitingTool", steps: phase.turn.steps, queued: phase.turn.queued.length };
+      return { tag: "awaitingTool", steps: phase.turn.steps, queued: phase.turn.queued.length, n: p.lastEffect };
     default:
       return unreachable(phase);
   }

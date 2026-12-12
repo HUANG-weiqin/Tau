@@ -359,7 +359,7 @@ test("bash 等到一半硬杀服务：命令活过服务，重启以后成了任
   assert.equal(text(result), interruptedJob(jobs.n));
   const notes = await notice();
   assert.equal(notes.length, 1, "每个任务恰好汇报一次");
-  assert.deepEqual(notes[0]!.role === "user" ? notes[0]!.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: jobs.n, outcome: "exited", code: 3 }]);
+  assert.deepEqual(notes[0]!.role === "user" ? notes[0]!.tau?.jobs?.map(({ ms: _ms, command, ...j }) => (assert.match(command, /sleep 8\.\d+/), j)) : undefined, [{ n: jobs.n, outcome: "exited", code: 3 }]);
   assert.match(text(notes[0]!), new RegExp(`^（任务 ${jobs.n} 结束：退出码 3，`));
   assert.equal(existsSync(join(work, "finished.txt")), true, "命令是跑完的，不是被杀的");
   const inspected = (await exchange(pipe, { op: "inspect", process: id }))!.find((r) => r.type === "process");

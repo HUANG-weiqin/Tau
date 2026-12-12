@@ -183,19 +183,10 @@ function clipMid(s: string, max: number): string {
   return `${takeBytes(s, half)} … ${[...takeBytes([...s].reverse().join(""), half)].reverse().join("")}`;
 }
 
-/** 通知里命令的取法：结构里没有命令，只在文字里：这个任务那一段的 `命令：` 到下一行 `输出文件：` 之间。找不到（文字被截过）返回空串。 */
-function jobCommand(text: string, n: unknown): string {
-  const head = text.indexOf(`（任务 ${String(n)} `);
-  const from = head < 0 ? -1 : text.indexOf("\n命令：", head);
-  if (from < 0) return "";
-  const to = text.indexOf("\n输出文件：", from);
-  return squash(text.slice(from + 4, to < 0 ? undefined : to));
-}
-
-/** 一个任务通知的一行。结论和退出码取自 `tau.jobs`；固定的样板句（“没有留下退出码：运行它的 shell……”）不进简略视图，占地方又没有信息。 */
-function jobLine(j: any, text: string): string {
+/** 一个任务通知的一行。结论和退出码和命令取自 `tau.jobs`；固定的样板句（“没有留下退出码：运行它的 shell……”）不进简略视图，占地方又没有信息。 */
+function jobLine(j: any): string {
   const what = j?.outcome === "exited" ? `结束，退出码 ${String(j.code)}` : j?.outcome === "stopped" ? "被结束" : "没留下退出码";
-  const cmd = jobCommand(text, j?.n);
+  const cmd = typeof j?.command === "string" ? squash(j.command) : "";
   return `任务 ${String(j?.n)} ${what}${cmd === "" ? "" : `：${cmd}`}`;
 }
 
@@ -229,7 +220,7 @@ function userLines(m: any): string[] {
   if (m?.tau?.near === true) return []; // 内核的提醒不是信，简略视图跳过（和内核一致）
   const text = messageText(m);
   // 任务通知（D117）：不是人的话，靠 `tau.jobs` 认；每个任务一行：任务号、怎样结束的、退出码、命令。
-  if (Array.isArray(m?.tau?.jobs) && m.tau.handoff !== true) return m.tau.jobs.map((j: any) => jobLine(j, text));
+  if (Array.isArray(m?.tau?.jobs) && m.tau.handoff !== true) return m.tau.jobs.map((j: any) => jobLine(j));
   const letters: any[] = Array.isArray(m?.tau?.letters) ? m.tau.letters : [];
   const placed = letters.filter((l) => Array.isArray(l?.at) && l.at.length === 2);
   const out: string[] = [];

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findBuiltin } from "../../src/kernel/tools.ts";
 import { textContent } from "../../src/kernel/types.ts";
-import { fixArgs, noted, usage } from "../../src/tools/args.ts";
+import { fixArgs, noted, usage } from "../../src/kernel/args.ts";
 
 const fix = (name: string, args: Record<string, unknown>) => fixArgs(findBuiltin(name)!, { arguments: args as never }, true);
 const ok = (name: string, args: Record<string, unknown>) => {

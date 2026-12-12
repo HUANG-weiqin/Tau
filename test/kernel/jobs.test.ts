@@ -88,13 +88,37 @@ describe("规则 1：放手", () => {
     assert.ok(jobsOf(w3)![0]!.command.endsWith("…"));
   });
 
-  test("命令参数不是字符串：命令记空串", () => {
+  test("命令参数转不成字符串：命令记空串；数字照 fixArgs 转成字符串", () => {
     const w = world(P, env(0));
     feed(w, userInput("跑"), env(500));
-    reply(w, assistant({ usage: LOW, calls: [call("c1", "bash", { command: 42 })] }), env(1_000));
+    reply(w, assistant({ usage: LOW, calls: [call("c1", "bash", { command: { a: 1 } as never })] }), env(1_000));
     const n = w.p.lastEffect;
     feed(w, toolJob(n, "放手了", running(n)), env(2_000));
     assert.equal(jobsOf(w)![0]!.command, "");
+  });
+
+  test("记下的命令和执行器跑的是同一条：cmd 当作 command，cwd 变成前面的 cd（fixArgs）", () => {
+    const run = (args: Record<string, string | number>): string => {
+      const w = world(P, env(0));
+      feed(w, userInput("跑"), env(500));
+      reply(w, assistant({ usage: LOW, calls: [call("c1", "bash", args)] }), env(1_000));
+      const n = w.p.lastEffect;
+      feed(w, toolJob(n, "放手了", running(n)), env(2_000));
+      return jobsOf(w)![0]!.command;
+    };
+    assert.equal(run({ cmd: "sleep 9" }), "sleep 9");
+    assert.equal(run({ script: "sleep 9" }), "sleep 9");
+    assert.equal(run({ command: "ls", cwd: "sub" }), "cd -- 'sub' || exit\nls");
+    // 参数不合格：这次调用不会启动命令，记空串
+    assert.equal(run({ command: "ls", bogus: 1 }), "");
+  });
+
+  test("等 bash 时 stop：记下的命令也是修好的那条", () => {
+    const w = world(P, env(0));
+    feed(w, userInput("跑"), env(500));
+    reply(w, assistant({ usage: LOW, calls: [call("c1", "bash", { cmd: "make", workdir: "d" })] }), env(1_000));
+    feed(w, stopInput(), env(5_000));
+    assert.equal(jobsOf(w)![0]!.command, "cd -- 'd' || exit\nmake");
   });
 
   test("n 已经在 jobs 里：只更新 seen，别的不动；结果消息带 tau.job", () => {
@@ -239,7 +263,7 @@ describe("规则 3：等待被打断", () => {
     assert.ok(!("jobs" in w.p));
     assert.equal(w.p.lastEffect, before);
     assert.deepEqual(w.p.phase, { tag: "idle", ended: { error: "服务重启，工具被中断" } });
-    assert.deepEqual(lastTau(w), { letters: [], jobs: [{ n, outcome: "exited", code: 3, ms: 4_000 }] });
+    assert.deepEqual(lastTau(w), { letters: [], jobs: [{ n, command: "sleep 100", outcome: "exited", code: 3, ms: 4_000 }] });
   });
 });
 
@@ -311,7 +335,7 @@ describe("规则 5：jobResult", () => {
     const m = current(w).at(-1)!;
     assert.equal(m.role, "user");
     assert.equal(textOf(m), noticeText({ n, command: "sleep 100", log: `L${n}.log`, outcome: { status: "exited", code: 0, ms: 4_000, tail: "全部通过" } }));
-    assert.deepEqual(tauOf(m), { letters: [], jobs: [{ n, outcome: "exited", code: 0, ms: 4_000 }] });
+    assert.deepEqual(tauOf(m), { letters: [], jobs: [{ n, command: "sleep 100", outcome: "exited", code: 0, ms: 4_000 }] });
     assert.equal(typeof m.content, "string");
     assert.deepEqual(effectOf(w.p, current(w)), { kind: "callModel", n: lastEffect + 1, purpose: "turn" });
   });
@@ -377,7 +401,7 @@ describe("规则 6：安全点和 endTurn", () => {
     toolDone(w, "等到了", env(9_000));
     const seg = current(w);
     const [note, said] = seg.slice(-2);
-    assert.deepEqual(tauOf(note!), { letters: [], jobs: [{ n, outcome: "exited", code: 0, ms: 4_000 }] });
+    assert.deepEqual(tauOf(note!), { letters: [], jobs: [{ n, command: "sleep 100", outcome: "exited", code: 0, ms: 4_000 }] });
     assert.equal(textOf(said!), "插话");
     assert.equal(seg.at(-3)!.role, "toolResult");
     assert.equal(w.p.phase.tag, "awaitingModel");
@@ -406,7 +430,7 @@ describe("规则 6：安全点和 endTurn", () => {
     feed(w, exited(b, 7), env(6_000));
     toolDone(w, "好", env(7_000));
     const m = current(w).at(-1)!;
-    assert.deepEqual(tauOf(m), { letters: [], jobs: [{ n: a, outcome: "exited", code: 0, ms: 4_000 }, { n: b, outcome: "exited", code: 7, ms: 4_000 }] });
+    assert.deepEqual(tauOf(m), { letters: [], jobs: [{ n: a, command: "a", outcome: "exited", code: 0, ms: 4_000 }, { n: b, command: "b", outcome: "exited", code: 7, ms: 4_000 }] });
     assert.equal(textOf(m).split("\n\n").length, 2);
     assert.ok(textOf(m).startsWith(`（任务 ${a} 结束`));
   });
@@ -601,6 +625,24 @@ describe("别处认通知", () => {
     assert.ok(!("jobs" in to.process));
   });
 
+  test("fork 沿用源进程的 lastEffect：抄来的任务号都不大于它，新进程自己的编号都比它大", () => {
+    const { w, n } = idleWithJob();
+    const seg = current(w);
+    const last = w.p.lastEffect;
+    assert.ok(n <= last);
+    const whole = fork("f1", w.p, seg, undefined, 99);
+    assert.equal(whole.process.lastEffect, last);
+    assert.equal(fork("f2", w.p, seg, 0, 99).process.lastEffect, last);
+    assert.equal(fork("f3", w.p, seg, undefined, 99, { preset: P, memoryView: "" }).process.lastEffect, last);
+    // 源进程的 lastEffect 是 7：新进程开第一轮，第一个副作用是 8。
+    const src: Process = { ...w.p, lastEffect: 7 };
+    const child = fork("f4", src, seg, undefined, 99);
+    assert.equal(child.process.lastEffect, 7);
+    const f: World = { p: child.process, segments: new Map([[1, child.messages]]) };
+    feed(f, userInput("接着"), env(100));
+    assert.equal(f.p.lastEffect, 8);
+  });
+
   test("reconfigure 不动 jobs", () => {
     const { w } = idleWithJob();
     const jobs = w.p.jobs;
@@ -790,5 +832,51 @@ describe("修正：输出只在模型马上读时附上；总量有上限；换�
     const l = idleWithJob();
     feed(l.w, { kind: "jobResult", job: l.n, log: "x", outcome: { status: "lost" } }, env(5_000));
     assert.ok(!("ms" in noticeJobs(current(l.w).at(-1)!)![0]!));
+  });
+});
+
+describe("D117 事实：任务号和命令", () => {
+  test("规则 2：bash 等到结束，n 就是这次副作用的编号：结果带 tau.job ended，jobs 和 notices 不变", () => {
+    const w = world(P, env(0));
+    feed(w, userInput("跑"), env(500));
+    reply(w, assistant({ usage: LOW, calls: [bash("c1", "ls")] }), env(1_000));
+    const n = w.p.lastEffect;
+    const before = w.p.jobs;
+    feed(w, toolJob(n, "退出码 0", ended(n)), env(2_000));
+    assert.deepEqual(current(w).find((m) => m.role === "toolResult")!.tau, { job: { n, state: "ended" } });
+    assert.equal(w.p.jobs, before);
+    assert.ok(!("jobs" in w.p));
+    assert.ok(!("notices" in turnOf(w)!));
+  });
+
+  test("规则 2：不是 bash 的调用，或者 n 不是这次的编号又不在 jobs 里：不写 tau.job", () => {
+    const a = world(P, env(0));
+    feed(a, userInput("读"));
+    reply(a, assistant({ usage: LOW, calls: [call("c1", "read")] }));
+    feed(a, toolJob(a.p.lastEffect, "x", ended(a.p.lastEffect)));
+    assert.equal(current(a).find((m) => m.role === "toolResult")!.tau, undefined);
+    const b = world(P, env(0));
+    feed(b, userInput("等"));
+    reply(b, assistant({ usage: LOW, calls: [call("c1", "job_wait", { job: 3 })] }));
+    feed(b, toolJob(b.p.lastEffect, "早就汇报过", ended(3)));
+    assert.equal(current(b).find((m) => m.role === "toolResult")!.tau, undefined);
+    const c = world(P, env(0));
+    feed(c, userInput("跑"));
+    reply(c, assistant({ usage: LOW, calls: [bash("c1")] }));
+    feed(c, toolJob(c.p.lastEffect, "x", ended(c.p.lastEffect + 5)));
+    assert.equal(current(c).find((m) => m.role === "toolResult")!.tau, undefined);
+  });
+
+  test("通知的 tau.jobs 每项带命令；换段合并到新段第一条以后还在", () => {
+    const { w, n } = idleWithJob();
+    feed(w, exited(n, 0, "好"), env(5_000));
+    assert.equal(noticeJobs(current(w).at(-1)!)![0]!.command, "sleep 100");
+    const h = world(P, env(0));
+    const m = releaseJob(h, "sleep 100", "c1");
+    reply(h, assistant({ usage: handoffThreshold(P), text: "先停在这" }), env(4_000));
+    feed(h, exited(m, 0, "全过了"), env(70_000));
+    reply(h, assistant({ usage: LOW, text: "交接说明" }), env(71_000));
+    const first = current(h)[0]!;
+    assert.deepEqual(noticeJobs(first)?.map((j) => [j.n, j.command]), [[m, "sleep 100"]]);
   });
 });

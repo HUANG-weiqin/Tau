@@ -269,7 +269,7 @@ describe("bash 放手、job_wait、停止（真的工具）", { skip, timeout: 2
     assert.deepEqual(result.role === "toolResult" ? result.tau?.job : undefined, { n: job.n, state: "running" });
     assert.match(textOfMsg(result as never), new RegExp(`\\[任务 ${job.n} 还在运行\\] 已经等了 1 秒。\\n输出文件：`));
     const note = msgs[4]!;
-    assert.deepEqual(note.role === "user" ? note.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: job.n, outcome: "exited", code: 0 }]);
+    assert.deepEqual(note.role === "user" ? note.tau?.jobs?.map(({ ms: _ms, ...j }) => j) : undefined, [{ n: job.n, command: "sleep 3; echo hi", outcome: "exited", code: 0 }]);
     assert.match(textOfMsg(note as never), new RegExp(`^（任务 ${job.n} 结束：退出码 0，用时 .*\\n命令：sleep 3; echo hi\\n输出文件：.*\\nhi\\n$`, "s"));
     assert.match(JSON.stringify(msgs[5]), /收到通知/);
     const after = (await ask(env.pipe, { op: "ps" }))[0];
@@ -393,5 +393,82 @@ describe("bash 放手、job_wait、停止（真的工具）", { skip, timeout: 2
     assert.match(textOfMsg(wait as never), /^hi\n\[任务 \d+ 已结束，退出码 0\]$/);
     assert.deepEqual(notices(svc.db), []);
     assert.equal(record(svc.db).jobs, undefined);
+  });
+
+  test("20. 任务号的事实：前台跑完的 bash，结果带 tau.job ended；命令在跑时，watch 的阶段 n 和 output 事件的 n 是同一个数，输出文件在那个目录", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
+      const { results } = afterUser(c);
+      if (lastUser(c).includes("慢")) return results === 0 ? call("bash", { command: "echo go; sleep 3; echo end", timeout: 60 }) : say2("慢的好了");
+      return results === 0 ? call("bash", { command: "echo hi", timeout: 60 }) : say2("好了");
+    }));
+    const svc = await boot(env, t);
+    const quick = await ask(env.pipe, { op: "start", preset: "dev", id: "q", text: "跑" });
+    assert.deepEqual(quick.at(-1), { type: "final", reply: "好了", ended: "done" });
+    const result = messagesOf(svc.db, "q").find((m) => m.role === "toolResult")!;
+    const tj = result.role === "toolResult" ? result.tau?.job : undefined;
+    assert.ok(tj && typeof tj.n === "number" && tj.state === "ended", JSON.stringify(tj));
+
+    const seen: Reply[] = [];
+    await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "待命" });
+    const watching = request(env.pipe, { op: "watch", process: "p1", messages: true }, (r) => seen.push(r));
+    await until("快照", () => seen.length > 0);
+    const first = ask(env.pipe, { op: "send", process: "p1", text: "跑慢的" });
+    t.after(() => void watching.catch(() => {}));
+    const out = await until("output 事件", () => seen.find((r) => r.type === "text" && r.kind === "output"));
+    const n = out.type === "text" ? out.n : -1;
+    const upd = await until("等工具的 update 带 n", () => seen.find((r) => r.type === "update" && r.self.phase.tag === "awaitingTool" && r.self.phase.n === n));
+    assert.ok(upd.type === "update");
+    const ps = (await ask(env.pipe, { op: "ps" }))[0];
+    const v = ps?.type === "ps" ? ps.processes.find((p) => p.self.id === "p1") : undefined;
+    assert.ok(v && v.self.phase.tag === "awaitingTool" && v.self.phase.n === n, JSON.stringify(v?.self.phase));
+    const log = join(jobDir(env.home, "p1", v.now - v.self.age), `${n}.log`);
+    await until("输出文件存在", () => existsSync(log));
+    assert.deepEqual((await first).at(-1), { type: "final", reply: "慢的好了", ended: "done" });
+  });
+
+  test("21. 模型用 cmd 写命令：记下的命令、通知的“命令：”行、tau.jobs 和 self.jobs 都是执行器实际跑的那条", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 20 }, () => (c: Ctx) => {
+      const { results } = afterUser(c);
+      if (lastUser(c).includes("任务 ")) return say2("收到通知");
+      return results === 0 ? call("bash", { cmd: "sleep 3; echo hi", timeout: 1 }) : say2("放手了，等通知");
+    }));
+    const svc = await boot(env, t);
+    await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑一个慢命令" });
+    const [job] = record(svc.db).jobs ?? [];
+    assert.equal(job?.command, "sleep 3; echo hi");
+    const ps = (await ask(env.pipe, { op: "ps" }))[0];
+    const self = ps?.type === "ps" ? ps.processes.find((p) => p.self.id === "p1")?.self : undefined;
+    assert.deepEqual(self?.jobs?.map((j) => j.command), ["sleep 3; echo hi"]);
+    await until("通知写进段", () => record(svc.db).jobs === undefined && roles(svc.db, "p1").length === 6);
+    const note = messagesOf(svc.db, "p1")[4]!;
+    assert.deepEqual(note.role === "user" ? note.tau?.jobs?.map((j) => j.command) : undefined, ["sleep 3; echo hi"]);
+    assert.match(textOfMsg(note as never), /\n命令：sleep 3; echo hi\n/);
+  });
+
+  test("22. fork 以后任务号不撞：抄来的任务在新进程里 job_wait 答“没有任务”，新进程自己的命令编号更大", async (t) => {
+    const env = setup(t);
+    env.faux.setResponses(Array.from({ length: 30 }, () => (c: Ctx) => {
+      const { results, last } = afterUser(c);
+      const u = lastUser(c);
+      if (u.includes("跑慢的")) return results === 0 ? call("bash", { command: "sleep 30", timeout: 1 }) : say2("放手了");
+      if (u.includes("问旧任务")) return results === 0 ? call("job_wait", { job: Number(/\d+/.exec(u)![0]), timeout: 0 }) : say2("答：" + last);
+      if (u.includes("跑新的")) return results === 0 ? call("bash", { command: "echo new", timeout: 60 }) : say2("新的好了");
+      return say2("待命");
+    }));
+    const svc = await boot(env, t);
+    await ask(env.pipe, { op: "start", preset: "dev", id: "p1", text: "跑慢的" });
+    const n = record(svc.db).jobs![0]!.n;
+    const forked = (await ask(env.pipe, { op: "fork", process: "p1" }))[0]!;
+    assert.equal(forked.type, "receipt");
+    const id = forked.type === "receipt" ? forked.process : "";
+    assert.equal(loadProcess(svc.db, id)!.lastEffect, record(svc.db).lastEffect, "沿用源进程的编号");
+    const asked = await ask(env.pipe, { op: "send", process: id, text: `问旧任务 ${n}` });
+    assert.match((asked.at(-1) as { reply: string }).reply, new RegExp(`没有任务 ${n}`));
+    await ask(env.pipe, { op: "send", process: id, text: "跑新的" });
+    const result = messagesOf(svc.db, id).findLast((m) => m.role === "toolResult" && m.tau?.job !== undefined);
+    assert.ok(result?.role === "toolResult" && result.tau!.job!.n > n, JSON.stringify(result));
+    await ask(env.pipe, { op: "stop", process: "p1" }).catch(() => {});
   });
 });

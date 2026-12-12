@@ -1,5 +1,5 @@
 // 弱模型填参数常出错。库内和库外的内置工具共用这一处整理；意图唯一就照做，说明交给调用方接在结果后面（见 .knowledge/kb-tools.md「参数从哪来」）。
-import type { ToolCall, ToolResultContent } from "../kernel/types.ts";
+import type { ToolCall, ToolResultContent } from "./types.ts";
 
 type Schema = { properties?: Record<string, { type?: string }>; required?: readonly string[] };
 type Spec = { name: string; parameters: object };

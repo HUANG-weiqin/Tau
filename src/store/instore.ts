@@ -7,7 +7,7 @@ import { observe } from "../kernel/observe.ts";
 import { findBuiltin, MEMORY_KEY_MAX_BYTES, MEMORY_VALUE_MAX_BYTES, MEMORY_VIEW_MAX_BYTES, memoryNs } from "../kernel/tools.ts";
 import { textContent, unreachable } from "../kernel/types.ts";
 import { utcDate } from "../memory/kv.ts";
-import { fixArgs, noted } from "../tools/args.ts";
+import { fixArgs, noted } from "../kernel/args.ts";
 import { rewrite } from "../tools/files.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { PhaseView, Projection } from "../kernel/observe.ts";
@@ -44,7 +44,7 @@ export function spawnId(parent: ProcessId, n: number, attempt: number): ProcessI
 
 /** `notes` 是调用方已有的说明（工具名改了写法）；参数整理和记忆分支的说明接在后面，一起接在结果末尾（D109）。 */
 export function runInStore(db: DatabaseSync, memory: Memory, p: Process, segment: readonly Message[], call: ToolCall, now: Instant, readPreset: ReadPreset = noPresets, notes: readonly string[] = []): ToolResultContent {
-  // 参数来自模型：先整理和检查（tools/args.ts），之后类型都对、必填都在、没有多余的；记忆工具的 brief、version 例外，由下面的分支处理。
+  // 参数来自模型：先整理和检查（kernel/args.ts），之后类型都对、必填都在、没有多余的；记忆工具的 brief、version 例外，由下面的分支处理。
   const fixed = fixArgs(findBuiltin(call.name) ?? { name: call.name, parameters: {} }, call, true);
   if ("error" in fixed) return fail(fixed.error);
   const all = [...notes, ...fixed.notes];

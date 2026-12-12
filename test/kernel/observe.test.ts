@@ -31,7 +31,7 @@ test("自己：ID、预设、模型、阶段、第几段、本段开始多久、
     preset: "a",
     memory: "a",
     model: "faux/a",
-    phase: { tag: "awaitingTool", steps: 1, queued: 2 },
+    phase: { tag: "awaitingTool", steps: 1, queued: 2, n: w.p.lastEffect },
     age: 8_000,
     since: 0,
     segment: 1,
@@ -49,6 +49,7 @@ test("阶段：等模型时带用途；idle 带上一轮的结束原因，没跑
     purpose: "turn",
     steps: 3,
     queued: 1,
+    n: 1,
   });
   const fresh = observe(proc("p"), [], [], 10).self;
   assert.deepEqual(fresh.phase, { tag: "idle" });
@@ -78,7 +79,7 @@ test("兄弟：同一个预设下不处于 idle 的其他进程，带 ID、阶�
       ["a-tool", "awaitingTool", 600],
     ],
   );
-  assert.deepEqual(v.siblings[0]?.phase, { tag: "awaitingModel", purpose: "turn", steps: 3, queued: 1 });
+  assert.deepEqual(v.siblings[0]?.phase, { tag: "awaitingModel", purpose: "turn", steps: 3, queued: 1, n: 1 });
 });
 
 test("同目录：同一个工作目录下不处于 idle 的其他进程，不看预设，不分大小写，自己不算，顺序照传入", () => {
@@ -204,4 +205,14 @@ test("D117：段里有旧的转入后台文字，self 里没有 bgJobs 也没有
   };
   const v = observe(me, [{ role: "user", content: "跑", timestamp: 100 }, old], [me], 10_000);
   assert.ok(!("bgJobs" in v.self) && !("jobs" in v.self));
+});
+
+test("阶段带当前副作用编号 n（等的副作用，D117）；idle 没有", () => {
+  assert.equal((observe(proc("p", A, 0, busy), [], [], 0).self.phase as { n?: number }).n, 1);
+  assert.equal((observe(proc("p", A, 0, tooling), [], [], 0).self.phase as { n?: number }).n, 1);
+  assert.ok(!("n" in observe(proc("p"), [], [], 0).self.phase));
+  const w = world(A, env(0), "me");
+  feed(w, userInput("你好"));
+  reply(w, assistant({ usage: 10, calls: [call("c1", "bash", { command: "ls" })] }));
+  assert.equal((observe(w.p, current(w), [], 0).self.phase as { n?: number }).n, w.p.lastEffect);
 });
