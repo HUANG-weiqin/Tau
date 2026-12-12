@@ -7,6 +7,8 @@ import { Markdown, CopyReply } from "./mdview.js";
 import { formatClock, formatBytes, formatElapsed } from "../lib/format.js";
 import { NEAR_NOTE } from "../lib/messages.js";
 import { tailLines, argsPreview, charCount } from "../lib/stream.js";
+import { callJob, firstPendingIndex } from "../lib/jobs.js";
+import { JobKeys, JobStrip, NoticeCard } from "./jobcall.js";
 
 /** 左边的时间戳，窄屏隐藏。 */
 export function Ts({ ts, app, pad = 9, children }) {
@@ -59,6 +61,11 @@ function LetterCard({ letter, extra }) {
  * @param {{ app: any, item: any, onFork: ((seq: number) => void) | null }} p
  */
 export function UserRow({ app, item, onFork }) {
+  // 任务结束的通知不是信：一张卡，没有分叉。
+  if (item.notice) {
+    return html`<${Ts} ts=${item.ts} app=${app} pad=${11} />
+      <div class="userbox"><${NoticeCard} app=${app} notice=${item.notice} /></div>`;
+  }
   const fork = onFork
     ? html`<button type="button" class="lh-fork" title="从这条消息之前分叉出新进程" aria-label="从这条消息之前分叉" onClick=${() => onFork(item.seq)}><${Icon} name="fork" size=${13} sw=${2.6} />分叉</button>`
     : null;
@@ -89,8 +96,12 @@ export function HandoffRow({ app, item, segment }) {
 /** 正在跑的东西底下的扫描线：一直在走，说明还在动。动效关掉时停在原地（css/base.css 的 `data-motion="off"`）。 */
 const Scan = () => html`<span class="scan" aria-hidden="true"></span>`;
 
-/** 一次工具调用：暗色条。`since` 是发出这批调用的助手消息的时间戳。 */
-function CallStrip({ call, running, app, since, out = "" }) {
+/**
+ * 一次工具调用：暗色条。`since` 是发出这批调用的助手消息的时间戳，`seq` 是这条消息在段里的序号。
+ * `running` 只给在跑的那一条（第一个没有结果的调用）；`queued` 给它后面还没开始的：写“排队中”，没有计时、扫描线、输出。
+ * `starts`（`jobStarts` 的结果）不是 null 时，调用和任务按事实对上（`lib/jobs.js` 的 `callJob`）：对上的画成命令条，对不上的样子照旧。
+ */
+function CallStrip({ call, running, queued = false, app, since, seq, starts = null, out = "" }) {
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const r = call.result;
@@ -102,18 +113,27 @@ function CallStrip({ call, running, app, since, out = "" }) {
     st === "interrupted" ? html`<span class="tag warn">被中断，结果未知</span>`
     : st === "skipped" ? html`<span class="cr">未执行</span>`
     : st === "error" ? html`<span class="cr"><span class="tag warn" style="margin-right:6px">出错</span><span class="ell">${r?.summary}</span></span>`
-    : st === "pending" ? html`<span class="cr"><span class=${running ? "pulse" : ""} style="width:8px;height:8px;background:var(--acc);display:inline-block"></span>${running ? html`运行中<span class="mono run-s">${formatElapsed(app.now - app.clock(since))}</span>` : "没有结果"}</span>`
+    : st === "pending" ? html`<span class="cr"><span class=${running ? "pulse" : ""} style="width:8px;height:8px;background:var(--acc);display:inline-block"></span>${running ? html`运行中<span class="mono run-s">${formatElapsed(app.now - app.clock(since))}</span>` : queued ? "排队中" : "没有结果"}</span>`
     : html`<span class="cr"><${Icon} name="check" size=${12} sw=${3.4} color="var(--acc-t)" /><span class="ell">${r?.summary ?? ""}</span></span>`;
   const head = html`<span class="clabel">${label}</span><span class="cbody"><span class="csum">${call.summary || call.name}</span>${right}</span>`;
-  const live = st === "pending" && running;
-  const tail = live && out !== "" ? tailLines(out, LIVE_LINES) : null;
-  return html`<li class=${`call ${st} ${live ? "run" : ""}`}>
-    ${can ? html`<button type="button" class="chead" aria-expanded=${open} onClick=${() => setOpen(!open)}>${head}</button>` : html`<div class="chead">${head}</div>`}
-    ${open && r && html`<div class="cout">
+  const cj = starts ? callJob(call, seq, app.jobs.rows, app.jobs.loaded, starts) : null;
+  const outNode =
+    open && r
+      ? html`<div class="cout">
       ${typeof call.args["command"] === "string" && call.summary !== call.args["command"] ? html`<pre class="ccmd">$ ${call.args["command"]}</pre>` : ""}
       ${r.images.length > 0 && html`<div class="thumbs" style="padding:8px 14px 0 14px">${r.images.map((im) => html`<${Thumb} hash=${im.hash} fetchBlob=${app.blob} />`)}</div>`}
       <pre>${r.text.length > 20000 ? r.text.slice(0, 20000) + `\n…（还有 ${formatBytes(r.text.length - 20000)}）` : r.text}</pre>
-    </div>`}
+    </div>`
+      : null;
+  if (cj && (cj.kind === "waiting" || cj.kind === "held" || cj.kind === "heldEnded")) {
+    return html`<${JobStrip} app=${app} call=${call} seq=${seq} cj=${cj} out=${out} open=${open} onToggle=${() => setOpen(!open)} outNode=${outNode} showAll=${showAll} onShowAll=${() => setShowAll(!showAll)} />`;
+  }
+  const live = st === "pending" && running;
+  const tail = live && out !== "" ? tailLines(out, LIVE_LINES) : null;
+  return html`<li class=${`call ${st} ${live ? "run" : ""}${cj ? " ck-on" : ""}`} data-call=${call.id} data-seq=${seq}>
+    ${can ? html`<button type="button" class="chead" aria-expanded=${open} onClick=${() => setOpen(!open)}>${head}</button>` : html`<div class="chead">${head}</div>`}
+    ${outNode}
+    ${cj && html`<${JobKeys} app=${app} cj=${cj} />`}
     ${live && tail && html`<div class="cout live">
       <pre class="cls-out" style=${showAll ? "max-height:60vh" : ""}>${showAll ? out : tail.text}</pre>
       <p class="cls-note">${tail.hidden > 0 || showAll ? html`<button type="button" class="link" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>${showAll ? "收起" : `展开（还有 ${tail.hidden} 行）`}</button> ` : ""}命令还在跑，这是它现在的输出，只是预览（跑完以工具结果为准）。</p>
@@ -136,7 +156,7 @@ const Working = ({ text, secs }) => html`<span class="wk-l">MODEL</span>
  * 吐字期间是纯文字；追平以后（或本来就没有记录）换成 Markdown 渲染的结果。
  * @param {{ app: any, item: any, running: boolean, slot?: string }} p
  */
-function AssistantRowView({ app, item, running, slot = "", out = "" }) {
+function AssistantRowView({ app, item, running, slot = "", out = "", starts = null }) {
   const hasText = item.text.trim() !== "";
   const [claimed] = useState(() => (slot !== "" ? claim(slot, item.text) : null));
   const [ghost] = useState(() => claimed !== null && claimed.bar);
@@ -149,7 +169,8 @@ function AssistantRowView({ app, item, running, slot = "", out = "" }) {
   }, []);
   const hasBody = hasText || item.calls.length > 0 || item.thinking.trim() !== "" || item.errorMessage;
   if (!hasBody) return null;
-  const calls = item.calls.length > 0 && html`<ul class="calls">${item.calls.map((c, i) => html`<${CallStrip} key=${c.id + ":" + i} call=${c} running=${running} app=${app} since=${item.ts} out=${out} />`)}</ul>`;
+  const head = firstPendingIndex(item.calls);
+  const calls = item.calls.length > 0 && html`<ul class="calls">${item.calls.map((c, i) => html`<${CallStrip} key=${c.id + ":" + i} call=${c} running=${running && i === head} queued=${running && i > head && c.status === "pending"} out=${i === head ? out : ""} app=${app} since=${item.ts} seq=${item.seq} starts=${starts} />`)}</ul>`;
   return html`<${Ts} ts=${item.ts} app=${app} pad=${4} />
     <div class="abox">
       ${item.thinking.trim() !== "" && html`<details class="think"><summary>思考 · ${charCount(item.thinking)} 字</summary><p>${item.thinking}</p></details>`}
@@ -164,7 +185,9 @@ function AssistantRowView({ app, item, running, slot = "", out = "" }) {
  * 助手消息行的两次属性一样吗：一样就不重画。
  * item 来自 itemsOf 的缓存，内容不变引用不变。子树读 app 的只有三处：
  * app.clock（闭包现读 S.skew，所以比 app.skew）、app.now（只在 pending 且 running 的调用条里显示运行时长）、app.blob（api.blobUrl，引用不变）。
- * 没有 pending 调用时，CallStrip 不读 running、out、now。子树以后多读 app 的别的东西，要同步改这里。
+ * 没有 pending 调用时，CallStrip 不读 running、queued、out、now（它们都由 running、out 和调用本身算出来，pending 调用不变时不会单独变）。子树以后多读 app 的别的东西，要同步改这里。
+ * 和任务有关的调用（等待中的，或结果带 `job` 的）还读 app.jobs（任务表、末尾预览）：它换了引用就重画。app.now（跑了多久）只在有还没结果的调用，
+ * 或有结果是 `running` 而任务现在还在跑（任务表里是 released、stopping）时才比；每条 bash 的结果都带 `job`，不能都跟着每秒重画。`starts` 变了也要重画。
  * @param {any} a
  * @param {any} b
  */
@@ -172,9 +195,19 @@ function same(a, b) {
   return (
     a.item === b.item &&
     a.slot === b.slot &&
+    a.starts === b.starts &&
     a.app.skew === b.app.skew &&
-    (!b.item.calls.some((/** @type {any} */ c) => c.status === "pending") || (a.running === b.running && a.out === b.out && a.app.now === b.app.now))
+    (!b.item.calls.some((/** @type {any} */ c) => c.status === "pending") || (a.running === b.running && a.out === b.out && a.app.now === b.app.now)) &&
+    (b.starts === null || !b.item.calls.some((/** @type {any} */ c) => c.status === "pending" || c.result?.job) || a.app.jobs === b.app.jobs) &&
+    (!ticks(b) || a.app.now === b.app.now)
   );
+}
+
+/** 这一行有没有要每秒更新的跑了多久。 @param {any} b */
+function ticks(b) {
+  if (b.starts === null) return false;
+  const rows = b.app.jobs.rows;
+  return b.item.calls.some((/** @type {any} */ c) => c.status === "pending" || (c.result?.job?.state === "running" && rows.some((/** @type {any} */ r) => r.n === c.result.job.n && (r.state === "released" || r.state === "stopping"))));
 }
 
 /** 助手消息行：属性没变就挡住重画。内容见 AssistantRowView。 */

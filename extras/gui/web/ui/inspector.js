@@ -1,12 +1,11 @@
 // 详情栏和竖选项卡。
-// 进程三页：概况、改动、后台。项目三页：概况、分支、后台。`app.tab` 是 0 到 2。
+// 进程三页：概况、改动、任务。项目三页：概况、分支、任务。`app.tab` 是 0 到 2。任务页在 `jobs.js`。
 // 改动页的文件树只列文件，点一个文件弹出 diff 窗（`diff.js`）。
-// git 和后台 log 的数据自己轮询：对象换了就重读，之后每 10 秒读一次，页面藏起来时不读。
+// git 的数据自己轮询：对象换了就重读，之后每 10 秒读一次，页面藏起来时不读。
 // 这里直接调 `api.js`，读 git 出错不弹提示（轮询会一直弹）：读不到就在页面上写“读不到”。
-import { html, Icon, Tex, useEffect, useRef, useState, Fragment } from "./common.js";
+import { html, Icon, Tex, Stats, Sec, Note, useEffect, useRef, useState, Fragment } from "./common.js";
 import * as api from "../api.js";
 import { known } from "../lib/history.js";
-import { formatAgo } from "../lib/format.js";
 import { mailOf, projectView, rulerOf } from "../lib/derive.js";
 import { convertGate, convertPatch } from "../lib/models.js";
 import { foldTools } from "../lib/mcp.js";
@@ -14,16 +13,17 @@ import { useAgentsInfo } from "./presetform.js";
 import { canHandoff } from "../lib/messages.js";
 import { pendingOf, pendingText } from "../lib/session.js";
 import { pathKey } from "../lib/state.js";
+import { JobsPage, jobTabCount } from "./jobs.js";
 
 const PROC_TABS = [
   ["grid", "概况"],
   ["branch", "改动"],
-  ["term", "后台"],
+  ["term", "任务"],
 ];
 const PROJ_TABS = [
   ["grid", "概况"],
   ["branch", "分支"],
-  ["term", "后台"],
+  ["term", "任务"],
 ];
 export const POLL_MS = 10_000;
 /** 轮询到的数据：`key` 是它属于哪个对象，对不上就当没有。 */
@@ -74,32 +74,6 @@ export function usePoll(key, fn, ms, bump) {
 }
 
 /* ------------------------------------------------------------------ 小件 */
-
-/** 三格数字。`items`：`{ en, label, value, unit?, warn?, hot? }`，或者 `{ en, label, pair: [上, 下] }`（两个数上下两行）。 */
-function Stats({ items }) {
-  return html`<dl class="istats">
-    ${items.map((it) => {
-      const head = html`<dt><span class="label">${it.en}</span><span>${it.label}</span></dt>`;
-      // 两个数（增和删）上下两行，各占半高，合起来和旁边的大字一样高。
-      if (it.pair) {
-        const n = Math.max(...it.pair.map((s) => s.length));
-        return html`<div class="istat">${head}<dd class="pair" style=${`--n:${Math.max(2.5, n).toFixed(2)}`}>${it.pair.map((s) => html`<span>${s}</span>`)}</dd></div>`;
-      }
-      // 折算的字数：大字一个算一个，单位是小字，一个算 0.4，再加上中间的空格。CSS 按它和格宽定字号，长的数字缩小，不出格。
-      const n = String(it.value).length + (it.unit ? 0.5 + String(it.unit).length * 0.4 : 0);
-      return html`<div class=${`istat ${it.hot ? "hot" : ""}`}>${head}<dd class=${it.warn ? "warn" : ""} style=${`--n:${Math.max(2.5, n).toFixed(2)}`}><span>${it.value}</span>${it.unit ? html`<span class="u"> ${it.unit}</span>` : ""}</dd></div>`;
-    })}
-  </dl>`;
-}
-
-/** 小节标题：中文、英文、一条线、右边的计数。 */
-function Sec({ zh, en, right }) {
-  return html`<h3 class="isec"><span>${zh}</span><span class="label dim">${en}</span><span class="sep" aria-hidden="true"></span>${right !== undefined && right !== null ? html`<span class="mono n">${right}</span>` : ""}</h3>`;
-}
-
-function Note({ children, kind = "" }) {
-  return html`<p class=${`inote ${kind}`}>${children}</p>`;
-}
 
 /** 增删行数：增加加粗，删除灰。没有数字（没跟踪的新文件）就不显示。 */
 export function Delta({ add, del }) {
@@ -567,77 +541,6 @@ function ProjBranches({ app, workdir, status, branches }) {
   </div>`;
 }
 
-/* ------------------------------------------------------------------ 后台 */
-
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
-
-/** log 的末尾：去掉颜色码，只留最后几行。 */
-function tailLines(/** @type {string} */ tail, full) {
-  const lines = tail.replace(ANSI, "").replace(/\r/g, "").replace(/\n+$/, "").split("\n");
-  if (full) return lines.join("\n");
-  return lines.slice(-6).join("\n").slice(-700);
-}
-
-function BgCard({ app, log }) {
-  const [open, setOpen] = useState(false);
-  const ago = app.now - app.clock(log.mtime);
-  const noExit = log.exit === null;
-  const kind = noExit ? "run" : log.exit === 0 ? "ok" : "bad";
-  const fresh = noExit && ago < 120_000;
-  const text = tailLines(log.tail, open);
-  const plain = log.tail.replace(ANSI, "").replace(/\n+$/, "");
-  const more = plain.split("\n").length > 6 || plain.length > 700 || log.size > new TextEncoder().encode(log.tail).length;
-  return html`<li class=${`bgcard ${kind}`}>
-    <span aria-hidden="true" class=${`bgbar ${fresh ? "pulse" : ""}`}></span>
-    <div class="bg-h"><span class="bgtag">${noExit ? "没看到退出码" : `退出 ${log.exit}`}</span><span class="mono bg-n">${log.name}</span><span class="mono dim bg-t">${formatAgo(ago)}</span></div>
-    ${text.trim() !== "" ? html`<pre class="bg-pre">${text}</pre>` : html`<p class="inote bg-empty">log 里还没有输出。</p>`}
-    <div class="bg-f dim">
-      <span>最后输出在 ${formatAgo(ago)}</span>
-      ${more && html`<button type="button" class="link" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? "收起" : "展开"}</button>`}
-      <span class="mono ell bg-file">log：${log.file}</span>
-    </div>
-  </li>`;
-}
-
-function sortLogs(/** @type {any[]} */ logs) {
-  return [...logs].sort((a, b) => (a.exit === null ? 0 : 1) - (b.exit === null ? 0 : 1) || b.mtime - a.mtime);
-}
-
-function BgPage({ app, ids, bgs, project }) {
-  const logs = bgs.value;
-  if (ids.length === 0) return html`<div class="ipage"><div class="ibody"><${Note}>没有进程。<//></div></div>`;
-  if (!logs) return html`<div class="ipage"><div class="ibody"><${Waiting} st=${bgs} what="读不到后台 log" /></div></div>`;
-  const run = logs.filter((l) => l.exit === null).length;
-  const bad = logs.filter((l) => l.exit !== null && l.exit !== 0).length;
-  /** @type {Record<string, any[]>} */
-  const by = {};
-  for (const l of logs) (by[l.process] ??= []).push(l);
-  const groups = ids.filter((i) => by[i]);
-  return html`<div class="ipage">
-    <${Stats}
-      items=${[
-        { en: "RUNNING", label: "没看到退出码", value: run },
-        { en: "EXITED", label: "已退出", value: logs.length - run },
-        { en: "FAILED", label: "退出码非 0", value: bad, warn: bad > 0 },
-      ]}
-    />
-    <div class="ibody">
-      <p class="inote">bash 转入后台的命令（和老的 bg_run 留下的）log 在 <span class="mono fg">~/.tau/extras/shell/</span> 和 <span class="mono fg">bg/</span> 下。${project ? "停止进程不会结束它们。" : ""}</p>
-      ${!project && html`<div class="iband"><span class="tx" aria-hidden="true"></span><i aria-hidden="true"></i><span>停止这个进程，不会结束它们</span></div>`}
-      ${logs.length === 0 && html`<${Note}>${project ? "这个项目的进程" : "这个进程"}还没有后台命令的 log。<//>`}
-      ${project
-        ? groups.map((id) => {
-            const e = app.entryOf(id);
-            return html`<section class="isection" key=${id}>
-              <${Sec} zh=${e?.name ?? id} en=${id} right=${by[id].length} />
-              <ul class="bglist">${sortLogs(by[id]).map((l) => html`<${BgCard} key=${l.name} app=${app} log=${l} />`)}</ul>
-            </section>`;
-          })
-        : html`<ul class="bglist">${sortLogs(logs).map((l) => html`<${BgCard} key=${`${l.process}-${l.name}`} app=${app} log=${l} />`)}</ul>`}
-    </div>
-  </div>`;
-}
-
 /* ------------------------------------------------------------------ 壳 */
 
 /** 竖选项卡上的小计数。`hot` 黄底，`run` 带闪的方块。 */
@@ -653,28 +556,24 @@ export function Inspector({ app }) {
   const tabs = isProc ? PROC_TABS : PROJ_TABS;
   const tab = Math.min(app.tab, 2);
   const workdir = isProc ? (app.focused?.workdir ?? app.entryOf(app.focusedId ?? "")?.workdir ?? null) : isProj ? (app.project?.path ?? null) : null;
-  const ids = isProc ? (app.focusedId ? [app.focusedId] : []) : isProj ? (app.project?.entries.map((e) => e.id) ?? []) : [];
-  const scope = isProc ? "p" : "j";
 
   const status = usePoll(workdir !== null ? `st|${workdir}` : null, () => api.git(/** @type {string} */ (workdir), "status"), POLL_MS);
   // 项目的分支数据要给选项卡的计数用，所以一直读；进程的分支只在改动页读。
   const branches = usePoll(isProj && workdir !== null ? `br|${workdir}` : null, () => api.git(/** @type {string} */ (workdir), "branches"), 2 * POLL_MS);
-  const bgKey = ids.length > 0 ? `bg|${scope}|${ids.join(",")}` : null;
-  const bgs = usePoll(bgKey, () => api.bg(ids), POLL_MS);
 
   const files = status.value && status.value.repo ? status.value.files.length : 0;
-  const running = bgs.value ? bgs.value.filter((/** @type {any} */ l) => l.exit === null).length : 0;
+  const running = jobTabCount(app);
   const unmerged = unmergedOf(branches.value).length;
   const counts = isProc ? [null, files, running] : [null, unmerged, running];
   const hot = [false, !isProc, false];
   const label = tabs[tab]?.[1] ?? "";
-  const en = isProc ? ["OVERVIEW", "CHANGES", "BACKGROUND"][tab] : ["OVERVIEW", "BRANCHES", "BACKGROUND"][tab];
+  const en = isProc ? ["OVERVIEW", "CHANGES", "JOBS"][tab] : ["OVERVIEW", "BRANCHES", "JOBS"][tab];
   const sub = isProc ? app.focusedId : app.project?.name;
   const tabLabel = (/** @type {number} */ i) => {
     const n = counts[i];
     const name = tabs[i]?.[1] ?? "";
     if (!n) return name;
-    return `${name}，${n} ${i === 2 ? "个没看到退出码" : isProc ? "个文件" : "个没合并"}`;
+    return `${name}，${n} ${i === 2 ? "个任务在跑" : isProc ? "个文件" : "个没合并"}`;
   };
 
   /** @type {any} */
@@ -684,7 +583,7 @@ export function Inspector({ app }) {
   else if (tab === 1) {
     if (workdir === null) page = html`<div class="ipage"><div class="ibody"><${Note}>这个进程没有工作目录。<//></div></div>`;
     else page = isProc ? html`<${ProcChanges} key=${workdir} app=${app} workdir=${workdir} status=${status} />` : html`<${ProjBranches} key=${workdir} app=${app} workdir=${workdir} status=${status} branches=${branches} />`;
-  } else page = html`<${BgPage} app=${app} ids=${ids} bgs=${bgs} project=${isProj} />`;
+  } else page = html`<${JobsPage} app=${app} />`;
 
   return html`<aside class="inspector" aria-label="详情">
     <div class="insp-col">

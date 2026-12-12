@@ -10,6 +10,7 @@ import { Typer, claim, pending, slotKey } from "./typer.js";
 import { Markdown, CopyReply } from "./mdview.js";
 import { Follower } from "./follow.js";
 import { askRemove } from "./remove.js";
+import { noticeFailed, noticeTitle } from "../lib/jobs.js";
 
 /**
  * 总管按哪个键记当前进程（D112）：有记忆库就是库名，没有就是预设 ID。
@@ -123,6 +124,11 @@ function ForYou({ app, close }) {
   </div>`;
 }
 
+/** 任务结束的通知：一行标题加原文，没有键（D117）。每个任务一行标题。 @param {{ notice: import("../lib/messages.js").Notice }} p */
+function NoticeLine({ notice }) {
+  return html`<div class="ch-me"><div class="ch-who">${notice.jobs.map((j) => html`<span key=${j.n} style=${noticeFailed(j) ? "color:var(--warn-t)" : ""}>${noticeTitle(j)}</span>`)}</div><p>${notice.text}</p></div>`;
+}
+
 /** 信里开头的“在看 …”拆出来。 @param {string} text */
 function splitTarget(text) {
   const m = /^在看 ([^\n]+)\n/.exec(text);
@@ -188,7 +194,7 @@ function Log({ app, e }) {
     ${items.length > shown.length && html`<button type="button" class="link" style="align-self:flex-start" onClick=${() => setMore(true)}>更早的 ${items.length - shown.length} 条<${Icon} name="up" size=${12} sw=${2.8} /></button>`}
     ${msgs.length === 0 && html`<p class="dnote">${phase === "idle" && e.status !== "fresh" ? "这一段还没有消息。" : "正在读取对话…"}</p>`}
     ${shown.map((it) => {
-      if (it.kind === "user") return html`<${Fragment} key=${`u${it.seq}`}>${it.letters.map((l) => html`<${Letter} letter=${l} />`)}</${Fragment}>`;
+      if (it.kind === "user") return html`<${Fragment} key=${`u${it.seq}`}>${it.notice && html`<${NoticeLine} notice=${it.notice} />`}${it.letters.map((l) => html`<${Letter} letter=${l} />`)}</${Fragment}>`;
       if (it.kind === "handoff") return html`<p key=${`h${it.seq}`} class="ch-hand mono">这一段从上一段的交接说明开始</p>`;
       if (it.kind === "assistant") {
         if (it.text.trim() === "" && it.calls.length === 0 && !it.errorMessage) return null;

@@ -341,6 +341,11 @@ export function railSections(projects, entries, state) {
 
 /** @typedef {"all" | "running" | "error"} Filter */
 
+/** 已放手、还在跑的任务数（投影的 `self.jobs`）。 @param {Entry} e */
+export function jobCount(e) {
+  return e.self.jobs?.length ?? 0;
+}
+
 /** @param {Entry} e */
 function statusRank(e) {
   return e.status === "error" ? 0 : e.status === "running" ? 1 : 2;
@@ -417,7 +422,7 @@ export function bucketIdle(idle, lastAt, clientNow) {
  * @typedef {{
  *   counts: { all: number, running: number, error: number }, hidden: number,
  *   teams: TeamRow[],
- *   temps: { errors: Entry[], running: Entry[], idle: { today: Entry[], week: Entry[], older: Entry[] }, idleCount: number },
+ *   temps: { errors: Entry[], running: Entry[], jobIdle: Entry[], idle: { today: Entry[], week: Entry[], older: Entry[] }, idleCount: number },
  * }} ProjectView
  */
 
@@ -425,7 +430,7 @@ export function bucketIdle(idle, lastAt, clientNow) {
  * 进程栏要显示的东西。
  * - 常驻团队一行一个记忆库（D112），位置按名字排，不随状态变。行上是当前进程；其它的在跑和出错的露出（`shown`），空闲的折起来（`folded`）。
  *   正在搜索时不折：命中的全在 `shown`。
- * - 临时进程：出错的在前，在跑的其次，空闲的分桶。
+ * - 临时进程：出错的在前，在跑的其次，空闲但还有任务在跑的再其次（`jobIdle`，不折），其余空闲的分桶。
  * - 筛选和搜索以后没有命中成员的团队行不出现；没筛选没搜索时，没有进程的长期 Agent 也有一行：
  *   项目里的槽位（`project.agents`），和带记忆的预设文件（同库不同预设并在一行）。
  * @param {Project} project
@@ -490,7 +495,8 @@ export function projectView(project, o) {
   teams.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.memoryNs < b.memoryNs ? -1 : 1));
 
   const temp = visible.filter((e) => e.kind === "temp");
-  const idle = temp.filter((e) => e.status === "idle" || e.status === "fresh");
+  const quiet = temp.filter((e) => e.status === "idle" || e.status === "fresh");
+  const idle = quiet.filter((e) => jobCount(e) === 0);
   return {
     counts,
     hidden,
@@ -498,6 +504,7 @@ export function projectView(project, o) {
     temps: {
       errors: temp.filter((e) => e.status === "error").sort(recent),
       running: temp.filter((e) => e.status === "running").sort(recent),
+      jobIdle: quiet.filter((e) => jobCount(e) > 0).sort(recent),
       idle: bucketIdle(idle, o.lastAt, o.clientNow),
       idleCount: idle.length,
     },

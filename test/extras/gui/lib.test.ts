@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityAt, applyFilter, attention, buildEntries, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
+import { activityAt, applyFilter, attention, buildEntries, jobCount, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { formatAgo, formatBytes, formatClock, formatContext, formatDuration, formatElapsed } from "../../../extras/gui/web/lib/format.js";
 import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, segmentMessages } from "../../../extras/gui/web/lib/history.js";
 import { canHandoff, CARRY_HEADER, NEAR_NOTE, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
@@ -348,13 +348,25 @@ test("messages: 后台任务的完成通知认前缀，不当成人的信", () =
   assert.equal((parseUser(tauMsg([{ from: P("ab", "w"), body }]) as any).letters[0] as any).from, "process");
 });
 
-test("messages: 任务的结束通知（D117）靠 tau.jobs 认，不解析文字，显示成后台任务", () => {
+test("messages: 任务的结束通知（D117）靠 tau.jobs 认，不解析文字，不是信，带着 jobs 和原文", () => {
   const text = "（任务 7 结束：退出码 0，用时 3 秒）\n命令：sleep 3\n输出文件：C:\\x\\7.log";
-  const m = { role: "user", content: text, timestamp: 1, tau: { letters: [], jobs: [{ n: 7, outcome: "exited", code: 0, ms: 3000 }] } } as any;
-  assert.deepEqual(parseUser(m).letters, [{ from: "bg", name: "任务 7", text, hops: 0 }]);
+  const jobs = [{ n: 7, command: "sleep 3", outcome: "exited", code: 0, ms: 3000 }];
+  const m = { role: "user", content: text, timestamp: 1, tau: { letters: [], jobs } } as any;
+  const p = parseUser(m);
+  assert.deepEqual(p.letters, []);
+  assert.deepEqual(p.notice, { jobs, text });
+  const it = toItems([m])[0] as any;
+  assert.equal(it.kind, "user");
+  assert.deepEqual(it.notice, { jobs, text });
   // 同样的文字没有 tau.jobs 就是普通的用户消息。
-  assert.deepEqual(parseUser({ ...m, tau: undefined }).letters, [{ from: "user", text }]);
+  const plain = parseUser({ ...m, tau: undefined });
+  assert.deepEqual(plain.letters, [{ from: "user", text }]);
+  assert.equal(plain.notice, null);
   assert.equal(describeStart(m), "由后台任务的完成通知开始");
+  // 库里旧段的完成信照旧是一封 bg 信。
+  const old = parseUser(tauMsg([{ from: U, body: "[后台任务 build] 完成，退出码 0" }]) as any);
+  assert.equal(old.notice, null);
+  assert.equal((old.letters[0] as any).from, "bg");
 });
 
 test("jobs: 认任务的通知和放手的结果只看 tau 结构，不看文字；换段第一条不是通知", () => {
@@ -712,6 +724,29 @@ test("derive: 临时进程排序：出错，在跑，再按今天、7 天内、�
   const vr = projectView(project, { state: st, lastAt, clientNow: NOW, filter: "running", query: "", titleOf: (id) => id });
   assert.equal(vr.hidden, 5);
   assert.equal(vr.temps.idleCount, 0);
+});
+
+test("derive: 空闲但还有任务在跑的临时进程不折进“空闲的 N 个”，排在在跑的后面", () => {
+  const withJobs = { jobs: [{ n: 3, command: "sleep 99", age: 5000 }] };
+  const { entries } = world([self("e1", { preset: "tmp", phase: failed }), self("r1", { preset: "tmp", phase: running }), self("j1", { preset: "tmp", phase: doneIdle, ...withJobs }), self("j2", { preset: "tmp", phase: doneIdle, ...withJobs }), self("t1", { preset: "tmp", phase: doneIdle }), self("o1", { preset: "tmp", phase: doneIdle })]);
+  const lastAt = { e1: NOW, r1: NOW, j1: NOW - 5 * DAY, j2: NOW - HOUR, t1: NOW - HOUR, o1: NOW - 30 * DAY };
+  const st = gstate();
+  const project = buildProjects(entries, st, presetList, lastAt).find((p) => p.name === "Alpha")!;
+  const v = projectView(project, { state: st, lastAt, clientNow: NOW, filter: "all", query: "", titleOf: (id) => id });
+  assert.deepEqual(v.temps.jobIdle.map((e) => e.id), ["j2", "j1"]);
+  assert.deepEqual(v.temps.idle.today.map((e) => e.id), ["t1"]);
+  assert.deepEqual(v.temps.idle.week, []);
+  assert.deepEqual(v.temps.idle.older.map((e) => e.id), ["o1"]);
+  assert.equal(v.temps.idleCount, 2);
+  // 三个筛选的计数规则不变：只看阶段，有没有任务不算。
+  assert.deepEqual(v.counts, { all: 6, running: 1, error: 1 });
+  const vr = projectView(project, { state: st, lastAt, clientNow: NOW, filter: "running", query: "", titleOf: (id) => id });
+  assert.deepEqual(vr.temps.jobIdle, []);
+  // 搜索时命中的露出来。
+  const vs = projectView(project, { state: st, lastAt, clientNow: NOW, filter: "all", query: "j1", titleOf: (id) => id });
+  assert.deepEqual(vs.temps.jobIdle.map((e) => e.id), ["j1"]);
+  assert.equal(jobCount(entries.find((e) => e.id === "j1")!), 1);
+  assert.equal(jobCount(entries.find((e) => e.id === "t1")!), 0);
 });
 
 test("derive: 昨天 23 点不算今天，也在 7 天内", () => {
@@ -2237,4 +2272,25 @@ test("jobs: waitingJob：等工具时给当前副作用的编号（投影阶段�
   assert.equal(waitingJob({ phase: { tag: "awaitingModel", steps: 1, queued: 0, n: 9 } }), null);
   assert.equal(waitingJob({ phase: { tag: "idle" } }), null);
   assert.equal(waitingJob(null), null);
+});
+
+test("messages: turnStart：通知只有紧跟着助手消息才开一轮；最后一条时看进程在不在跑", () => {
+  const note = (timestamp = 5): Msg => ({ role: "user", content: "done", timestamp, tau: { letters: [], jobs: [{ n: 3, command: "ls", outcome: "exited", code: 0, ms: 5 }] } });
+  // 出错的一轮后面来了通知：通知只写进段，没叫醒进程，出错的那一轮还是出错的这一轮。
+  const failed: Msg[] = [user("干活"), asst([call("c", "bash", {})]), result("c", "x"), note()];
+  assert.equal(turnStart(failed), 0);
+  assert.equal(turnStart(failed, false), 0);
+  // 运行中到的通知在安全点并进段（前面是工具结果）：不开一轮，后面跟着助手消息、进程在跑也一样。
+  assert.equal(turnStart(failed, true), 0);
+  assert.equal(turnStart([...failed, asst([text("错")])]), 0);
+  // 上一轮正常结束，通知是最后一条：进程在跑就是它叫醒的，是新一轮的开头；没在跑就不是。
+  const woke: Msg[] = [user("干活"), asst([text("好")]), note()];
+  assert.equal(turnStart(woke, true), 2);
+  assert.equal(turnStart(woke), 0);
+  // 通知后面紧跟助手消息：它开了一轮。
+  assert.equal(turnStart([user("干活"), asst([text("好")]), note(), asst([text("收到")])]), 2);
+  // 通知后面跟的是用户消息：通知没开这一轮，也不被拉进开头。
+  assert.equal(turnStart([user("旧"), asst([text("好")]), note(), user("新"), asst([text("好")])]), 3);
+  // 别的用户消息的规则不变。
+  assert.equal(turnStart([user("一"), asst([text("好")]), user("二")]), 2);
 });

@@ -19,7 +19,6 @@ import { serve } from "../../../src/server/serve.ts";
 import { createBridge } from "../../../extras/gui/bridge/server.ts";
 import type { BridgeOptions } from "../../../extras/gui/bridge/server.ts";
 import { DIFF_MAX_BYTES, runGit } from "../../../extras/gui/bridge/git.ts";
-import { parseExit } from "../../../extras/gui/bridge/bg.ts";
 import { seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { pendingOf, sessionInfo } from "../../../extras/gui/web/lib/session.js";
 import { canHandoff, HANDOFF_LETTER, parseUser } from "../../../extras/gui/web/lib/messages.js";
@@ -768,62 +767,6 @@ test("git：工作目录必须是预设的 workdir 或界面数据里的文件�
   assert.equal((await git(other.toLowerCase())).status, 200);
   assert.equal((await post(e.port, "/api/state", { set: { folders: [] } })).status, 200);
   assert.equal((await git(other)).status, 403, "移出以后又被拒");
-});
-
-// 后台命令
-
-test("后台命令：按进程 ID 前缀列出，tail 取末尾，exit 取最后一行的退出码，没有就是 null", async (t) => {
-  const e = await setupBridge(t);
-  const bg = join(e.home, "extras", "bg");
-  mkdirSync(bg, { recursive: true });
-  writeFileSync(join(bg, "p1-build.log"), "编译中\n[后台任务 build] 退出码 3\n[后台任务 build] 退出码 0\n");
-  writeFileSync(join(bg, "p1-watch-x.log"), "还在跑\n");
-  writeFileSync(join(bg, "p10-other.log"), "不属于 p1\n[后台任务 other] 退出码 9\n");
-  writeFileSync(join(bg, "p1-note.txt"), "不是 log");
-  writeFileSync(join(bg, "p2-big.log"), "中".repeat(10000) + "\n[后台任务 big] 退出码 7\n[后台任务 big] 完成，退出码 7\n");
-  const r = (await post(e.port, "/api/bg", { processes: ["p1", "p2", "nobody"] })).json.logs as any[];
-  assert.deepEqual(r.map((l) => [l.process, l.name, l.exit]), [["p1", "build", 0], ["p1", "watch-x", null], ["p2", "big", 7]]);
-  const build = r[0];
-  assert.equal(build.tail, "编译中\n[后台任务 build] 退出码 3\n[后台任务 build] 退出码 0\n");
-  assert.equal(build.size, Buffer.byteLength(build.tail));
-  assert.equal(typeof build.mtime, "number");
-  const big = r[2];
-  assert.ok(Buffer.byteLength(big.tail) <= 8 * 1024);
-  assert.ok(big.tail.endsWith("完成，退出码 7\n"));
-  assert.ok(!big.tail.includes("\uFFFD"), "不从字符中间截断");
-  assert.equal(big.size, Buffer.byteLength("中".repeat(10000) + "\n[后台任务 big] 退出码 7\n[后台任务 big] 完成，退出码 7\n"));
-
-  assert.deepEqual((await post(e.port, "/api/bg", { processes: [] })).json, { logs: [] });
-  assert.equal((await post(e.port, "/api/bg", { processes: "p1" })).status, 400);
-  assert.equal((await post(e.port, "/api/bg", { processes: ["../x"] })).status, 400);
-  assert.equal(parseExit("[后台任务 a] 退出码 -1\n"), -1);
-  assert.equal(parseExit("[后台任务 a] 完成，退出码 1\n"), null);
-});
-
-test("后台命令：bash 的任务（D117）按进程目录列出，名字是任务号，退出码取自 .exit 文件，只列最近 20 个", async (t) => {
-  const e = await setupBridge(t);
-  const dir = join(e.home, "extras", "shell", "p1.1700000000000");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "3.log"), "跑着\n");
-  writeFileSync(join(dir, "3.lock"), "");
-  writeFileSync(join(dir, "10.log"), "完了\n");
-  writeFileSync(join(dir, "10.exit"), "2\n");
-  writeFileSync(join(dir, "11.log"), "半截的退出码\n");
-  writeFileSync(join(dir, "11.exit"), "2");
-  // 别的进程、进程 ID 只是前缀相同的目录不算。
-  mkdirSync(join(e.home, "extras", "shell", "p10.1700000000000"), { recursive: true });
-  writeFileSync(join(e.home, "extras", "shell", "p10.1700000000000", "1.log"), "别人的\n");
-  const r = (await post(e.port, "/api/bg", { processes: ["p1"] })).json.logs as any[];
-  assert.deepEqual(r.map((l) => [l.name, l.file, l.exit]), [["3", "shell/p1.1700000000000/3.log", null], ["10", "shell/p1.1700000000000/10.log", 2], ["11", "shell/p1.1700000000000/11.log", null]]);
-  for (let i = 20; i < 50; i++) writeFileSync(join(dir, `${i}.log`), "x\n");
-  const many = (await post(e.port, "/api/bg", { processes: ["p1"] })).json.logs as any[];
-  assert.equal(many.length, 20);
-  assert.equal(many.at(-1).name, "49");
-});
-
-test("后台命令：没有 extras/bg 目录时是空列表", async (t) => {
-  const e = await setupBridge(t);
-  assert.deepEqual((await post(e.port, "/api/bg", { processes: ["p1"] })).json, { logs: [] });
 });
 
 // 任务的输出（D117）：只看磁盘，按字节偏移读

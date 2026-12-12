@@ -2,11 +2,15 @@
 import { html, Icon, Pill, Tex, Contour, pad2, useRef, useState, useLayoutEffect, Fragment } from "./common.js";
 import { itemsOf, foldMiddle, forkPoints, turnStart, clipText, phaseStartedAt, describeStart, canHandoff } from "../lib/messages.js";
 import { askRemove } from "./remove.js";
-import { segmentMessages } from "../lib/history.js";
+import { segmentMessages, shownMessages } from "../lib/history.js";
 import { formatClock } from "../lib/format.js";
-import { rulerOf } from "../lib/derive.js";
+import { jobCount, rulerOf } from "../lib/derive.js";
+import { jobStartsOf, NO_CALL } from "../lib/jobs.js";
+import { motionOn } from "../lib/motion.js";
 import { Band, FoldRow, Ts, UserRow, HandoffRow, AssistantRow, OrphanRow, LiveRow, HeldRow } from "./messages.js";
 import { Compose } from "./compose.js";
+import { JobDock } from "./jobs.js";
+import { JobViewer } from "./jobview.js";
 import { Follower } from "./follow.js";
 import { slotKey, pending } from "./typer.js";
 
@@ -47,6 +51,7 @@ function Plate({ app, e }) {
   const big = e.kind === "temp" ? title.title : e.name;
   const seg = e.self.segment;
   const lastLabel = running ? "已等" : "已空闲";
+  const jobs = jobCount(e);
   return html`<section class=${`plate-wrap ${error ? "err" : ""}`} aria-label="当前聚焦的进程">
     <${Tex} kind="tx-grid-d2" />
     <div class=${`plate ${error ? "err" : ""}`} key=${error ? "e" : "n"}>
@@ -60,6 +65,7 @@ function Plate({ app, e }) {
         ${e.kind === "temp" && title.note && html`<div class="mono" style="font-size:11px;margin-top:6px">${title.note}</div>`}
         <dl class="plate-tags">
           <div><dt>阶段</dt><dd>${d.label}</dd></div>
+          ${jobs > 0 && html`<div><dt>任务</dt><dd class="jmd"><button type="button" class="jm jm-b" aria-label=${`任务 ${jobs}，打开详情栏的任务页`} title="已放手、还在跑的任务。点一下打开详情栏的“任务”页" onClick=${() => app.setTab(2)}><i class="pulse" aria-hidden="true"></i><b>${jobs}</b></button></dd></div>`}
           ${error && html`<div><dt>上一轮</dt><dd class="w">出错</dd></div>`}
           ${e.self.phase.tag === "idle" && e.self.phase.ended && !error ? html`<div><dt>上一轮</dt><dd>${d.endedText}</dd></div>` : null}
           <div><dt>${lastLabel}</dt><dd class="mono">${d.dur}</dd></div>
@@ -119,12 +125,8 @@ function Stream({ app, e }) {
   const h = app.history(e.id);
   const segs = Object.keys(h.segs).map(Number).sort((a, b) => a - b);
   const cur = e.self.segment;
-  const full = segmentMessages(h, cur);
   // 整段还没读到预览的末尾时，先用预览（只有末尾一截）；整段到了就用整段。
-  const pv0 = app.preview(e.id);
-  const pv = pv0 && pv0.segment === cur && full.length < pv0.start + pv0.msgs.length ? pv0 : null;
-  const msgs = pv ? pv.msgs : full;
-  const base = pv ? pv.start : 0;
+  const { msgs, base, preview: pv } = shownMessages(h, app.preview(e.id), cur);
   /** 已知的条数：条目的 seq 是段内绝对序号。 */
   const count = base + msgs.length;
   const lv = app.streamLive(e.id);
@@ -135,6 +137,7 @@ function Stream({ app, e }) {
 
   const onFork = (/** @type {number} */ seq) => app.fork(e.id, seq);
   const items = itemsOf(msgs, base);
+  const starts = jobStartsOf(items);
   // 正在写的字将来是当前段第 e.self.messages 条消息。写完了、历史还没读到那条的，先留住（typer.js）。
   const awaiting = e.self.phase.tag === "awaitingModel";
   const liveSeq = awaiting ? e.self.messages : -1;
@@ -161,6 +164,30 @@ function Stream({ app, e }) {
     shownId.current = e.id;
     follow.current?.snap();
   }, [e.id]);
+  // “跳到调用”：停掉跟随末尾，折着的先展开，再滚过去闪一下。找不到（不在已读的消息里）弹提示。
+  const gt = app.goto;
+  useLayoutEffect(() => {
+    if (gt === null) return;
+    app.clearGoto();
+    if (gt.process !== e.id) return;
+    follow.current?.leave();
+    setOpenMid(true);
+    setOpenPre(true);
+    // 展开的那次重画在微任务里做完，下一帧再找。
+    requestAnimationFrame(() => {
+      const list = scrollEl.current?.querySelectorAll(`[data-call="${CSS.escape(gt.id)}"]`) ?? [];
+      const el = [...list].find((x) => x.getAttribute("data-seq") === String(gt.seq));
+      if (!el) {
+        app.toast(NO_CALL);
+        return;
+      }
+      el.scrollIntoView({ block: "center", behavior: motionOn() ? "smooth" : "auto" });
+      el.classList.remove("flash");
+      void /** @type {HTMLElement} */ (el).offsetWidth;
+      el.classList.add("flash");
+      setTimeout(() => el.classList.remove("flash"), 1100);
+    });
+  }, [gt]);
   // “有新消息”按数据算：来了消息或新字、并且没跟着末尾。用户自己展开东西不算。
   useLayoutEffect(() => {
     const f = follow.current;
@@ -175,7 +202,7 @@ function Stream({ app, e }) {
     const old = segmentMessages(h, s);
     if (old.length === 0) continue;
     rows.push(html`<${FoldRow} text=${`第 ${s} 段 · ${old.length} 条消息`} label=${openOld[s] ? "收起" : "展开"} onOpen=${() => setOpenOld({ ...openOld, [s]: !openOld[s] })} />`);
-    if (openOld[s]) rows.push(...renderItems(app, e, itemsOf(old), s, false, null));
+    if (openOld[s]) rows.push(...renderItems(app, e, itemsOf(old), s, false, null, null));
   }
   if (!pv && msgs.length > 0) {
     const first = msgs[0];
@@ -189,21 +216,21 @@ function Stream({ app, e }) {
     const first = shown[0];
     const lead = first && first.kind !== "fold" ? first.seq : base;
     rows.push(html`<${FoldRow} text=${`前面还有 ${lead} 条消息，正在读取…`} />`);
-    rows.push(...renderItems(app, e, shown, cur, running, onFork));
+    rows.push(...renderItems(app, e, shown, cur, running, onFork, starts));
   } else if (error && msgs.length > 0 && turn !== null) {
     const before = items.filter((it) => it.kind !== "fold" && it.seq < turn);
     const after = items.filter((it) => it.kind !== "fold" && it.seq >= turn);
     if (before.length > 0) {
       rows.push(html`<${FoldRow} text=${`这一轮前面还有 ${turn} 条消息`} label=${openPre ? "收起" : "展开"} onOpen=${() => setOpenPre(!openPre)} />`);
-      if (openPre) rows.push(...renderItems(app, e, before, cur, running, onFork));
+      if (openPre) rows.push(...renderItems(app, e, before, cur, running, onFork, starts));
     }
     const head = msgs[turn];
     const first = head && head.role === "user" ? describeStart(head) : "";
     rows.push(html`<${Band} label="这一轮" text=${`${head ? formatClock(app.clock(head.timestamp)) : ""} ${first}`} warn=${true} />`);
-    rows.push(...renderItems(app, e, after, cur, running, onFork));
+    rows.push(...renderItems(app, e, after, cur, running, onFork, starts));
   } else if (error && turn === null && msgs.length > 0) {
     rows.push(html`<${Band} label="这一轮" text="开头在上一段，这一段里是它的后半" warn=${true} />`);
-    rows.push(...renderItems(app, e, items, cur, running, onFork));
+    rows.push(...renderItems(app, e, items, cur, running, onFork, starts));
   } else {
     const shown = openMid ? items : foldMiddle(items, 2, 14);
     const folded = shown.length !== items.length || shown.some((x) => x.kind === "fold");
@@ -212,7 +239,7 @@ function Stream({ app, e }) {
         const next = shown[i + 1];
         const n = next && next.kind !== "fold" ? next.seq - it.from : it.to - it.from + 1;
         rows.push(html`<${FoldRow} text=${`中间还有 ${n} 条消息`} onOpen=${() => setOpenMid(true)} />`);
-      } else rows.push(...renderItems(app, e, [it], cur, running, onFork));
+      } else rows.push(...renderItems(app, e, [it], cur, running, onFork, starts));
     });
     void folded;
   }
@@ -250,15 +277,16 @@ function Stream({ app, e }) {
  * 条目变成行。`onFork` 非 null 时用户消息带分叉入口（只有当前段的用户消息）。
  * 助手消息带它的记录键，刚写完的那条靠它接手正在吐的字（typer.js）。
  * 行的 key 带进程 ID：切聚焦的进程时 Stream 不重建，行不能串。
- * @param {any} app @param {any} e @param {any[]} items @param {number} seg @param {boolean} running @param {((seq: number) => void) | null} onFork
+ * `starts` 是当前段的 `jobStarts`（调用和任务对得上才画命令条）；旧的段不传：它的任务号和任务表对不上。
+ * @param {any} app @param {any} e @param {any[]} items @param {number} seg @param {boolean} running @param {((seq: number) => void) | null} onFork @param {ReadonlyMap<number, { seq: number, id: string }> | null} starts
  */
-function renderItems(app, e, items, seg, running, onFork) {
+function renderItems(app, e, items, seg, running, onFork, starts) {
   /** @type {any[]} */
   const out = [];
   for (const it of items) {
     if (it.kind === "user") out.push(html`<${UserRow} key=${`u${e.id}:${seg}:${it.seq}`} app=${app} item=${it} onFork=${onFork} />`);
     else if (it.kind === "handoff") out.push(html`<${HandoffRow} key=${`h${e.id}:${seg}:${it.seq}`} app=${app} item=${it} segment=${seg} />`);
-    else if (it.kind === "assistant") out.push(html`<${AssistantRow} key=${`a${e.id}:${seg}:${it.seq}`} app=${app} item=${it} running=${running && e.self.phase.tag === "awaitingTool"} slot=${slotKey(e.id, seg, it.seq)} out=${app.streamOutput(e.id)} />`);
+    else if (it.kind === "assistant") out.push(html`<${AssistantRow} key=${`a${e.id}:${seg}:${it.seq}`} app=${app} item=${it} running=${running && e.self.phase.tag === "awaitingTool"} slot=${slotKey(e.id, seg, it.seq)} out=${app.streamOutput(e.id)} starts=${starts} />`);
     else if (it.kind === "orphanResult") out.push(html`<${OrphanRow} key=${`o${e.id}:${seg}:${it.seq}`} app=${app} item=${it} />`);
   }
   return out;
@@ -277,6 +305,8 @@ export function ProcessView({ app }) {
   return html`<${Fragment}>
     <${Plate} app=${app} e=${e} />
     <${Stream} app=${app} e=${e} />
+    <${JobDock} app=${app} e=${e} />
     <${Compose} key=${e.id} app=${app} e=${e} name=${name} note=${note} />
+    ${app.jobView && html`<${JobViewer} key=${`${e.id}:${app.jobView.n}`} app=${app} e=${e} n=${app.jobView.n} />`}
   </${Fragment}>`;
 }

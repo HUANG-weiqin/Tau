@@ -16,7 +16,6 @@ import { serve } from "../../../src/server/serve.ts";
 import type { Service } from "../../../src/server/serve.ts";
 import { runToolDef } from "../../../src/tools/tooldef.ts";
 import { createBridge } from "../../../extras/gui/bridge/server.ts";
-import { parseExit } from "../../../extras/gui/bridge/bg.ts";
 import { talk } from "../../../extras/tools/client.ts";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
 import { phaseText } from "../../../extras/tools/wait.ts";

@@ -52,7 +52,7 @@ function activityOf(app, p) {
     for (const it of itemsOf(app.messages(e.id))) {
       if (it.kind !== "user") continue;
       it.letters.forEach((l, i) => {
-        if (l.from === "user") return;
+        if (l.from === "user" || l.from === "bg") return;
         const sender = app.entryOf(l.id);
         out.push({ key: `l:${e.id}:${it.ts}:${i}`, ts: app.clock(it.ts), kind: l.from === "reply" ? "reply" : "letter", who, from: sender ? nameOf(app, sender) : l.id, text: clipText(l.text.replace(/\s+/g, " ").trim(), 120) });
       });

@@ -12,7 +12,7 @@ export const HANDOFF_HEADER = "（这是你在上一个工作段结束时写的�
 export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户消息。）";
 
 /**
- * 一封信，来自消息的 `tau.letters`。`user`：用户的信；`bg`：任务的结束通知（D117，靠 `tau.jobs` 认，`name` 是“任务 n”）或旧段里带前缀的完成通知（`name` 是任务名）；
+ * 一封信，来自消息的 `tau.letters`。`user`：用户的信；`bg`：旧段里带前缀的完成通知（`name` 是任务名；D117 的通知不是信，见 `Notice`）；
  * `process`：别的进程的信，`waiting` 是写信时它在等回信（有 `replyTo`）；
  * `reply`：回信，`ended` 是那一轮的结束原因。`hops` 是跳数；没有 `tau` 的旧消息没有它。
  * @typedef {{ from: "user", text: string, hops?: number }
@@ -20,11 +20,13 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
  *   | { from: "process", id: string, preset: string, waiting: boolean, text: string, hops?: number }
  *   | { from: "reply", id: string, endedText: string, ended: Ended, text: string, hops?: number }} Letter
  */
+/** 任务结束的通知（D117）：内核写的用户消息，不是信。`jobs` 是 `tau.jobs`（一项一个任务），`text` 是通知原文，原样显示，不解析。 @typedef {{ jobs: NoticeJob[], text: string }} Notice */
+/** @typedef {{ n: number, command: string, outcome: string, code?: number, ms?: number }} NoticeJob */
 /** @typedef {{ hash: string, mimeType: string }} ImageRef */
-/** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。`job`：这个结果和任务有关（D117，`running` 是放了手，`ended` 是结束了它），没有关系就没有这个键。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null, job?: { n: number, state: "running" | "ended" } }} CallResult */
+/** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。`job`：这个结果和任务有关（D117，`running` 是放了手，`ended` 是结束了它），没有关系就没有这个键。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null, job?: { n: number, state: "running" | "ended", own?: true } }} CallResult */
 /** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null }} Call */
 /**
- * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, letters: Letter[], images: ImageRef[] }
+ * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, notice: Notice | null, letters: Letter[], images: ImageRef[] }
  *   | { kind: "handoff", seq: number, ts: number, note: string, carried: string | null, brief: string | null, images: ImageRef[] }
  *   | { kind: "assistant", seq: number, ts: number, text: string, thinking: string, calls: Call[], stopReason: string | null, errorMessage: string | null }
  *   | { kind: "orphanResult", seq: number, ts: number, name: string, result: CallResult }
@@ -120,25 +122,26 @@ function letterOf(meta, text) {
  * 文字被截过的消息，`tau.letters` 没有 `at`：整段文字当成一封信，发送者取第一封。
  * @param {import("./types.js").UserMessage} m
  * `nearText` 不是 null：快到换段阈值的程序提醒（`tau.near`），`note` 是 null（那是“自动加在信前”的上一轮说明），界面标签用 `NEAR_NOTE`，`nearText` 是全文，没有信。
- * @returns {{ note: string | null, nearText: string | null, handoff: { note: string, carried: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
+ * `notice` 不是 null：任务结束的通知（`tau.jobs`），没有信。
+ * @returns {{ note: string | null, nearText: string | null, notice: Notice | null, handoff: { note: string, carried: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
  */
 export function parseUser(m) {
   const text = tauText(m);
   const images = imagesOf(m.content);
   const tau = m.tau;
-  if (!tau) return { note: null, nearText: null, handoff: null, letters: [{ from: "user", text }], images };
+  if (!tau) return { note: null, nearText: null, notice: null, handoff: null, letters: [{ from: "user", text }], images };
   // 内核在快到换段阈值时写进段的提醒：不是信，只认 `tau.near`，不看文字。
-  if (tau.near === true) return { note: null, nearText: text, handoff: null, letters: [], images };
-  // 任务的结束通知（D117）：内核写的用户消息，不是信（`letters` 是空的），只认 `tau.jobs`。界面上和旧的完成通知一样显示成后台任务。
+  if (tau.near === true) return { note: null, nearText: text, notice: null, handoff: null, letters: [], images };
+  // 任务的结束通知（D117）：内核写的用户消息，不是信（`letters` 是空的），只认 `tau.jobs`。
   const jobs = noticeJobs(m);
-  if (jobs !== null) return { note: null, nearText: null, handoff: null, letters: [{ from: "bg", name: jobs.map((j) => `任务 ${j.n}`).join("、"), text, hops: 0 }], images };
+  if (jobs !== null) return { note: null, nearText: null, notice: { jobs, text }, handoff: null, letters: [], images };
   const note = tau.after === undefined ? null : `上一轮${endedLabel(tau.after)}`;
   const ats = tau.letters.flatMap((l) => (l.at ? [l.at] : []));
   // 没有文字的信（只有图片）没有 `at`；有文字却一封都没有 `at`，是文字被截过。
   const clipped = ats.length === 0 && text !== "";
   /** @type {Letter[]} */
   const letters = clipped ? (tau.letters[0] ? [letterOf(tau.letters[0], text)] : []) : tau.letters.map((l) => letterOf(l, l.at ? text.slice(l.at[0], l.at[1]) : ""));
-  if (tau.handoff !== true) return { note, nearText: null, handoff: null, letters, images };
+  if (tau.handoff !== true) return { note, nearText: null, notice: null, handoff: null, letters, images };
   // 换段后的第一条：说明在前，带过来的消息（有正文的信）在后。D116 起的第一条按 `tau.note` 取说明（它前面还有用户原话块和简略视图）；旧的第一条按旧开头切。
   const nt = tau.note && tau.note[0] <= tau.note[1] && tau.note[1] <= text.length ? tau.note : null;
   const from = nt ? nt[0] : text.startsWith(HANDOFF_HEADER) ? HANDOFF_HEADER.length : 0;
@@ -148,12 +151,12 @@ export function parseUser(m) {
   const noteEnd = nt ? nt[1] : b ? (b[0] - 2 >= from && text.slice(b[0] - 2, b[0]) === "\n\n" ? b[0] - 2 : b[0]) : -1;
   if (ats.length === 0) {
     const at = nt || b ? noteEnd : text.indexOf("\n\n" + CARRY_HEADER, from);
-    return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
+    return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
   }
   const first = Math.min(...ats.map((a) => a[0]));
   const last = Math.max(...ats.map((a) => a[1]));
   const at = nt || b ? noteEnd : text.lastIndexOf("\n\n" + CARRY_HEADER, first);
-  return { note: null, nearText: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
+  return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
 }
 
 /**
@@ -161,7 +164,9 @@ export function parseUser(m) {
  * @param {import("./types.js").UserMessage} m
  */
 export function describeStart(m) {
-  const l = parseUser(m).letters[0];
+  const p = parseUser(m);
+  if (p.notice !== null) return "由后台任务的完成通知开始";
+  const l = p.letters[0];
   if (l?.from === "process") return `由 ${l.preset} 的来信开始`;
   if (l?.from === "bg") return "由后台任务的完成通知开始";
   return l?.from === "reply" ? "开始" : "由你的来信开始";
@@ -222,7 +227,7 @@ export function toItems(messages, base = 0) {
   messages.forEach((m, seq) => {
     if (m.role === "user") {
       const p = parseUser(m);
-      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, note: p.handoff.note, carried: p.handoff.carried, brief: p.handoff.brief, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, letters: p.letters, images: p.images });
+      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, note: p.handoff.note, carried: p.handoff.carried, brief: p.handoff.brief, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, notice: p.notice, letters: p.letters, images: p.images });
     } else if (m.role === "assistant") {
       /** @type {Call[]} */
       const calls = [];
@@ -354,32 +359,44 @@ function isNear(m) {
 /**
  * 第 `i` 条是不是一轮的开头：用户消息，前面不是工具结果；或者前面是工具结果但带 `tau.after`
  * （上一轮没正常结束，停在工具结果上，下一封信带说明开新的一轮）。
+ * 任务结束的通知（`noticeJobs` 认得的用户消息）不一定开一轮（D117 规则 5）：
+ * - 运行中到的通知在安全点并进段，前面是工具结果，和运行中到的信一样不开一轮。
+ * - 上一轮被停止、步数用完或出错的空闲进程，内核只把通知写进段，不叫醒它。
+ * 所以通知前面不是工具结果、后面紧跟着助手消息，才算开了一轮；它是最后一条时，看进程是不是在跑。
+ * 认不出的一种：通知叫醒了进程，第一次请求就失败（失败的回复不入段）。这时按没开算，这一轮从更早的信算起，只会多显示，不会少。
  * @param {readonly Message[]} messages
  * @param {number} i
+ * @param {boolean} running 进程在跑（只在通知是最后一条时用）
  */
-function opensTurn(messages, i) {
+function opensTurn(messages, i, running) {
   const m = messages[i];
   if (m?.role !== "user" || m.tau?.near === true) return false;
   let p = i - 1;
   while (p >= 0 && isNear(messages[p])) p--; // 程序提醒不算信，跳过它看前一条
-  if (messages[p]?.role !== "toolResult") return true;
-  return m.tau?.after !== undefined;
+  const afterResult = messages[p]?.role === "toolResult";
+  if (noticeJobs(m) !== null) {
+    if (afterResult) return false;
+    const next = messages[i + 1];
+    return next === undefined ? running : next.role === "assistant";
+  }
+  return !afterResult || m.tau?.after !== undefined;
 }
 
 /**
  * 这一轮开头那封信的序号：最后一封开新一轮的用户消息（见 `opensTurn`），连着的用户消息取第一条。
  * （运行中到的信在安全点并进段，前面是工具结果。）段里没有时是 null：这一轮中途换过段，开头在上一段。
  * @param {readonly Message[]} messages
+ * @param {boolean} [running] 进程在跑；拿不到进程状态的调用点不传，按“没在跑”算
  * @returns {number | null}
  */
-export function turnStart(messages) {
+export function turnStart(messages, running = false) {
   let i = messages.length - 1;
-  while (i >= 0 && !opensTurn(messages, i)) i--;
+  while (i >= 0 && !opensTurn(messages, i, running)) i--;
   if (i < 0) return null;
   // 往前连着的用户消息取第一条；提醒不是信，跳过它继续往前（它本身不会成为返回值）。
   for (let p = i - 1; p >= 0; p--) {
     if (isNear(messages[p])) continue;
-    if (messages[p]?.role !== "user") break;
+    if (messages[p]?.role !== "user" || noticeJobs(messages[p]) !== null) break; // 通知后面跟的是用户消息，它没开这一轮
     i = p;
   }
   const first = messages[i];

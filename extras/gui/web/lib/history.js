@@ -163,6 +163,20 @@ export function alignPreview(start, msgs) {
 }
 
 /**
+ * 消息流现在显示的消息：整段读到了用整段；整段还没读到预览的末尾时用预览（只有末尾一截）。
+ * `base` 是第一条在段里的序号，`preview` 是用的预览。
+ * @param {History} h
+ * @param {Preview | undefined} pv
+ * @param {number} segment 当前段号
+ * @returns {{ msgs: Message[], base: number, preview: boolean }}
+ */
+export function shownMessages(h, pv, segment) {
+  const full = segmentMessages(h, segment);
+  const use = pv && pv.segment === segment && full.length < pv.start + pv.msgs.length ? pv : null;
+  return { msgs: use ? use.msgs : full, base: use ? use.start : 0, preview: use !== null };
+}
+
+/**
  * watch 推来的消息正好接在预览末尾就并进去（新数组），否则原样返回。
  * @param {Preview} pv
  * @param {{ segment: number, seq: number, message: Message }} reply

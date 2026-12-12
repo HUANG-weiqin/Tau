@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { listBgLogs } from "./bg.ts";
 import { forward } from "./forward.ts";
 import { createGit, runGit } from "./git.ts";
 import { listJobs, readJob } from "./jobs.ts";
@@ -224,11 +223,6 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
         return json(res, 200, await relayStatus(mcpPipe));
       case "git":
         return json(res, 200, await git(body));
-      case "bg": {
-        const p = body.processes;
-        if (!Array.isArray(p) || p.some((x) => typeof x !== "string" || x === "" || /[\\/:\0]/.test(x))) throw new HttpError(400, "processes 必须是进程 ID 的数组");
-        return json(res, 200, { logs: listBgLogs(home, p as string[]) });
-      }
       case "job/list":
         return json(res, 200, listJobs(home, body));
       case "job/read":

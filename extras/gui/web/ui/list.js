@@ -3,6 +3,7 @@
 import { html, projTitle, Icon, Tex, Lamp, pad2, Pill, showMenu, useRef, useState, useEffect, useLayoutEffect } from "./common.js";
 import { formatAgo, formatDuration, contextPercent } from "../lib/format.js";
 import { removeAgent } from "../lib/state.js";
+import { jobCount } from "../lib/derive.js";
 import { askRemove } from "./remove.js";
 
 const FILTERS = /** @type {const} */ ([
@@ -31,6 +32,7 @@ export function railIds(view, gui, query) {
   }
   for (const e of view.temps.errors) ids.push(e.id);
   for (const e of view.temps.running) ids.push(e.id);
+  for (const e of view.temps.jobIdle) ids.push(e.id);
   if (searching || isOpen(gui, "idle")) {
     for (const e of view.temps.idle.today) ids.push(e.id);
     for (const e of view.temps.idle.week) ids.push(e.id);
@@ -83,10 +85,18 @@ function GroupHead({ title, en, count, children }) {
   return html`<div class="ghead"><span style="font-size:12px;font-weight:900">${title}</span><span class="label dim">${en}</span><span class="sep"></span>${children}<span class="mono dim" style="font-size:11px">${count}</span></div>`;
 }
 
-/** 一行的右侧文字：阶段和时长。 */
+/** 在跑的任务数的小标（D117）：已放手、还在跑的命令。没有就不画。 @param {{ n: number }} p */
+function JobMark({ n }) {
+  if (n <= 0) return null;
+  return html`<span class="jm" title=${`${n} 个任务在跑`} aria-label=${`任务 ${n}`}><i class="pulse" aria-hidden="true"></i><b>${n}</b></span>`;
+}
+
+/** 一行的右侧文字：阶段和时长。空闲但还有任务在跑时写出来：看起来没事，其实还有东西在跑。 */
 function rowSub(app, e) {
   const d = app.describe(e);
   if (e.status === "running") return d.tool ? `${d.label} · ${d.tool} ${d.dur}` : `${d.label} · ${d.dur}`;
+  const jobs = jobCount(e);
+  if (jobs > 0) return `空闲 · ${jobs} 个任务在跑`;
   const at = app.lastAt[e.id];
   return `空闲 · ${at !== undefined ? formatDuration(app.now - at) : d.dur}`;
 }
@@ -109,6 +119,7 @@ function TeamRow({ app, e, n, t, nested = false, tag }) {
     </span>
     <span class="rend">
       <span class="rend1">
+        <${JobMark} n=${jobCount(e)} />
         ${kids > 0 && html`<span class="kids" title=${`它开的进程里有 ${kids} 个在跑`}><${Icon} name="reply" size=${11} sw=${2.8} />${kids}</span>`}
         <${Lamp} phase=${e.self.phase.tag} />
       </span>
@@ -162,15 +173,17 @@ function TempRow({ app, e }) {
   const d = app.describe(e);
   const at = app.lastAt[e.id];
   const endedLabel = e.self.phase.tag === "idle" ? d.endedText : "";
+  const jobs = jobCount(e);
   return html`<button type="button" class=${`row temp ${e.status}`} data-st=${e.status} aria-current=${cur ? "true" : undefined} onClick=${() => app.focusProcess(e.id)} onContextMenu=${processMenu(e.id)}>
     ${cur && html`<span class="rbar" aria-hidden="true"></span>`}
     <span class=${`glyph ${e.status} ${e.status === "running" ? "pulse" : ""}`} aria-hidden="true"></span>
     <span class="rmain">
       <span class="ttitle ell" style=${t.known ? "" : "font-family:var(--mono);font-size:12px"}>${t.title}</span>
       <span class="tmeta"><span class="mono">${e.id}</span><span class="arrow" aria-hidden="true">←</span><span class="ell">${from}</span>${t.note && html`<span class="ell dim">· ${t.note}</span>`}</span>
+      ${jobs > 0 && e.status !== "running" && html`<span class="tmeta jobsub"><span class="ell">空闲 · ${jobs} 个任务在跑</span></span>`}
     </span>
     <span class="rend">
-      ${e.status === "running" ? html`<${Lamp} phase=${e.self.phase.tag} />` : e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : html`<span class=${`ended ${endedLabel === "被停止" || endedLabel === "步数用完" ? "mid" : ""}`}>${endedLabel}</span>`}
+      <span class="rend1"><${JobMark} n=${jobs} />${e.status === "running" ? html`<${Lamp} phase=${e.self.phase.tag} />` : e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : html`<span class=${`ended ${endedLabel === "被停止" || endedLabel === "步数用完" ? "mid" : ""}`}>${endedLabel}</span>`}</span>
       <span class="mono dim tt">${e.status === "running" ? (d.tool ? `${d.tool} ${d.dur}` : d.dur) : at !== undefined ? formatAgo(app.now - at) : ""}</span>
     </span>
   </button>`;
@@ -196,7 +209,7 @@ export function ProcList({ app }) {
     return html`<section class="plist" aria-label="进程"><${Tex} kind="tx-dots-d" mask="linear-gradient(#000 0, transparent 230px)" /><div class="plist-empty"><p>还没有项目。</p><${Pill} icon="plus" label="打开项目" onClick=${(/** @type {Event} */ e) => app.openDialog("openproj", /** @type {Element} */ (e.currentTarget))} /></div></section>`;
   }
   const temps = view.temps;
-  const tempTotal = temps.errors.length + temps.running.length + temps.idleCount;
+  const tempTotal = temps.errors.length + temps.running.length + temps.jobIdle.length + temps.idleCount;
   // 筛选和搜索没命中的组只剩组头。
   const hasTeam = p.entries.some((e) => e.kind === "team") || p.presets.some((x) => x.memory) || p.agents.length > 0;
   const hasTemp = p.entries.some((e) => e.kind === "temp");
@@ -204,7 +217,7 @@ export function ProcList({ app }) {
   const latest = [...temps.idle.today, ...temps.idle.week, ...temps.idle.older].map((e) => app.lastAt[e.id]).filter((x) => x !== undefined).sort((a, b) => b - a)[0];
   const pi = p.pinnedIndex;
   const ptitle = projTitle(app, p);
-  const sig = `${view.teams.length}:${temps.errors.length}:${temps.running.length}:${temps.idleCount}:${idleOpen}:${app.filter}:${app.query}:${app.entries.map((e) => e.status[0]).join("")}`;
+  const sig = `${view.teams.length}:${temps.errors.length}:${temps.running.length}:${temps.jobIdle.length}:${temps.idleCount}:${idleOpen}:${app.filter}:${app.query}:${app.entries.map((e) => e.status[0]).join("")}`;
 
   return html`<section class="plist" aria-label=${`${p.name} 的进程`}>
     <${Tex} kind="tx-dots-d" mask="linear-gradient(#000 0, transparent 230px)" />
@@ -240,6 +253,7 @@ export function ProcList({ app }) {
         </${GroupHead}>`}
         ${temps.errors.map((e) => html`<${TempRow} key=${e.id} app=${app} e=${e} />`)}
         ${temps.running.map((e) => html`<${TempRow} key=${e.id} app=${app} e=${e} />`)}
+        ${temps.jobIdle.map((e) => html`<${TempRow} key=${e.id} app=${app} e=${e} />`)}
         ${temps.idleCount > 0 && !searching && app.filter === "all" && html`<button type="button" class="row fold" aria-expanded=${idleOpen} onClick=${() => app.setGui((g) => ({ collapsed: { ...g.collapsed, "open:idle": !idleOpen } }))}>
           <span class="chev" style=${idleOpen ? "" : "transform:rotate(-90deg)"}><${Icon} name="down" size=${12} sw=${2.8} color="var(--fg2)" /></span>
           <span style="font-size:12.5px;font-weight:700;white-space:nowrap">${idleOpen ? "收起空闲的" : `空闲的 ${temps.idleCount} 个`}</span>

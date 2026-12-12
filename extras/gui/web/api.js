@@ -175,7 +175,6 @@ export const deletePreset = (/** @type {string} */ id) => post("/api/presets/del
 export const getState = () => post("/api/state", {}).then((r) => r.state ?? {});
 export const setState = (/** @type {Record<string, unknown>} */ set) => post("/api/state", { set }).then((r) => r.state ?? {});
 export const git = (/** @type {string} */ workdir, /** @type {string} */ what, /** @type {string} [file] */ file) => post("/api/git", { workdir, what, ...(file !== undefined ? { file } : {}) });
-export const bg = (/** @type {string[]} */ processes) => post("/api/bg", { processes }).then((r) => r.logs ?? []);
 /**
  * 一个进程的任务（D117）：只看磁盘，按任务号，最多最近 200 个。`createdAt` 是进程的创建时刻，`lib/jobs.js` 的 `jobsCreatedAt` 从投影算。
  * @param {string} process

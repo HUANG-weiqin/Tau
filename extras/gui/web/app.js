@@ -4,13 +4,15 @@ import { html, Pill, useEffect, useState, TipLayer, MenuLayer } from "./ui/commo
 import * as api from "./api.js";
 import { createConn, createHistoryReader, createPeeker } from "./conn.js";
 import { emptyStore, reduce, textShown, streamingText, streamingLive, streamingOutput, childCounts } from "./lib/store.js";
-import { emptyHistory, segmentMessages, lastTimestamp, applyPushed, pushPreview } from "./lib/history.js";
+import { emptyHistory, segmentMessages, lastTimestamp, applyPushed, pushPreview, shownMessages } from "./lib/history.js";
 import { buildEntries, buildProjects, railSections, projectView, chiefCurrent, attention, seenFromInspect } from "./lib/derive.js";
 import { describeNow, phaseStartedAt, HANDOFF_LETTER } from "./lib/messages.js";
 import { processTitle } from "./lib/titles.js";
 import { needsInspect } from "./lib/session.js";
 import { stopOrder } from "./lib/order.js";
 import { formatDuration } from "./lib/format.js";
+import { jobTable, jobCounts, NO_CALL } from "./lib/jobs.js";
+import { createJobsData } from "./jobsdata.js";
 import * as gs from "./lib/state.js";
 import { formatHash, parseHash } from "./lib/route.js";
 import { Rail } from "./ui/rail.js";
@@ -79,8 +81,15 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {AssetView | null} assetView 资产页选中了什么：`id` 是预设 ID，`ns` 是记忆库名，`sec` 是工具页的分节，`isNew` 是新建态。
  * @property {"all" | "running" | "error"} filter 进程栏的筛选。
  * @property {string} query 进程栏的搜索词。
- * @property {number} tab 详情栏现在的选项卡，0 到 2。聚焦进程时 0 概况、1 改动、2 后台；聚焦项目时 0 概况、1 分支、2 后台。
+ * @property {number} tab 详情栏现在的选项卡，0 到 2。聚焦进程时 0 概况、1 改动、2 任务；聚焦项目时 0 概况、1 分支、2 任务。
+ * @property {JobsView} jobs 聚焦进程的任务表（`lib/jobs.js` 的 `jobTable`）。聚焦的不是进程时 `process` 是 null，`rows` 是空的。
+ * @property {{ process: string, n: number } | null} jobView 任务查看器现在看的是哪个进程的哪个任务。换了聚焦的进程它就是 null。
+ * @property {{ process: string, seq: number, id: string } | null} goto 等着消息流去办的“跳到调用”：哪个进程、调用所在的助手消息在段里的序号、调用 id。消息流办完（滚过去，或找不到弹提示）就用 `clearGoto` 清掉。
  * @property {{ name: string, rect: { left: number, top: number, right: number, bottom: number } | null, props: any } | null} dialog 打开着的弹窗：`chief | newproc | openproj | projects | clean | settings | session | switchmodel | memory | diff`。`props` 是打开时传的。
+ *
+ * 聚焦进程的任务数据。`rows`：任务表，号从大到小；`counts`：`jobCounts` 的结果；`loaded`：磁盘清单读到过了（没读到时等待中的和已结束的行还不全）；
+ * `createdAt`：进程的创建时刻（任务目录名里的那一段），算不出是 null；`tails`：任务号 → 输出文件末尾的一截原文，只在有人声明要显示时（`watchJobTails`）才读。
+ * @typedef {{ process: string | null, rows: import("./lib/jobs.js").JobRow[], counts: ReturnType<typeof jobCounts>, loaded: boolean, createdAt: number | null, tails: Readonly<Record<number, string>> }} JobsView
  *
  * 读取（函数）
  * @typedef {object} AppReaders
@@ -112,7 +121,12 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {(id: string) => Promise<void>} remove 删一个空闲进程。被拒绝时抛错，原因是服务给的；不弹提示，由调用方写在确认框里。
  * @property {() => Promise<number>} sweep 清没人引用的图片，回删掉的个数。
  * @property {(patch: Record<string, unknown> | ((g: GuiState) => Record<string, unknown>)) => Promise<void>} setGui 改界面数据：顶层键整个覆盖。先改页面里的，再写文件。补丁用 `lib/state.js` 的函数算。传函数时，写之前先读文件里的最新状态再算，别的页面改过的不会被盖掉。
- * @property {(processes: string[]) => Promise<any[]>} bg 桥的 `/api/bg`。
+ * @property {(process: string, n: number, opener?: HTMLElement | null) => void} openJob 打开任务查看器（要聚焦的不是这个进程就先聚焦它）。`opener` 是点的那个键，关闭以后焦点回到它。
+ * @property {() => void} closeJob 关闭任务查看器，焦点回到打开它的键。
+ * @property {(callSeq: number | null, callId: string | null) => void} gotoCall 关掉任务查看器，滚到启动任务的那条调用并闪一下。参数取自任务表的一行（`callSeq`、`callId`）。折在“中间还有 n 条消息”里的先展开；跳转时停掉跟随末尾。调用不在已读的消息里（在前面的段里）时只弹一句提示。
+ * @property {() => void} clearGoto 消息流办完了“跳到调用”，清掉它。
+ * @property {(process: string, n: number) => Promise<void>} stopJob 结束一个已放手的任务（`job_stop`）。不弹确认：两步确认在 `ui/jobs.js` 的 `StopKey` 里。
+ * @property {() => () => void} watchJobTails 声明有一处要显示在跑任务的末尾预览，回的函数撤销声明；没有声明就不读。`ui/jobs.js` 的 `useJobTails` 包着它。
  * @property {() => Promise<void>} reloadPresets 重读预设文件。
  * @property {() => Promise<void>} reloadDefs 重读已装的工具定义（工具定义弹窗装完、删完以后调）。
  * @property {(p: Record<string, unknown>) => Promise<void>} createPreset 建预设文件，成功后重读预设。
@@ -195,6 +209,10 @@ const S = {
   tab: 0,
   /** @type {{ name: string, rect: any, props: any } | null} */
   dialog: null,
+  /** 任务查看器：看的是哪个进程的哪个任务。 @type {{ process: string, n: number } | null} */
+  jobView: null,
+  /** 等着消息流去办的“跳到调用”。 @type {{ process: string, seq: number, id: string } | null} */
+  goto: null,
   /** @type {{ text: string, id: number } | null} */
   toastMsg: null,
 };
@@ -402,6 +420,7 @@ function onReply(r) {
     if (!S.gotPs) S.firstPrune = true;
     S.gotPs = true;
     S.psFresh = true;
+    jobsData.notePs(r.processes);
     for (const p of r.processes) S.ever.add(p.self.id);
     for (const id of Object.keys(S.hist)) if (!S.store.procs[id]) delete S.hist[id];
     for (const id of Object.keys(S.preview)) if (!S.store.procs[id]) delete S.preview[id];
@@ -417,6 +436,7 @@ function onReply(r) {
     if (S.snapsReady && (!S.snaps[r.self.id] || needsInspect(before, r.self))) loadSnaps(r.self.id, true);
   }
   else if (r.type === "removed") {
+    jobsData.forget(r.process);
     delete S.snaps[r.process];
     delete S.hist[r.process];
     delete S.preview[r.process];
@@ -549,6 +569,36 @@ function messagesOf(id) {
   return p && self && p.segment === self.segment ? p.msgs : [];
 }
 
+/** 聚焦进程的任务数据：磁盘清单和末尾预览（`jobsdata.js`）。变了才重画。 */
+const jobsData = createJobsData({
+  list: api.jobList,
+  read: api.jobRead,
+  ps: async () => (await api.tauAll({ op: "ps" })).find((r) => r.type === "ps")?.processes ?? [],
+  changed: () => schedule(),
+});
+/** 打开任务查看器的那个键。关闭以后焦点回到它。 @type {HTMLElement | null} */
+let jobOpener = null;
+/** @type {JobsView} */
+const NO_JOBS = { process: null, rows: [], counts: jobCounts([]), loaded: false, createdAt: null, tails: {} };
+/** 上次算出的任务表和它的依据：依据没变就复用，不每次渲染都重算。 @type {{ id: string, sig: unknown[], value: JobsView } | null} */
+let jobsMemo = null;
+
+/** @param {string | null} id 聚焦的进程 @returns {JobsView} */
+function jobsOf(id) {
+  const self = id ? S.store.procs[id]?.self : undefined;
+  if (!id || !self) return NO_JOBS;
+  const { msgs, base } = shownMessages(S.hist[id] ?? emptyHistory(), S.preview[id], self.segment);
+  const disk = jobsData.disk();
+  const tails = jobsData.tails();
+  const ph = self.phase;
+  const sig = [JSON.stringify(self.jobs ?? []), ph.tag, ph.tag === "awaitingTool" ? ph.n : null, msgs, base, disk, tails];
+  if (jobsMemo && jobsMemo.id === id && jobsMemo.sig.length === sig.length && jobsMemo.sig.every((x, i) => x === sig[i])) return jobsMemo.value;
+  const rows = jobTable(self, disk, msgs, base);
+  const value = { process: id, rows, counts: jobCounts(rows), loaded: disk !== null, createdAt: jobsData.createdAt(id), tails };
+  jobsMemo = { id, sig, value };
+  return value;
+}
+
 /** @param {any} ended */
 function endedText(ended) {
   if (ended === undefined) return "";
@@ -620,6 +670,9 @@ function compute() {
     filter: S.filter,
     query: S.query,
     tab: S.tab,
+    jobs: jobsOf(focusedId),
+    jobView: S.jobView !== null && S.jobView.process === focusedId ? S.jobView : null,
+    goto: S.goto,
     dialog: S.dialog,
 
     clock: (ts) => ts - S.skew,
@@ -771,7 +824,35 @@ function compute() {
     },
     sweep: () => loud(api.tauAll({ op: "sweep" }).then((rs) => rs.find((r) => r.type === "swept")?.blobs ?? 0)),
     setGui,
-    bg: (ids) => loud(api.bg(ids)),
+    openJob: (process, n, opener) => {
+      jobOpener = opener ?? null;
+      S.jobView = { process, n };
+      if (S.route.proc !== process) app.focusProcess(process);
+      schedule();
+    },
+    closeJob: () => {
+      const back = jobOpener;
+      jobOpener = null;
+      if (S.jobView === null) return;
+      S.jobView = null;
+      schedule();
+      if (back) setTimeout(() => back.isConnected && back.focus({ preventScroll: true }), 0);
+    },
+    gotoCall: (callSeq, callId) => {
+      app.closeJob();
+      const process = S.route.proc;
+      if (callSeq === null || callId === null || process === null) {
+        toast(NO_CALL);
+        return;
+      }
+      S.goto = { process, seq: callSeq, id: callId };
+      schedule();
+    },
+    clearGoto: () => {
+      S.goto = null;
+    },
+    stopJob: (process, n) => loud(api.jobStop(process, n).then(() => jobsData.poll())),
+    watchJobTails: () => jobsData.wantTails(),
     reloadPresets,
     reloadDefs,
     createPreset: (p) =>
@@ -1057,7 +1138,9 @@ function Root() {
     document.addEventListener("visibilitychange", onVis);
     pendingDlg = h.dlg;
     pendingNs = h.ns;
+    jobsData.start();
     return () => {
+      jobsData.stop();
       clearInterval(tick);
       clearInterval(resync);
       document.removeEventListener("visibilitychange", onVis);
@@ -1111,6 +1194,20 @@ function Root() {
       if (name === "memory") {
         if (ns) setTimeout(() => openDialog(name, undefined, { ns }), 60);
       } else setTimeout(() => openDialog(name), 60);
+    }
+  });
+  // 聚焦进程的任务数据：每次渲染以后告诉它现在的阶段、放手的任务、任务页和查看器开没开（什么时候读见 jobsdata.js）。
+  useEffect(() => {
+    const id = app.focusedId;
+    const rec = id ? S.store.procs[id] : undefined;
+    jobsData.sync({ self: rec?.self ?? null, pageOpen: app.assetView === null && app.focusKind === "process" && app.tab === 2, viewing: app.jobView !== null, liveEmpty: id ? streamingOutput(S.store, id) === "" : true });
+  });
+  // 换了聚焦的进程，任务查看器关掉。
+  useEffect(() => {
+    if (S.jobView !== null && S.jobView.process !== app.focusedId) {
+      S.jobView = null;
+      jobOpener = null;
+      schedule();
     }
   });
   // 键盘。
