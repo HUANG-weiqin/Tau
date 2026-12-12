@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import type { Api, Model, Models, SimpleStreamOptions, ThinkingLevel } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { createActions, MODEL_RETRIES } from "../../src/executor/actions.ts";
-import { outputMax } from "../../src/kernel/derive.ts";
-import type { Message, PresetSnapshot } from "../../src/kernel/types.ts";
+import { buildContext } from "../../src/kernel/context.ts";
+import { contextUsed, handoffRequestMax, handoffThreshold, MARGIN_TOKENS, MESSAGE_MAX_BYTES, outputMax } from "../../src/kernel/derive.ts";
+import { assistant, call } from "../kernel/helpers.ts";
+import type { Message, PresetSnapshot, Process } from "../../src/kernel/types.ts";
 import { start } from "../../src/kernel/decide.ts";
 import { PRESET } from "./fixtures.ts";
 
@@ -73,6 +75,44 @@ test("模型的 maxTokens 比 outputMax 小时，cap 是模型的上限", async 
   await createActions(models, noText, "test-pipe", () => undefined).callModel(job(p), new AbortController().signal);
   assert.equal(calls[0]!.model.maxTokens, 64_000);
   assert.equal(calls[0]!.options.maxTokens, 64_000);
+});
+
+test("输出上限随请求缩小：阈值开高了，或请求加一次回复超过窗口，才缩（D118）", async () => {
+  const usualPreset = preset("anthropic/claude-haiku-4-5");
+  const p: PresetSnapshot = { ...usualPreset, handoff: 1_000_000 };
+  const W = p.contextWindow;
+  /** 段：一条回复用量 `used`，带一个超过字节上限的结果。返回执行器要的输出上限和请求的用量。 */
+  const run = async (used: number, handoff = false, pr = p) => {
+    const { models, calls } = recording();
+    const j = job(pr);
+    const segment: Message[] = [...j.segment, assistant({ usage: used, calls: [call("c1")] }), { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "x".repeat(MESSAGE_MAX_BYTES) }], isError: false, timestamp: 0 }];
+    const process: Process = handoff ? { ...j.process, lastEffect: 1, phase: { tag: "awaitingModel", turn: { steps: 1, queued: [], hops: 0, replyTo: [] }, purpose: "handoff" } } : j.process;
+    await createActions(models, noText, "test-pipe", () => undefined).callModel({ ...j, process, segment }, new AbortController().signal);
+    assert.equal(calls[0]!.model.maxTokens, calls[0]!.options.maxTokens);
+    return { cap: calls[0]!.options.maxTokens!, used: contextUsed(process, buildContext(process, segment).messages) };
+  };
+  const max = outputMax(p);
+  // 没开高：没写 handoff，或写得比算出的值低。请求加一次回复装得下就要 1/8。
+  for (const pr of [usualPreset, { ...usualPreset, handoff: 20_000 }]) {
+    for (const used of [handoffThreshold(usualPreset) - 1 + 8_000, 150_000]) {
+      assert.equal((await run(used, false, pr)).cap, max);
+      assert.equal((await run(used, true, pr)).cap, max);
+    }
+    // 装不下（开高过的会话撤掉 handoff 以后才到得了）：缩。
+    const over = await run(170_000, false, pr);
+    assert.equal(over.cap, W - over.used - MARGIN_TOKENS);
+  }
+  // 开高了，离顶部还远：不变。
+  assert.equal((await run(100_000)).cap, max);
+  // 接近顶部。
+  const near = await run(170_000);
+  assert.equal(near.cap, W - near.used - MARGIN_TOKENS);
+  assert.ok(near.cap < max);
+  // 交接请求缩过以后，说明至少有 8,192。
+  const shrunk = await run(175_000, true);
+  assert.ok(shrunk.used <= handoffRequestMax(p));
+  assert.equal(shrunk.cap, Math.min(max, W - shrunk.used - MARGIN_TOKENS));
+  assert.ok(shrunk.cap >= 8_192);
 });
 
 test("预设没写 thinking：不传 reasoning，键都不在", async () => {

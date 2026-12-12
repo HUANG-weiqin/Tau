@@ -1,5 +1,5 @@
 // 能从工作段算出来的值都在这里算，不存（见 .knowledge/kb-kernel.md）。
-import { CONTEXT_HEADING, contextSection, fixedPrompt, HANDOFF_INSTRUCTION, HANDOFF_RETRY, MEMORY_HEADING, memorySection, systemPrompt, toolDescriptions } from "./context.ts";
+import { CONTEXT_HEADING, contextSection, fixedPrompt, MEMORY_HEADING, memorySection, systemPrompt, toolDescriptions } from "./context.ts";
 import { CONTEXT_VIEW_MAX_BYTES, findTool, MEMORY_BRIEF_MAX_BYTES, MEMORY_VIEW_MAX_BYTES, memoryNs } from "./tools.ts";
 import { unreachable } from "./types.ts";
 import type { AssistantMessage, Ended, Instant, Message, PresetSnapshot, Process, ToolCall } from "./types.ts";
@@ -41,10 +41,36 @@ export function resultReserve(p: PresetSnapshot): number {
   return tokens(MESSAGE_MAX_BYTES) + (p.input.includes("image") ? IMAGES_PER_MESSAGE * IMAGE_TOKENS : 0);
 }
 
-/** 换段阈值。阈值之上要放得下：一次回复、一个没检查的工具结果、交接说明的输出和余量。预设写了 `handoff` 就取较小的：只能调低。 */
+/** 预设写的 `handoff` 最多到窗口的这个比例（D118）。 */
+export const HANDOFF_MAX_RATIO = 0.9;
+
+/** 没写 `handoff` 的换段阈值：阈值之上放得下一次回复、一个没检查的工具结果、交接说明的输出和余量。 */
+function computedThreshold(p: PresetSnapshot): number {
+  return p.contextWindow - 2 * outputMax(p) - resultReserve(p) - MARGIN_TOKENS;
+}
+
+/** 换段阈值。`handoff` 不高于算出的值时照写的来；高过时最多到窗口的九成，还要给一次回复留地方（D118）。 */
 export function handoffThreshold(p: PresetSnapshot): number {
-  const computed = p.contextWindow - 2 * outputMax(p) - resultReserve(p) - MARGIN_TOKENS;
-  return p.handoff === undefined ? computed : Math.min(computed, p.handoff);
+  const computed = computedThreshold(p);
+  if (p.handoff === undefined || p.handoff <= computed) return p.handoff ?? computed;
+  return Math.min(p.handoff, Math.floor(p.contextWindow * HANDOFF_MAX_RATIO), handoffRequestMax(p));
+}
+
+/** 这次请求要不要按窗口缩（D118）：阈值开高了，或请求加一次回复超过窗口。后一种按证明在没开高时不会有。 */
+export function needsFit(p: Process, messages: readonly Message[]): boolean {
+  return handoffThreshold(p.preset) > computedThreshold(p.preset) || contextUsed(p, messages) + outputMax(p.preset) > p.preset.contextWindow;
+}
+
+/** 交接请求最多多少 token，超过就缩请求（D118）：窗口减余量，再减给交接说明留的输出。 */
+export function handoffRequestMax(p: PresetSnapshot): number {
+  return p.contextWindow - MARGIN_TOKENS - Math.min(outputMax(p), 8192);
+}
+
+/** 这次请求最多要多少输出：一次回复的上限；要按窗口缩时再和窗口里剩下的取较小的，至少 1（D118）。执行器再和模型的上限取小。 */
+export function requestOutputMax(p: Process, messages: readonly Message[]): number {
+  const max = outputMax(p.preset);
+  if (!needsFit(p, messages)) return max;
+  return Math.min(max, Math.max(1, p.preset.contextWindow - contextUsed(p, messages) - MARGIN_TOKENS));
 }
 
 /** 快到换段阈值的提醒线占阈值的比例（D113；D116 从 0.95 改成 0.9）。内部常量。 */
@@ -256,5 +282,4 @@ const isHigh = (c: number) => c >= 0xd800 && c < 0xdc00;
 const isLow = (c: number) => c >= 0xdc00 && c < 0xe000;
 const width = (c: number) => (c < 0x80 ? 1 : c < 0x800 ? 2 : 3);
 
-/** 交接请求末尾那条消息的字节上限：指令加空行加重试提示。余量按它算（D92）。要放在 `width` 之后：模块加载时就要算字节数。 */
-export const HANDOFF_REQUEST_MAX_BYTES = utf8Bytes(`${HANDOFF_INSTRUCTION}\n\n${HANDOFF_RETRY}`);
+export { HANDOFF_REQUEST_MAX_BYTES } from "./context.ts";

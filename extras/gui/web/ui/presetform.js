@@ -5,7 +5,7 @@
 import { html, Icon, Pill, useEffect, useState, Fragment } from "./common.js";
 import { tools as loadTools, agentsMd as loadAgentsMd } from "../api.js";
 import { ModelPicker, ThinkingBar, thinkingFor } from "./modelpicker.js";
-import { AGENTS_FILE, buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, defaultModelRef, findModel, hasAgents, memoryNsOk, moreSummary, nearestLevel, parseContext, withAgents } from "../lib/models.js";
+import { AGENTS_FILE, buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, defaultModelRef, findModel, handoffHint, hasAgents, memoryNsOk, moreSummary, nearestLevel, parseContext, withAgents } from "../lib/models.js";
 import { buildSession, EFFECT, EFFECT_TEXT } from "../lib/session.js";
 import { groupByServer, withGroup } from "../lib/mcp.js";
 import { formatBytes } from "../lib/format.js";
@@ -274,6 +274,7 @@ export function PresetFields({ form, app, placeholder = "my-project", promptHint
     </div>
     <label class="field"><span class="fl">换段阈值（token，可以不填）${eff("handoff")}</span>
       <input class="input mono" style="max-width:240px" type="text" inputmode="numeric" value=${form.handoff} placeholder="不填就按窗口自己定" onInput=${(/** @type {any} */ e) => form.setHandoff(e.currentTarget.value)} />
+      <span class="dnote" style="font-size:11.5px">${handoffHint(info?.window)}</span>
     </label>
     <${ContextField} form=${form} />
 </${Fragment}>`;

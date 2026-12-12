@@ -39,7 +39,7 @@
 5. 崩溃后，库外动作报“被中断”，不自动重做。任务不随服务死：重启后对账，每个任务按磁盘上的事实恰好汇报一次（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)）。
 6. 会话快照：进程出生时，预设读成一份快照。之后它是这个会话自己的配置，不随预设文件变，只经 `reconfigure` 改（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。调用参数（`thinking`、`options`、`handoff`）立即生效；结构性字段（其余所有键，如 `prompt`、`tools`、`model`、`workdir`、`context`、`memory`）在换段时生效，待换的配置存在 `Process.next`。`id` 不能改。
 7. 回信只在一轮结束时寄出，每个进程一封（[kb-kernel 的回信](kb-kernel.md#回信)）。信的 `replyTo` 并进哪一轮（并进 `turn` 的规则也在那里），就由那一轮结束时回，之后的几轮不回。信还在排队时这一轮异常结束，也在这一轮结束时回。
-8. 换段是唯一缩短上下文的办法。图片有一个例外（[D40](kb-decisions.md#d40-第-6-步前一半的选择)）。
+8. 换段是唯一缩短上下文的办法。例外只改一次请求，库不变：旧图成批省略（[D40](kb-decisions.md#d40-第-6-步前一半的选择)）；交接请求放不下时缩掉末尾的工具结果和最后几步，只有开高过 `handoff` 才到得了（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。
 9. 处理一条输入不读旧段，也不读别的进程的工作段。`fork` 不是处理一条输入：它是协议请求，读源进程的当前段，和 `history` 一样（[D49](kb-decisions.md#d49-fork-进内核)）。读别的东西的例外有三处，都是同步的，在事务里：`post`、`stop_process` 还读收件人的进程记录，`spawn` 还读预设文件、它用到的工具定义文件和模型补充文件（[D36](kb-decisions.md#d36-第-4-步第二部分进程之间的工具的执行和两处例外)、[D105](kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)）；开段读上下文文件，开段是建进程、换段被接受、`reconfigure` 直接采用（[D72](kb-decisions.md#d72-上下文文件开段重读)）。
 10. 内核不自己删数据。旧段、进程、图片只经三个删除原语删，由上层调用（[D59](kb-decisions.md#d59-删除原语旧段和空闲进程)）。删除原语不碰记忆：记忆的键只经 `Memory` 接口的 `delete` 删，入口是库内工具 `memory_delete`（模型调用或工具定义声明）和协议的 `memory_write`（[D64](kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
 11. 服务只在命名管道上监听。
@@ -85,6 +85,7 @@ v2 的原语都按[取舍顺序](kb-extending.md#取舍顺序)第 4 条第 3 支
 | `decide` 的输出：新记录、追加的消息、回信 | [kb-kernel 的函数](kb-kernel.md#函数) |
 | 行为：回信的时机和正文的算法，`replyTo` 和 `hops` 并进 `turn` 的规则，`endTurn` 的顺序，排队的信的处理（`done` 时合并并开新一轮，只取这批信的 `replyTo` 和 `hops`；不是 `done` 时合并写进段、停在 `idle`） | [kb-kernel 的回信](kb-kernel.md#回信)、[流程：两个辅助步骤](kb-kernel.md#流程两个辅助步骤) |
 | 行为：安全点投递 | [kb-kernel 的安全点投递](kb-kernel.md#安全点投递) |
+| 行为：换段阈值和预设的 `handoff`（D118）。没写用 T0；写得不大于 T0 照写的。大于 T0 时最多到 min(窗口的九成, 窗口 − 4,096 − min(窗口的 1/8, 8,192))。开高了，或请求加一次回复超过窗口时：交接请求超过上限只缩请求，段不变；请求的输出上限随请求缩小。占位行的措辞不冻结 | [kb-kernel 的换段阈值](kb-kernel.md#换段阈值)、[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求) |
 | 行为：同样的错误连续 `LOOP_NOTE_AT` 步时，用途 `turn` 的请求末尾加一条不入库的提示（D108）。一步是一条带工具调用的助手消息加它的结果；两步相同是工具名依次相同、结果依次相同且有错误，不比参数。`LOOP_NOTE_AT` 的值和提示的措辞不冻结，规则冻结；不停这一轮，D92 的提示优先 | [kb-kernel 的 buildContext](kb-kernel.md#函数)、[D108](kb-decisions.md#d108-同样的错误连续出现时提醒模型换做法) |
 | 行为：可恢复的模型失败重发（D92）。空回复（`stop` 或 `toolUse`，没有非空白文字也没有工具调用）、`length`、换段回复没写出说明（最后一次重发时，`handoff` 调用参数里的字符串也算说明，`toolUse` 而调用全是 `handoff` 也算写出了说明，D110）、`stopReason` 是 `error`：不结束这一轮，重发同一个请求，失败的回复不入段，次数用完才是原来的结束处理（空回复仍写入并 `done`）；`stop` 带工具调用和 `toolUse` 一样进 `awaitingTool`；`aborted`、`pending`、`deferred` 不重发。重发的提示（`EMPTY_REPLY_NOTE`、`LENGTH_NOTE`、`HANDOFF_RETRY`）不入库，只在请求末尾 | [kb-kernel 的重发](kb-kernel.md#重发d92)、[D92](kb-decisions.md#d92-弱模型兜底可恢复的模型失败重试不结束这一轮) |
 | 行为：`fork` 复制什么（当前的预设快照，不含待换配置 `next`；当前段的前缀或全部；记忆视图和上下文视图；不复制 `parent`、用量、旧段、`jobs`；副作用编号接着源进程的编，D117），新进程的阶段，什么时候拒绝（没有进程、`before` 越界或不是用户消息、不带 `before` 而源进程不是 `idle`、启动检查不通过）。带 `preset` 是换角色：快照、记忆视图和上下文视图用新预设的；新模型不收图片时图片换成 `IMAGE_UNSUPPORTED`；不带锚点的估算要低于新预设的换段阈值，否则拒绝（[D52](kb-decisions.md#d52-fork-带-preset给进程换角色)）。D112 起 `fork` 可另带可选 `workdir`、`memory`（`null` 卸下记忆）；不带 `preset` 只覆盖 `workdir`/`memory` 时经 `overridePreset` 保留源快照的 `toolDefs` 和模型信息、不重读盘（[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。事务：读源进程和当前段、建新进程、写消息，一个事务，抛错回滚 | [kb-kernel 的 fork](kb-kernel.md#fork)、[kb-store 的存储事务](kb-store.md#存储事务) |
@@ -134,6 +135,7 @@ v2 的原语都按[取舍顺序](kb-extending.md#取舍顺序)第 4 条第 3 支
 
 - `MESSAGE_MAX_BYTES`、`IMAGES_PER_MESSAGE`、`IMAGE_TOKENS`、`MARGIN_TOKENS`、`BYTES_PER_TOKEN`、`outputMax` 占窗口的比例（1/8）：决定 R 和阈值（[kb-kernel 的换段阈值](kb-kernel.md#换段阈值)）。
 - `HANDOFF_REQUEST_MAX_BYTES`（交接指令、空行、重试提示的字节数）：余量要放得下它，`fitCalls` 的预算和换段阈值的证明都用它（D92）。改 `HANDOFF_INSTRUCTION` 或 `HANDOFF_RETRY` 的文字，等于改它。
+- `HANDOFF_MAX_RATIO`（0.9）和 `handoffRequestMax` 里的 8192：`handoff` 大于 T0 时阈值的两个上限。调小或调大它们会让启动检查更严（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。
 - 预设的 `handoff` 不在这一类：它在会话快照里，不是从代码现取。改预设文件只影响新出生的会话，改一个会话自己的 `handoff` 用 `reconfigure`（[D51](kb-decisions.md#d51-预设加-handoff换段阈值只能调低)、[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。
 - `MEMORY_VIEW_MAX_BYTES`：决定启动检查里记忆的上界（[kb-memory](kb-memory.md#上限)）。
 - `CONTEXT_VIEW_MAX_BYTES`：整个上下文视图的字节上界（标题行、段间空行、各种说明都计入），决定启动检查里上下文的上界 `contextMax = tokens(CONTEXT_VIEW_MAX_BYTES + 一节标题的字节)`。只有快照声明了非空的 `context` 才算（[D72](kb-decisions.md#d72-上下文文件开段重读)）。放宽或收紧都要先重算启动检查。

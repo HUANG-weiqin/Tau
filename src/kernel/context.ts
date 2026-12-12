@@ -1,7 +1,10 @@
 // 从进程记录和工作段构造模型请求（见 .knowledge/kb-kernel.md）。
 import type { Tool } from "@earendil-works/pi-ai";
+// 和 derive.ts 互相引用：两边在模块加载时都不能用对方的值。
+import { contextUsed, handoffRequestMax, messageBytes, needsFit } from "./derive.ts";
 import { loopNote } from "./loop.ts";
 import { toolsFor } from "./tools.ts";
+import { textContent } from "./types.ts";
 import type { Content, Message, ModelRequest, PresetSnapshot, Process } from "./types.ts";
 
 /** 换段时末尾加的用户消息，不入库（见 .knowledge/kb-kernel.md）。 */
@@ -16,6 +19,10 @@ export const HANDOFF_INSTRUCTION = [
 
 /** 交接说明没写出来、重发交接请求时，接在 `HANDOFF_INSTRUCTION` 后面（D92）。 */
 export const HANDOFF_RETRY = "注意：你上一次回复没有写出交接说明。这一次不要调用任何工具，也不要写工具调用，只用文字写交接说明。";
+/** 交接请求末尾那条消息的字节上限：指令加空行加重试提示。余量按它算（D92）。 */
+export const HANDOFF_REQUEST_MAX_BYTES = new TextEncoder().encode(`${HANDOFF_INSTRUCTION}\n\n${HANDOFF_RETRY}`).length;
+/** 交接请求缩掉的工具结果换成这一行（D118）。 */
+export const RESULT_OMITTED = "[为了放进窗口，这个结果已省略]";
 /** 空回复后重发时末尾加的用户消息，不入库（D92）。 */
 export const EMPTY_REPLY_NOTE = "你上一条回复是空的：没有文字，也没有工具调用。请继续做事；做完了就写出最终回复。";
 /** 回复被截断后重发时末尾加的用户消息，不入库（D92）。 */
@@ -106,6 +113,24 @@ function withoutTau(m: Message): Message {
   return rest as Message;
 }
 
+/** `needsFit` 而交接请求超过上限时只缩请求，段不变（D118）：从后往前把末尾的工具结果换成一行；还超就连助手消息一起去掉，再来。段的第一条总在。 */
+function fitHandoff(p: Process, messages: Message[]): Message[] {
+  const max = handoffRequestMax(p.preset);
+  let out = messages;
+  while (contextUsed(p, out) > max) {
+    const at = out.findLastIndex((m) => m.role === "assistant");
+    if (at < 0) break;
+    for (let i = out.length - 1; i > at && contextUsed(p, out) > max; i--) {
+      const m = out[i]!;
+      if (m.role !== "toolResult") continue;
+      const cut: Message = { ...m, content: textContent(RESULT_OMITTED) };
+      if (messageBytes(cut) < messageBytes(m)) out = out.with(i, cut);
+    }
+    if (contextUsed(p, out) > max) out = out.filter((m, i) => i < at || (i > at && m.role !== "toolResult"));
+  }
+  return out;
+}
+
 export function buildContext(p: Process, segment: readonly Message[]): ModelRequest {
   let messages: Message[] = [...segment];
   if (p.phase.tag === "awaitingModel" && p.phase.purpose === "handoff") {
@@ -114,6 +139,9 @@ export function buildContext(p: Process, segment: readonly Message[]): ModelRequ
     // 交接请求只要重发过就带提示，不看失败的种类：先 toolUse 再流出错时，第三次请求也要带。
     const retry = p.phase.turn.retry !== undefined ? `\n\n${HANDOFF_RETRY}` : "";
     messages.push({ role: "user", content: HANDOFF_INSTRUCTION + retry, timestamp: messages.at(-1)?.timestamp ?? p.createdAt });
+    // 先省旧图再判、再缩：缩掉后面的图不会把已经省掉的带回来。
+    messages = omitOldImages(messages);
+    if (needsFit(p, messages)) messages = fitHandoff(p, messages);
   } else if (p.phase.tag === "awaitingModel") {
     // 末尾的提示，不入库。D92 的重发提示优先，同一次请求只加一条；error 重发的是同一个请求，不加 D92 的。
     const retry = p.phase.turn.retry;

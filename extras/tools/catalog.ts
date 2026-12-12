@@ -121,7 +121,7 @@ export const CATALOG: ToolEntry[] = [
         },
         prompt: { type: "string", description: "角色提示词正文，第一行建议写一句话角色定位" },
         thinking: { type: "string", enum: ["minimal", "low", "medium", "high", "xhigh", "max"], description: "可选：思考强度" },
-        handoff: { type: "integer", minimum: 1, description: "可选：把换段阈值调低到这个 token 数" },
+        handoff: { type: "integer", minimum: 1, description: "可选：换段阈值（token）。不写按窗口自动算；最高到窗口的 90%，小窗口更低" },
         options: { type: "object", description: "可选：传给模型的附加参数对象（白名单键）" },
         context: { type: "array", items: { type: "string" }, maxItems: 8, description: "可选：每次开段重读的上下文文件路径（最多 8 个）" },
       },

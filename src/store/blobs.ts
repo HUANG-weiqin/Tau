@@ -36,7 +36,7 @@ export function resolveImages(request: ModelRequest, read: (hash: string) => Buf
     return data.toString("base64");
   };
   const messages = request.messages.map((m) => {
-    if (m.role === "assistant" || m.role === "system" || typeof m.content === "string") return m;
+    if (m.role === "assistant" || typeof m.content === "string") return m;
     return { ...m, content: m.content.map((b) => (b.type === "image" ? { ...b, data: load(b.data) } : b)) } as typeof m;
   });
   return { ...request, messages };

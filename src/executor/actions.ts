@@ -4,7 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { JsonObject, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { buildContext } from "../kernel/context.ts";
-import { outputMax } from "../kernel/derive.ts";
+import { requestOutputMax } from "../kernel/derive.ts";
 import { findTool, renamed, unknownTool } from "../kernel/tools.ts";
 import { textContent } from "../kernel/types.ts";
 import type { ProcessId } from "../kernel/types.ts";
@@ -42,15 +42,16 @@ export function createActions(models: Models, onText: (id: ProcessId, n: number,
       const slash = name.indexOf("/");
       const model = models.getModel(name.slice(0, slash), name.slice(slash + 1));
       if (!model) throw new Error(`模型目录里没有 ${name}`);
-      // 一次回复的总输出（含思考）不超过 cap：窗口的 1/8，换段阈值按这个数留空间（kernel/derive.ts）。
+      // 一次回复的总输出（含思考）不超过 cap：窗口的 1/8，接近窗口顶部时缩到请求之后剩下的（kernel/derive.ts）。
       // 模型的 maxTokens 也换成 cap：按预算思考的路径把预算加到 maxTokens 上，再按模型的 maxTokens 截。
       const { thinking, options } = job.process.preset;
-      const cap = Math.min(model.maxTokens, outputMax(job.process.preset));
+      const request = buildContext(job.process, job.segment);
+      const cap = Math.min(model.maxTokens, requestOutputMax(job.process, request.messages));
       // 先铺预设的 options，再铺内核自己的键：内核的键赢，快照被手改也一样。
       const o: SimpleStreamOptions = { ...options, signal, sessionId: job.process.id, maxTokens: cap, maxRetries: MODEL_RETRIES };
       if (thinking === undefined) delete (o as { reasoning?: unknown }).reasoning;
       else o.reasoning = thinking;
-      const stream = models.streamSimple({ ...model, maxTokens: cap }, resolveImages(buildContext(job.process, job.segment), readBlob), o);
+      const stream = models.streamSimple({ ...model, maxTokens: cap }, resolveImages(request, readBlob), o);
       for await (const e of stream) {
         if (e.type === "text_delta") onText(job.process.id, job.effect.n, e.delta);
         else if (e.type === "thinking_delta") onText(job.process.id, job.effect.n, e.delta, "thinking");

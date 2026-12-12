@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { start } from "../../src/kernel/decide.ts";
 import { userLetter } from "../../src/kernel/types.ts";
 import type { PresetSnapshot, ToolCall } from "../../src/kernel/types.ts";
-import { handoffThreshold } from "../../src/kernel/derive.ts";
+import { buildContext, RESULT_OMITTED } from "../../src/kernel/context.ts";
+import { contextUsed, handoffRequestMax, handoffThreshold } from "../../src/kernel/derive.ts";
 import { createExecutor } from "../../src/executor/executor.ts";
 import { loadProcess, loadSegment, tx } from "../../src/store/db.ts";
 import { runInStore } from "../../src/store/instore.ts";
@@ -294,6 +295,36 @@ test("处理一条输入只读当前段：旧段不加载，查询走 (process_i
   const segmentSql = seen.sql.find((s) => s.includes("FROM segment_messages"));
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${segmentSql}`).all("p1", 2).map((r) => String(r.detail));
   assert.match(plan.join("\n"), /SEARCH segment_messages USING INDEX \S+ \(process_id=\? AND segment_seq=\?\)/);
+});
+
+test("handoff 开到九成：结果把用量顶过请求上限时，只缩交接请求，换段走完，库里旧段不变（D118）", async (t) => {
+  const db = tempDb(t);
+  const memory = fakeMemory();
+  const preset: PresetSnapshot = { ...PRESET, tools: ["read"], contextWindow: 200_000, handoff: 1_000_000 };
+  const replies = [reply("toolUse", [toolCall("c1", "read", { path: "a" })], 175_000), say("交接说明"), say("完成")];
+  const sent: { results: string; used: number; max: number }[] = [];
+  const exec = createExecutor(db, {
+    async callModel(job) {
+      const { messages } = buildContext(job.process, job.segment);
+      const results = messages.flatMap((m) => (m.role === "toolResult" ? m.content.map((c) => (c.type === "text" ? c.text : "")) : []));
+      sent.push({ results: results.join(""), used: contextUsed(job.process, messages), max: handoffRequestMax(job.process.preset) });
+      return replies.shift()!;
+    },
+    async runTool() {
+      return res("数".repeat(20_000));
+    },
+  });
+  startProcess(db, memory, "p1", preset, "读 a", 0);
+  await settle(db, memory, exec);
+  const p = loadProcess(db, "p1")!;
+  assert.equal(p.segment.seq, 2);
+  assert.deepEqual(p.phase, { tag: "idle", ended: "done" });
+  assert.equal(sent.length, 3);
+  assert.equal(sent[1]!.results, RESULT_OMITTED);
+  assert.ok(sent[1]!.used <= sent[1]!.max, `${sent[1]!.used} 超过 ${sent[1]!.max}`);
+  const old = loadSegment(db, { ...p, segment: { ...p.segment, seq: 1 } });
+  assert.ok(old.some((m) => m.role === "toolResult" && m.content.some((c) => c.type === "text" && c.text.startsWith("数数"))), "旧段里的结果原样");
+  assertStoreInvariants(db);
 });
 
 test("用户的信：信箱里是一个文本块、跳数 0、没有 replyTo；处理后段里的正文和 v1 的用户消息一样；新进程 usage 全是 0、没有 parent", (t) => {

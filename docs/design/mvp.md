@@ -36,7 +36,7 @@ tools: read, write, edit, bash, memory
 - 前置信息必填 `model`、`tools`，可选 `workdir`、`memory`、`thinking`、`handoff`、`options`、`context`，每行一个 `key: value`。`thinking` 只收 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`（pi-ai 的思考级别）；不写就不传给模型，值不对就报错。怎么用见 [kb-executor](../../.knowledge/kb-executor.md#调用模型actionsts)。
 - `workdir` 是可选的默认工作目录。省略这一行就是通用预设，不绑定任何项目，启动时由调用方传 `workdir`（`spawn` 缺省继承父进程的 `workdir`）。
 - `memory` 是可选的默认记忆库命名空间。写了 `memory: <ns>` 就挂那个记忆库，并自动拥有四个 `memory_*` 工具；不写这一行而 `tools` 含 `memory` 时，默认 `ns` 等于预设 ID（兼容老预设）。启动、`fork`、`spawn`、`reconfigure` 可以覆盖或卸下记忆库（[D112](../../.knowledge/kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)）。
-- `handoff` 是正整数，单位 token：把换段阈值调低到它。写得比算出的阈值大就等于没写；不写就用算出的阈值；不是正整数就报错。怎么用见 [kb-kernel 的换段阈值](../../.knowledge/kb-kernel.md#换段阈值)。
+- `handoff` 是正整数，单位 token：换段阈值就用它，最多到窗口的九成（小窗口还要给回复留空间）；不写就用算出的阈值；不是正整数就报错。怎么用见 [kb-kernel 的换段阈值](../../.knowledge/kb-kernel.md#换段阈值)。
 - `options` 是可选的一行 JSON 对象：调用模型的其它参数，原样交给 pi-ai。只收白名单里的键，键的类型不对、白名单外的键、超过 4096 字节都报错；`{}` 等于不写。白名单和理由见 [D64](../../.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作) 的第 11 组。
 - `context` 是可选的一行文件列表：每次开段（建进程和每次换段被接受）重读这些文件，拼进系统提示词的上下文一节，例如项目的 `AGENTS.md`。怎么读、怎么拼见 [kb-store 的上下文文件视图](../../.knowledge/kb-store.md#上下文文件视图)和 [kb-kernel 的上下文文件](../../.knowledge/kb-kernel.md#上下文文件开段重读)，理由见 [D72](../../.knowledge/kb-decisions.md#d72-上下文文件开段重读)。
 - `tools` 里除了内置工具和工具组，还能写工具定义的名字（`~/.tau/tools/<name>.json`，格式见 [kb-tools](../../.knowledge/kb-tools.md#工具定义)）。

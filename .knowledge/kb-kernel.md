@@ -66,7 +66,7 @@ type Phase =
 type Ended = "done" | "stepLimit" | "stopped" | { error: string };
 ```
 
-- `PresetSnapshot` 有 `id`、`workdir`（通用预设 `check` 时可为空串，运行中的进程总是非空 Windows 绝对路径）、`model`（`<provider>/<model-id>`）、`tools`、`prompt`、`contextWindow`、`input`（模型能收的输入，`text` 和 `image` 的子集），还有可选的 `memory`（记忆库命名空间，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)；省略且 `tools` 含 `memory` 时 `memoryNs(preset)` 兼容旧快照退回 `id`）、可选的 `thinking`（pi-ai 的思考级别，预设没写就没有这个键）、可选的 `handoff`（换段阈值的上限，正整数，单位 token，预设没写就没有这个键，见[换段阈值](#换段阈值)）、可选的 `options`（见[预设选项](#预设选项)）和可选的 `context`（上下文文件的路径，字符串数组，写的原样，没写就没有这个键，见[上下文文件](#上下文文件开段重读)）。`tools` 是 `read`、`write`、`edit`、`bash`、`memory`、`agents` 的子集：`agents` 是一组工具（`post`、`spawn`、`stop_process`），不是单个工具。`toolDefs` 是预设 `tools` 里写的工具定义（`ToolDef`：`name`、`description`、`parameters`、`command`、`timeout`、`output`，默认值已补上），按写的顺序；没用时是空数组。预设的 `tools` 一行里，内置工具进 `tools`，其余的名字都是工具定义，进 `toolDefs`（[D43](kb-decisions.md#d43-第-7-步前一半工具定义的格式读取和冻结)）。预设文件的格式见[设计稿第 2 节](../docs/design/mvp.md#2-预设)，工具定义的格式见 [kb-tools](kb-tools.md#工具定义)。
+- `PresetSnapshot` 有 `id`、`workdir`（通用预设 `check` 时可为空串，运行中的进程总是非空 Windows 绝对路径）、`model`（`<provider>/<model-id>`）、`tools`、`prompt`、`contextWindow`、`input`（模型能收的输入，`text` 和 `image` 的子集），还有可选的 `memory`（记忆库命名空间，[D112](kb-decisions.md#d112-预设工作目录与记忆库解耦自由组合长期-agent)；省略且 `tools` 含 `memory` 时 `memoryNs(preset)` 兼容旧快照退回 `id`）、可选的 `thinking`（pi-ai 的思考级别，预设没写就没有这个键）、可选的 `handoff`（换段阈值，正整数，单位 token，预设没写就没有这个键，见[换段阈值](#换段阈值)）、可选的 `options`（见[预设选项](#预设选项)）和可选的 `context`（上下文文件的路径，字符串数组，写的原样，没写就没有这个键，见[上下文文件](#上下文文件开段重读)）。`tools` 是 `read`、`write`、`edit`、`bash`、`memory`、`agents` 的子集：`agents` 是一组工具（`post`、`spawn`、`stop_process`），不是单个工具。`toolDefs` 是预设 `tools` 里写的工具定义（`ToolDef`：`name`、`description`、`parameters`、`command`、`timeout`、`output`，默认值已补上），按写的顺序；没用时是空数组。预设的 `tools` 一行里，内置工具进 `tools`，其余的名字都是工具定义，进 `toolDefs`（[D43](kb-decisions.md#d43-第-7-步前一半工具定义的格式读取和冻结)）。预设文件的格式见[设计稿第 2 节](../docs/design/mvp.md#2-预设)，工具定义的格式见 [kb-tools](kb-tools.md#工具定义)。
 - 快照的键分两类（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）：调用参数是 `thinking`、`options`、`handoff`，改了立即生效；结构性字段是其余所有键（`id`、`workdir`、`model`、`tools`、`toolDefs`、`prompt`、`contextWindow`、`input`、`context`、`memory`），改了在换段时生效。规则见[流程：会话配置](#流程会话配置reconfigure)。
 - `next` 是待换配置：`reconfigure` 改了结构性字段、又不能马上采用时，存在这里；换段被接受时它才变成 `preset`。没有待换配置时没有这个键。投影的 `self.pending` 列出它和 `preset` 差在哪些字段。`fork` 不复制它。
 - `segment.memoryView` 是开段那一刻的记忆视图，`segment.contextView` 是开段那一刻的上下文视图（[上下文文件](#上下文文件开段重读)）。以后算不出来，所以存。`contextView` 缺省和空串都表示没有上下文文件。开段指建进程和每次换段被接受。
@@ -123,11 +123,11 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `decide(p, seg, input, env)` | `decide.ts` | 返回 `{ process, append, out }`，不发出副作用。`out` 是要寄的回信：`{ to, letter }[]`。七种输入都在一个穷尽的 `switch` 里 |
 | `effectOf(p, seg)` | `decide.ts` | `idle`：`null`。`awaitingModel`：`callModel(lastEffect, purpose)`。`awaitingTool`：`runTool(lastEffect, 第一个待执行的调用)` |
 | `hurried(p)` | `decide.ts` | 进程是 `awaitingTool` 且 `turn.queued` 不空时为真，否则为假。纯函数，不读段。服务的 `pump` 和执行器开始副作用时靠它决定要不要催等着的 `bash` 和 `job_wait`；通知不在 `queued` 里，不催（[D104](kb-decisions.md#d104-bash-前台等待时有信排队最多再等-1-秒就转后台)） |
-| `buildContext(p, seg)`、`tailStart(seg)`、`omitOldImages(messages)` | `context.ts` | 模型请求；段末用户消息的起点；请求里成批省略旧图 |
+| `buildContext(p, seg)`、`tailStart(seg)`、`omitOldImages(messages)` | `context.ts` | 模型请求（交接请求放不下时缩短，[阈值高过 T0](#阈值高过-t0d118)）；段末用户消息的起点；请求里成批省略旧图 |
 | `sameErrors(seg)`、`loopNote(seg)` | `loop.ts` | 段末连续相同的错误步数、工具名和错误；请求末尾的提示文字（D108） |
 | `observe(p, seg, siblings, now)` | `observe.ts` | 投影 |
 | `memoryNs(preset)`、`toolsFor(preset)`、`findTool(preset, name)`、`renamed`、`unknownTool` | `tools.ts` | 记忆库命名空间（D112）；工具描述，含工具定义 |
-| `contextUsed`、`messageBytes`、`tokens`、`outputMax`、`handoffThreshold`、`resultReserve`、`fixedTokens`、`limits`、`startError`、`newSegmentUsed`、`pendingCalls`、`handoffRequested`、`segmentStartedAt`、`usageOf`、`clip`、`utf8Bytes` | `derive.ts` | 派生值和字节工具 |
+| `contextUsed`、`messageBytes`、`tokens`、`outputMax`、`handoffThreshold`、`needsFit`、`handoffRequestMax`、`requestOutputMax`、`resultReserve`、`fixedTokens`、`limits`、`startError`、`newSegmentUsed`、`pendingCalls`、`handoffRequested`、`segmentStartedAt`、`usageOf`、`clip`、`utf8Bytes` | `derive.ts` | 派生值和字节工具 |
 | `finalReply(seg)`、`endedText(ended)`、`endedReason(error)` | `derive.ts` | [最终回复](#最终回复)；[结束原因的文字](#结束原因的文字) |
 
 ``decide` 的输出约定：
@@ -145,6 +145,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 - 消息就是工作段。`awaitingModel(handoff)` 时：
   - 去掉段末连续的用户消息（从 `tailStart` 起）。下标 0 总保留：第一条消息是写交接说明的依据。段末没有用户消息时什么都不去掉。
   - 末尾加一条不入库的用户消息 `HANDOFF_INSTRUCTION`。时间戳取保留下来的最后一条消息的，段空时取 `createdAt`。`turn.retry` 有值时（不看 `kind`），这条消息在指令后面空一行，接 `HANDOFF_RETRY`。
+  - `needsFit` 而整个请求超过 `handoffRequestMax` 时只缩请求，段不变（[阈值高过 T0](#阈值高过-t0d118)）。
 - `awaitingModel(turn)` 且 `turn.retry` 的 `kind` 是 `empty` 或 `length` 时，末尾加一条不入库的用户消息 `EMPTY_REPLY_NOTE` 或 `LENGTH_NOTE`，时间戳取段里最后一条的，段空时取 `createdAt`。`kind` 是 `error` 时不加，请求和第一次一字不差。没有 `retry` 时请求没有这一条。
 - `awaitingModel(turn)` 且没有加上一条的提示（没有 `retry`，或 `kind` 是 `error`）时，如果段末连续 `LOOP_NOTE_AT` 步相同，末尾加一条不入库的用户消息 `loopNote`（D108），时间戳取法同上。一步是一条带工具调用的助手消息加紧跟它的工具结果；两步相同是工具名依次相同（不比参数和助手的文字）、结果依次相同（`isError` 和内容），并且至少有一个错误结果。从段末往前数，遇到用户消息、没有工具调用的助手消息或不同的一步就停；段末那一步没有错误就不加。提示里的工具名去重，按出现顺序用“、”连，截到 200 字节；错误取第一个错误结果的第一个非空文字行（没有文字写“（没有文字）”），截到 300 字节；截短按码点，末尾加 …，… 也算在内。D92 的提示优先，同一次请求只加一条；交接请求不加。不入库：段和阈值不变，模型一换做法，下一次请求就没有它；带提示那次回复的用量多算最多 `LOOP_NOTE_MAX_BYTES` 换成的 token，只会让换段早一点（证明第 9 条）。提示每次请求都在最后一条消息上，打转期间会让按“最后一条消息”打断点的提示缓存（Anthropic 格式）接不上，这一段按全价计（D108 的代价）。实现在 `loop.ts`，不放进 `derive.ts`：`derive.ts` 导入 `context.ts`，放进去会成环。
 - 去掉的消息在换段成功时原样带到新段（见[流程：换段](#流程换段)）。为什么不能带进交接请求，见坑点。
@@ -235,8 +236,10 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | 一条助手消息的用量 | `usageOf(m)` | `usage.totalTokens`；为 0 时取 `input + output + cacheRead + cacheWrite` |
 | 上下文用量 | `contextUsed(p, seg)` | 段里最后一条用量不为 0 的助手消息（锚点）的用量，加上 `tokens(锚点之后各消息的 messageBytes 之和)` |
 | 上下文用量（没有锚点） | `contextUsed(p, seg)` | `tokens(系统提示词的字节 + 工具描述 JSON 的字节 + 全段 messageBytes 之和)` |
-| 一次回复的输出上限 | `outputMax(preset)` | `floor(contextWindow / 8)`。执行器请求 `min(model.maxTokens, outputMax)`（[kb-executor.md](kb-executor.md#调用模型actionsts)） |
-| 换段阈值 | `handoffThreshold(preset)` | `min(contextWindow − 2 × outputMax − R − MARGIN_TOKENS, handoff)`，R 是 `resultReserve(preset)`；预设没写 `handoff` 时只有前一项，见[换段阈值](#换段阈值) |
+| 一次回复的输出上限 | `outputMax(preset)` | `floor(contextWindow / 8)`。换段阈值按它留空间。执行器请求的是 `min(model.maxTokens, requestOutputMax)`（[kb-executor.md](kb-executor.md#调用模型actionsts)） |
+| 换段阈值 | `handoffThreshold(preset)` | 没写 `handoff`：T0 = `contextWindow − 2 × outputMax − R − MARGIN_TOKENS`，R 是 `resultReserve(preset)`；写得不大于 T0：照写的；大于 T0：`min(handoff, floor(contextWindow × HANDOFF_MAX_RATIO), handoffRequestMax)`，见[换段阈值](#换段阈值) |
+| 交接请求的上限 | `handoffRequestMax(preset)` | `contextWindow − MARGIN_TOKENS − min(outputMax, 8192)`。开高阈值的上限之一；`needsFit` 时超过就缩请求（[阈值高过 T0](#阈值高过-t0d118)） |
+| 一次请求的输出上限 | `requestOutputMax(p, messages)` | `outputMax`；`needsFit` 时是 `min(outputMax, max(1, contextWindow − contextUsed(p, messages) − MARGIN_TOKENS))`，`messages` 是实际发出的请求 |
 | R | `resultReserve(preset)` | `tokens(MESSAGE_MAX_BYTES)`；`input` 含 `image` 时再加 `IMAGES_PER_MESSAGE × IMAGE_TOKENS`。只看快照 |
 | 固定部分 | `fixedTokens(preset)` | `tokens(预设提示词 + 工作目录那一行 + JSON.stringify(工具描述)的字节)`，口径和 `contextUsed` 一样。工具描述含工具定义，所以启动检查也算上它们。不含记忆视图和上下文视图 |
 | 限度 | `limits(preset)` | `{ fixed, memoryMax, contextMax, threshold }`，单位 token：`fixedTokens`、记忆的上界、上下文的上界、`handoffThreshold`。记忆的上界：`memoryNs(preset)` 有值时是 `tokens(MEMORY_VIEW_MAX_BYTES + 标题的字节)`，否则 0。上下文的上界：快照有非空 `context` 时是 `tokens(CONTEXT_VIEW_MAX_BYTES + 一节标题的字节)`，否则 0。视图本身的总字节（标题行、段间空行、各种说明都计入）不超过 `CONTEXT_VIEW_MAX_BYTES`，所以这个上界不会低估。只看快照。协议的 `inspect`、`check` 把它交给上层 |
@@ -257,11 +260,12 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | `BYTES_PER_TOKEN` | 2 | 已定 | 按字节估算用量时，多少字节算一个 token |
 | `MESSAGE_MAX_BYTES` | 32 KiB | 已定 | 每个工具结果和 `decide` 写入的每条用户消息的字节上限，超出时保留头尾 |
 | `MARGIN_TOKENS` | 4096 | 已定 | 阈值之上的余量：交接请求末尾的消息（指令加重试提示）、补的结果、ID、消息框架和估算误差 |
+| `HANDOFF_MAX_RATIO` | 0.9 | 已定（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)，用户定） | 预设的 `handoff` 最多到窗口的这个比例。放在 `derive.ts` |
 | `RETRIES_PER_REPLY` | 2 | 已定（[D92](kb-decisions.md#d92-弱模型兜底可恢复的模型失败重试不结束这一轮)） | 同一种可恢复失败最多重发几次。放在 `derive.ts` |
 | `LOOP_NOTE_AT` | 3 | 已定（[D108](kb-decisions.md#d108-同样的错误连续出现时提醒模型换做法)），内部常量 | 段末连续多少步相同的错误，请求末尾加提示。放在 `loop.ts` |
 | `LOOP_NOTE_MAX_BYTES` | 1048 | 由文字算出 | 这条提示的最大字节数：固定文字，加 n（按 4 位数）、截短后的工具名（200 字节）和错误（300 字节）。换段阈值证明的第 9 条按它算。放在 `loop.ts` |
 | `NEAR_RATIO` | 0.9 | 已定（[D113](kb-decisions.md#d113-快到换段阈值时提醒模型) 用户定 0.95，[D116](kb-decisions.md#d116-新段第一条带用户原话块交接指令改短提醒线-09) 改成 0.9），内部常量 | 预警线占换段阈值的比例。放在 `derive.ts` |
-| `HANDOFF_REQUEST_MAX_BYTES` | 618 | 由文字算出（D116 起；之前 671） | 交接请求末尾那条消息的最大字节数：`HANDOFF_INSTRUCTION`、空行、`HANDOFF_RETRY`。余量按它算。放在 `derive.ts` |
+| `HANDOFF_REQUEST_MAX_BYTES` | 618 | 由文字算出（D116 起；之前 671） | 交接请求末尾那条消息的最大字节数：`HANDOFF_INSTRUCTION`、空行、`HANDOFF_RETRY`。余量按它算。放在 `context.ts`，`derive.ts` 再导出：两个文件互相引用，模块加载时不能用对方的值 |
 | `JOBS_MAX` | 16 | 已定（[D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来)） | 一个进程最多同时有多少个任务。工具层检查，内核不查。放在 `derive.ts` |
 | `JOB_COMMAND_MAX_BYTES` | 300 | 已定（D117） | 记进 `Job.command` 的命令的字节上限。放在 `derive.ts` |
 | `NOTICE_TAIL_MAX_BYTES` | 4 KiB | 已定（D117） | 通知里输出最后几行的字节上限。放在 `notice.ts` |
@@ -298,6 +302,7 @@ interface Env { now: Instant; memoryView: string; fresh?: { memoryView: string; 
 | 上一轮的说明：出错 | （上一轮出错，没有做完：<原因>。如果有进程在等你回信，它们已经收到上一轮的结束通知，之后的回复不会寄给它们。） | 以 `error` 结束时 |
 | `HANDOFF_INSTRUCTION` | 不调用工具，写接着干活用的交接说明：已完成（只写结果，不写做法）、正在做、下一步、要用的事实；不复述用户的要求，之前的对话原文会放在面前，以原文为准。469 字节（D116 起；之前 522） | `buildContext` 加在末尾，不入库 |
 | `HANDOFF_RETRY` | 注意：你上一次回复没有写出交接说明。这一次不要调用任何工具，也不要写工具调用，只用文字写交接说明。147 字节 | 交接请求只要重发过（`turn.retry` 有值，不看失败的种类），就接在 `HANDOFF_INSTRUCTION` 后面，空一行，同一条消息，不入库 |
+| `RESULT_OMITTED` | [为了放进窗口，这个结果已省略] | 交接请求缩掉的工具结果换成这一行，不入库（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)） |
 | `EMPTY_REPLY_NOTE` | 你上一条回复是空的：没有文字，也没有工具调用。请继续做事；做完了就写出最终回复。 | 空回复后重发时加在请求末尾，不入库 |
 | `LENGTH_NOTE` | 你上一条回复太长，被截断，已经丢弃。请缩短思考和输出，把事情拆成小步，一步一步做。 | `length` 后重发时加在请求末尾，不入库 |
 | `nearNote` | 上下文快满了，还剩约 n token（取整到千）。在下一个合适的停顿点主动调用 handoff：做完手头这一小步（改完这个文件、跑完这次检查或提交），不要再开始新的一步。别等到被强制换段，那时手头的活会断在一半。全文见 `context.ts`，措辞不冻结（D113、D116） | [快到阈值的提醒](#快到阈值的提醒d113)的正文，写进段，带 `tau.near` |
@@ -312,10 +317,10 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
   - 不收图片：`tokens(MESSAGE_MAX_BYTES)` = 16,384。
   - 收图片：16,384 + `IMAGES_PER_MESSAGE × IMAGE_TOKENS` = 26,384。
   - 一张图在估算里是 `IMAGE_TOKENS` 个 token（`messageBytes`）。锚点是真实用量，已经包括请求里真的图片；锚点之后的图片按这个估算。
-- T0 = W − 2·OUT − R − `MARGIN_TOKENS`。阈值之上要放得下：一次回复、一个没检查的工具结果、交接说明的输出和余量。
-- T = `handoffThreshold` = min(T0, `preset.handoff`)。预设没写 `handoff` 时 T = T0。`handoff` 只能把阈值调低：写得比 T0 大就等于没写（[D51](kb-decisions.md#d51-预设加-handoff换段阈值只能调低)）。下面的证明只要求 T 不高于 T0，所以调低它不破坏证明；下面的表都是没写 `handoff` 的值。会话配置可以随时改 `handoff`（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)），每个值都不高于 T0，证明照旧；改了以后，已经存下的 `purpose` 可能和现算的阈值不一致，见[坑点](#坑点)。
+- T0 = W − 2·OUT − R − `MARGIN_TOKENS`。阈值之上放得下：一次回复、一个没检查的工具结果、交接说明的输出和余量。
+- T = `handoffThreshold`。预设没写 `handoff` 时 T = T0。写得不大于 T0 时 T = `handoff`。大于 T0 时有[上限](#阈值高过-t0d118)（[D51](kb-decisions.md#d51-预设加-handoff换段阈值只能调低)、[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。下面的证明只要求 T 不高于 T0；高于 T0 时靠[另一套办法](#阈值高过-t0d118)。下面的表都是没写 `handoff` 的值。会话配置可以随时改 `handoff`（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）；改了以后，已经存下的 `purpose` 可能和现算的阈值不一致，见[坑点](#坑点)。
 
-证明梗概。U 是用量估算，I = 309 是交接请求末尾那条消息最大时的 token（`HANDOFF_REQUEST_MAX_BYTES` = 618 字节，D92 起含重试提示，D116 起指令改短），S 是补的结果以及工具结果的 ID 和名称。
+证明梗概（T ≤ T0）。U 是用量估算，I = 309 是交接请求末尾那条消息最大时的 token（`HANDOFF_REQUEST_MAX_BYTES` = 618 字节，D92 起含重试提示，D116 起指令改短），S 是补的结果以及工具结果的 ID 和名称。
 
 1. 只有 U < T 时才发出用途 `turn` 的调用。写入的回复用量 ≤ 输入 + OUT。`length` 的回复不写入。
 2. 一条回复之后，下次检查前最多写入一个工具结果（≤ R）。之后每写一个结果都检查。
@@ -353,18 +358,48 @@ W 是 `preset.contextWindow`。快照里只存它和 `input`，不存模型的�
 - 余下总是 `MARGIN_TOKENS` − I = 3,787，先给 S。S 用不完的部分留给消息框架和估算误差。
 - 提示词空间：最坏的新段（全部内置工具、32 KiB 的记忆视图、32 KiB 的第一条消息）里，预设提示词还能有多少字节而不立即再换段。32 KiB 的记忆视图占了 16,384 token，64K 及以下的窗口连这个最坏的新段都装不下，所以那两行写“放不下”（[D80](kb-decisions.md#d80-记忆视图的上限从-16-kib-放到-32-kib)）。表里不含工具定义：每个工具定义的说明和参数的 JSON 字节，都要从提示词空间里扣。一个预设最多 `TOOL_DEFS_MAX_BYTES`（64 KiB，按整个 `ToolDef` 算，所以是上界）。收图片时，最坏的第一条还带 `IMAGES_PER_MESSAGE` 张图，多算 2 × `IMAGE_TOKENS` × `BYTES_PER_TOKEN` = 20,000 字节，上表已扣除。声明了 `context` 的预设，最坏的新段还多一份最多 `CONTEXT_VIEW_MAX_BYTES`（24 KiB）的上下文视图，提示词空间要再扣这么多，上表没扣；小窗口可能因此通不过启动检查。
 
+#### 阈值高过 T0（D118）
+
+`handoff` 大于 T0 叫开高了。这时预留不够放下整段。交接请求和输出上限改由请求时保证。两样都不改库里的段。
+
+什么时候做由一个判断定（`needsFit`）：阈值开高了，或请求估算加 OUT 超过 W。后一种在没开高时按下面的证明不会有。它管的是开高过又调低的会话：`reconfigure` 或 `fork` 换预设以后，用量可能已经过了 T0。
+
+阈值的上限：T = min(`handoff`, floor(W × 0.9), W − `MARGIN_TOKENS` − min(OUT, 8192))。第三项给一次回复留地方。W ≥ 122,880 时用不到它。W = 272,000 最高 244,800，W = 64,000 最高 51,904。
+
+1. **缩交接请求。** 上限 B = W − `MARGIN_TOKENS` − min(OUT, 8192)。`buildContext` 先成批省略旧图，再估算整个请求（`contextUsed`，含指令）。超过 B 时：
+   - 从后往前，把最后一条助手消息之后的工具结果换成 `RESULT_OMITTED`，放得下就停。换了不变短的不换（例如“未执行”）。
+   - 还超，就把这条助手消息和它的结果从请求里去掉，回到上一步。
+   - 用户消息不去掉，所以第一条总在。调用和结果照旧一一对应。
+   - 放得下时请求一个字不改。
+2. **缩输出上限。** 每次请求（轮次和交接）要的输出是 min(OUT, max(1, W − 请求估算 − `MARGIN_TOKENS`))。
+
+保证的：
+
+- 缩得进 B 时，交接请求的估算不超过 B，交接说明至少有 min(OUT, 8192) 的输出空间。
+- 用量不到 T 的轮次调用，输出上限不小于 min(OUT, 8192)。重发时末尾另加的提示有几十 token，从这里扣。
+- 估算加输出上限不超过 W − `MARGIN_TOKENS`。估算本身到了这个数时除外（输出上限是 1）。
+
+不保证的：
+
+- 助手消息全去掉还超过 B 时照发：固定部分、第一条和中间的用户消息本身太大。供应商可能拒绝，按交接失败处理。
+- 缩掉的内容，写说明的模型看不到。说明可能把做过的事写成下一步。新段的简略视图按库里的段做，那几步还在。
+- 估算少算时（见下面的前提）照旧可能超窗口。
+- W 小于约 126,000、`handoff` 开到上限时，阈值处的用量本来就超过 B，每次交接请求都会缩。
+
+没开高过的会话（没写，或不大于 T0），两个条件都不成立：请求和输出上限照旧，上面的证明照旧管用。
+
 ### 请求里的图片
 
 - 一次请求最多带段里最近的 `IMAGES_PER_REQUEST`（K）张。段里有 n 张：n 不超过 K 时全带；否则从最早的起整批省略，每批 `IMAGES_OMIT_BATCH`（B）张，省 B × ⌈(n − K) / B⌉ 张，请求里留最近的 K − B + 1 到 K 张。省略的每张换成一行 `[图片：较早的图片，已省略]`。
 - K = 8、B = 4：n = 9 到 12 省 4 张，n = 13 到 16 省 8 张。省略的张数每来 B 张图变一次。成批省略是为了提示缓存：请求的前缀不是每来一张图都变。
-- 这由 `buildContext` 调 `omitOldImages` 做，是段的纯函数，不改库。交接请求先去掉段末的用户消息，再数图。
+- 这由 `buildContext` 调 `omitOldImages` 做，是段的纯函数，不改库。交接请求先去掉段末的用户消息，再数图；超过上限时，省完图才缩（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。
 - 所以一次请求里图片的数据不超过 8 × 1.5 MiB × 4/3 = 16 MiB。这低于 Anthropic 每次请求 32 MB 的上限，文字不超过约 4 MiB 时也低于 Google 的 20 MiB。
 - 这是“换段是唯一缩短上下文的办法”的例外，理由见 [D40](kb-decisions.md#d40-第-6-步前一半的选择)。
 - 用量估算：`messageBytes` 把一张图算成 `IMAGE_TOKENS × BYTES_PER_TOKEN` 字节，不看 `data`。段里只有收图片的预设才会有图片。
 
 ### 启动检查和交接以后的检查
 
-- 启动检查：`start` 和 `spawn` 读出快照时，`startError(preset)` 要返回 `null`；`fork` 带 `preset` 和协议的 `reconfigure` 构造出新快照时也一样（[kb-service](kb-service.md#会话配置reconfigure)）。C 是上下文的上界，没声明 `context` 时为 0。没写 `handoff` 时，式子等价于 F + M + C + R + `MARGIN_TOKENS` + 2·OUT < W，比“交接请求放得进窗口”更严。写了 `handoff`，检查的是 F + M + C < T，T 是取了较小值的阈值：`handoff` 设得太低，这里或者交接以后的检查就会报错，要给固定部分、记忆和上下文的上界和一份交接说明留出空间。阈值不大于 0 的小窗口也被挡住。启动失败的原因是 `预设 <id> 的窗口太小，装不下：固定部分 <f> token，记忆的上界 <m> token，换段阈值 <T> token`；声明了 `context`（非空）时，在“记忆的上界”和“换段阈值”之间多一项 `上下文的上界 <c> token`，没声明时文字一字不变。纯函数层只算，调用在存储层：`startProcess` 抛错，`spawn` 是错误结果，什么都不建（[kb-store](kb-store.md)）。
+- 启动检查：`start` 和 `spawn` 读出快照时，`startError(preset)` 要返回 `null`；`fork` 带 `preset` 和协议的 `reconfigure` 构造出新快照时也一样（[kb-service](kb-service.md#会话配置reconfigure)）。C 是上下文的上界，没声明 `context` 时为 0。没写 `handoff` 时，式子等价于 F + M + C + R + `MARGIN_TOKENS` + 2·OUT < W，比“交接请求放得进窗口”更严。写了 `handoff`，检查的是 F + M + C < T，T 是 `handoffThreshold`：`handoff` 设得太低，这里或者交接以后的检查就会报错，要给固定部分、记忆和上下文的上界和一份交接说明留出空间。没写 `handoff` 时，阈值不大于 0 的小窗口也被挡住。启动失败的原因是 `预设 <id> 的窗口太小，装不下：固定部分 <f> token，记忆的上界 <m> token，换段阈值 <T> token`；声明了 `context`（非空）时，在“记忆的上界”和“换段阈值”之间多一项 `上下文的上界 <c> token`，没声明时文字一字不变。纯函数层只算，调用在存储层：`startProcess` 抛错，`spawn` 是错误结果，什么都不建（[kb-store](kb-store.md)）。
 - 它只挡固定部分加记忆加上下文到阈值的预设。差得不远的，新段的第一条（交接头加说明）还会把新段推到阈值。这一种由交接以后的检查兜住。
 - 交接以后的检查：`onHandoff` 接受交接回复以后、建新段之前，用 `newSegmentUsed` 查假想的新段。记忆视图取 `env.memoryView`，上下文视图取 `env.fresh.contextView`（实际读到的，不是上界）；有待换配置时，快照、阈值和两个视图都按 `p.next` 和 `env.fresh`（[换段时采用待换配置](#换段时采用待换配置)）。段里只有一条 `HANDOFF_HEADER` 加交接说明，再加最后的空行和 `HANDOFF_FINAL`（它每次都写进第一条，D116），不带要带过去的信和开头两块。用量不低于阈值（和 `continueTurn` 同一个判断）就按交接失败结束本轮：不写交接回复，不建新段，排队的信照 `endTurn` 合并写进旧段。原因：`交接失败：新段一开头就到阈值（固定部分 <f>、记忆 <m>[、上下文 <c>]、交接说明 <n>，共 <x> / <T> token）`。上下文视图不为空时才有 `、上下文 <c>` 一项，没有上下文视图时文字一字不变。丢弃了待换配置时，末尾再加 `；待换的配置已丢弃`（[换段时采用待换配置](#换段时采用待换配置)）。每封信最多浪费一次交接调用。
 - 带过去的信让新段到阈值时，检查不拦，照常再换一次段。
@@ -942,6 +977,7 @@ type PhaseView =
 | `test/kernel/usage.test.ts` | 累计用量：每种回复都加，丢弃的和被中断的不加 |
 | `test/kernel/context.test.ts` | 系统提示词、工具描述、交接请求去掉段末用户消息 |
 | `test/kernel/acceptance.test.ts` | 换段不会无限循环；5 种窗口下，主路径和三条角落路径的交接请求加交接说明放得进窗口；工具调用太多时只留放得下的前几个，交接请求照样放得进窗口（D87） |
+| `test/kernel/handoff-fit.test.ts` | D118：交接请求超过上限时换结果、去掉最后几步；段不变、配对合法；放得下时不改；先省图再缩；输出上限；没开高时照旧；开高过又撤掉时照缩 |
 | `test/kernel/fork-preset.test.ts` | `fork` 带 `to`：快照和记忆视图来自新预设；图片换成说明、形状对；估算和新阈值的边界；用量锚点放行而估算拒绝的反例 |
 | `test/kernel/replies.test.ts` | 回信：每种结束原因、最终回复在合并之前算、排队的信里的 `replyTo`、每个进程一封、跳数 |
 | `test/kernel/random.test.ts` | 带种子的随机序列（含 `reconfigure`）；每轮结束时 `out` 的收件人、正文、头和跳数都按[寄出的规则](#回信)检查 |
@@ -960,7 +996,7 @@ type PhaseView =
 - **并入的信会在新旧两段里各有一份。** 换段时它在旧段末尾，也原样带进新段的第一条。数“这条信出现几次”的测试要跳过新段的第一条。
 - **步数用完时安全点不合并。** 先查步数，再合并。合并以后再 `continueTurn` 会让发起这一轮的进程拿到空串，而不合并时它拿到最后一条助手消息的正文。
 - **换段循环靠步数收住。** 固定部分加记忆到阈值的预设，被启动检查挡在门外，不会进来。差得不远的（固定部分离阈值不到一份交接说明），新段的第一条还会把新段推到阈值，由交接以后的检查兜住：每封信交接一次就以交接失败结束，不会空转到 `stepLimit`。`stepLimit` 仍是最后一道保险：带过去的信让新段到阈值时检查不拦，照常再换一次段，每次换段都计步。不要让交接调用不计步。验证：`acceptance.test.ts`，`images.test.ts`。
-- **小窗口由启动检查挡住。** 窗口小于 27,307 时阈值不大于 0，窗口再大一点，固定部分加记忆也可能到阈值。`start` 和 `spawn` 在读出快照时检查（`fork` 带 `preset` 和 `reconfigure` 造新快照时也检查），不通过就启动失败，用户马上知道（[启动检查和交接以后的检查](#启动检查和交接以后的检查)）。通过的预设里，最坏的新段（全部工具、32 KiB 的记忆视图、32 KiB 的第一条消息）仍可能要约 79K 以上；64K 窗口装不下这个最坏的新段（见[换段阈值](#换段阈值)、[D80](kb-decisions.md#d80-记忆视图的上限从-16-kib-放到-32-kib)）。
+- **小窗口由启动检查挡住。** 没写 `handoff` 时，窗口小于 27,307 阈值就不大于 0，窗口再大一点，固定部分加记忆也可能到阈值。`start` 和 `spawn` 在读出快照时检查（`fork` 带 `preset` 和 `reconfigure` 造新快照时也检查），不通过就启动失败，用户马上知道（[启动检查和交接以后的检查](#启动检查和交接以后的检查)）。通过的预设里，最坏的新段（全部工具、32 KiB 的记忆视图、32 KiB 的第一条消息）仍可能要约 79K 以上；64K 窗口装不下这个最坏的新段（见[换段阈值](#换段阈值)、[D80](kb-decisions.md#d80-记忆视图的上限从-16-kib-放到-32-kib)）。
 - **64K 窗口收图片时阈值很低。** 阈值只有 17,520。带图的信赶上换段时，新段的第一条可能已经超过阈值，于是再换一次段。这一次，信的原文和图被概括进交接说明，图从此丢失。
 - **`IMAGE_TOKENS` 只量过一批模型。** 它取全部测量值、文档上限和 5000 里的最大值。以后收图片的预设换成没量过的模型，先量（量法和量过哪些模型见 [D42](kb-decisions.md#d42-第-6-步量-image_tokens核实收图片)，对照的文档估算见 [D48](kb-decisions.md#d48-量-image_tokens-的文档估算和思考级别重试的需求来源)）。最大的测量值 4,763 离 5000 只差 5%。算少了，证明的前提就不成立，请求可能超过窗口。
 - **请求里的旧图是成批省略的，库里不变。** 一次请求最多带最近的 K 张；超出时从最早的起整批省略 B 张的整数倍，换成一行说明。这改变旧消息在请求里的样子，是“换段是唯一缩短上下文的办法”的例外（[D40](kb-decisions.md#d40-第-6-步前一半的选择)）。省略只在 `buildContext` 里做，`contextUsed` 的估算仍按全部图片算：宁可高估。

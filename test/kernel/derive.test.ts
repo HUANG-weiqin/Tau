@@ -158,7 +158,7 @@ test("endedText：四种结束原因；出错原因先 clip 再把回车换行�
   assert.equal(endedReason(endedReason(long)), endedReason(long), "处理过的原因再处理一次不变");
 });
 
-test("limits：固定部分、记忆的上界、换段阈值；没有 memory 工具时上界是 0；handoff 只调低阈值；startError 的文字用它", () => {
+test("limits：固定部分、记忆的上界、换段阈值；没有 memory 工具时上界是 0；写了 handoff 就用它；startError 的文字用它", () => {
   const withMem = preset({ contextWindow: 200_000, tools: ["read", "memory"] });
   const noMem = preset({ contextWindow: 200_000, tools: ["read"] });
   const a = limits(withMem);

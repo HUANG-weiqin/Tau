@@ -79,7 +79,7 @@ export interface PresetSnapshot {
   input: ("text" | "image")[];
   /** pi-ai 的思考级别。预设没写就没有这个键，调用模型时不传 `reasoning`。 */
   thinking?: ThinkingLevel;
-  /** 换段阈值的上限，token，正整数。预设没写就没有这个键。只能把阈值调低：写得比算出的阈值大就等于没写。 */
+  /** 换段阈值，token，正整数。预设没写就没有这个键；写得比算出的值高时有上限（D118，见 `handoffThreshold`）。 */
   handoff?: number;
   /** 预设里一行 JSON 写的调用参数，白名单见 `presets/load.ts`。执行器先铺它，再铺内核自己的键。预设没写（或写 `{}`）就没有这个键。 */
   options?: PresetOptions;
@@ -215,7 +215,7 @@ export type Effect =
   | { kind: "callModel"; n: number; purpose: Purpose }
   | { kind: "runTool"; n: number; call: ToolCall };
 
-export type ModelRequest = Context;
+export type ModelRequest = Omit<Context, "messages"> & { messages: Message[] };
 
 export interface Versioned {
   value: string;

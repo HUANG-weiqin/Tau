@@ -11,7 +11,9 @@ import { allProcs, childCounts, emptyStore, reduce, streamingLive, streamingOutp
 import { extractTitle, processTitle } from "../../../extras/gui/web/lib/titles.js";
 import { appendDelta, argsPreview, ARGS_KEEP, charCount, OUTPUT_KEEP, tailLines } from "../../../extras/gui/web/lib/stream.js";
 import { newPace, paceArrive, paceStep } from "../../../extras/gui/web/lib/pace.js";
-import { buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, convertPatch, defaultModelRef, filterCatalog, findModel, formatWindow, hasAgents, keyActions, keyHint, keyLabel, memoryNsOk, modelPatch, nearestLevel, parseContext, parseOptions, pushRecent, recentEntries, sortProviders, splitModel, suggestId, moreSummary, withAgents } from "../../../extras/gui/web/lib/models.js";
+import { buildCreate, buildUpdate, contextText, CONTEXT_MAX, convertGate, convertPatch, defaultModelRef, filterCatalog, findModel, formatWindow, handoffCeiling, handoffHint, hasAgents, keyActions, keyHint, keyLabel, memoryNsOk, modelPatch, nearestLevel, parseContext, parseHandoff, parseOptions, pushRecent, recentEntries, sortProviders, splitModel, suggestId, moreSummary, withAgents } from "../../../extras/gui/web/lib/models.js";
+import { handoffThreshold } from "../../../src/kernel/derive.ts";
+import { preset } from "../../kernel/helpers.ts";
 import { markdownToHtml, safeHref } from "../../../extras/gui/web/lib/markdown.js";
 import { firstLine, lastReply, notifyText, shouldNotify, tabTitle, trackResults, unseenCount, watchAttention } from "../../../extras/gui/web/lib/notify.js";
 import { applyTheme } from "../../../extras/gui/web/lib/theme.js";
@@ -1281,6 +1283,25 @@ test("models: 默认模型：设置里的，再是最近用过的，再是第一
   assert.equal(defaultModelRef(g(), CATALOG), "opencode-go/deepseek-v4.1-flash", "anthropic 没配 key，跳过");
   assert.equal(defaultModelRef(g(), CATALOG.map((p: any) => ({ ...p, key: "none" }))), "");
   assert.equal(defaultModelRef(g(), null), "");
+});
+
+test("models: 换段阈值：空是按窗口自动算；框下提示最高能开到多少，知道窗口就写数（D118）", () => {
+  assert.deepEqual(parseHandoff(" "), { ok: true, value: undefined });
+  assert.deepEqual(parseHandoff("240000"), { ok: true, value: 240000 });
+  const bad = parseHandoff("0");
+  assert.equal(bad.ok ? "" : bad.error, "换段阈值要写正整数（token），不写就按窗口自动算");
+  assert.equal(handoffHint(272_000), "最多到窗口的 90%（小窗口还要给回复留空间），这个模型是 244800");
+  assert.equal(handoffHint(65_536), "最多到窗口的 90%（小窗口还要给回复留空间），这个模型是 53248");
+  assert.equal(handoffHint(undefined), "最多到窗口的 90%（小窗口还要给回复留空间）");
+});
+
+test("models: 换段阈值的上限和内核算的一样（D118）", () => {
+  for (const window of [20_000, 64_000, 65_536, 122_879, 122_880, 128_000, 200_000, 272_000, 1_000_000]) {
+    for (const input of [["text"], ["text", "image"]] as const) {
+      const kernel = handoffThreshold(preset({ contextWindow: window, input: [...input], handoff: 1e12 }));
+      assert.equal(handoffCeiling(window), kernel, `窗口 ${window}，${input.join("+")}`);
+    }
+  }
 });
 
 test("models: options 一行 JSON：空是没有，只收对象，错了给原因", () => {

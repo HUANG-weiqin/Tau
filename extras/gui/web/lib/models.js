@@ -172,8 +172,19 @@ export function parseHandoff(text) {
   const t = text.trim();
   if (t === "") return { ok: true, value: undefined };
   const n = Number(t);
-  if (!/^\d+$/.test(t) || !Number.isSafeInteger(n) || n < 1) return { ok: false, error: "换段阈值要写正整数（token），不写就是不限" };
+  if (!/^\d+$/.test(t) || !Number.isSafeInteger(n) || n < 1) return { ok: false, error: "换段阈值要写正整数（token），不写就按窗口自动算" };
   return { ok: true, value: n };
+}
+
+/** 换段阈值开得再高，内核认到哪（D118）：窗口的九成，小窗口还要给回复留空间。同内核的 handoffThreshold，测试对过。 @param {number} window */
+export function handoffCeiling(window) {
+  return Math.min(Math.floor(window * 0.9), window - 4096 - Math.min(Math.floor(window / 8), 8192));
+}
+
+/** 换段阈值框下的提示。窗口不知道时不写数。 @param {number | undefined} window */
+export function handoffHint(window) {
+  const text = "最多到窗口的 90%（小窗口还要给回复留空间）";
+  return window ? `${text}，这个模型是 ${handoffCeiling(window)}` : text;
 }
 
 /** 上下文文件最多几项，每项最长几个字符。同内核读预设的写法（D72）；路径对不对由服务查，页面只管写得成一行。 */

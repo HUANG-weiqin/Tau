@@ -1,4 +1,4 @@
-// 预设的 handoff：换段阈值取 min(算出的阈值, handoff)，只能调低。
+// 预设的 handoff：写了就用它当换段阈值；高过算出的值时最多到窗口的九成，还要给回复留地方；没写用算出的值（D51、D118）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fixedTokens, handoffThreshold, startError } from "../../src/kernel/derive.ts";
@@ -7,15 +7,24 @@ import { assistant, call, current, env, feed, preset, reply, toolDone, userInput
 
 const W = 200_000;
 const COMPUTED = 129_520;
+const TOP = 180_000;
 
-test("阈值取较小的：handoff 比算出的小就用它；一样或更大等于没写", () => {
-  assert.equal(handoffThreshold(preset({ contextWindow: W })), COMPUTED);
-  assert.equal(handoffThreshold(preset({ contextWindow: W, handoff: 20_000 })), 20_000);
-  assert.equal(handoffThreshold(preset({ contextWindow: W, handoff: COMPUTED })), COMPUTED);
-  assert.equal(handoffThreshold(preset({ contextWindow: W, handoff: COMPUTED + 1 })), COMPUTED);
-  assert.equal(handoffThreshold(preset({ contextWindow: W, handoff: 10_000_000 })), COMPUTED);
-  // 小窗口：算出的阈值不大于 0，写 handoff 也救不回来。
-  assert.equal(handoffThreshold(preset({ contextWindow: 20_000, handoff: 5_000 })) <= 0, true);
+test("阈值：写了 handoff 就用它，高过算出的值也生效，有上限；没写是算出的值", () => {
+  const at = (handoff?: number, contextWindow = W) => handoffThreshold(preset({ contextWindow, ...(handoff === undefined ? {} : { handoff }) }));
+  assert.equal(at(), COMPUTED);
+  assert.equal(at(20_000), 20_000);
+  assert.equal(at(COMPUTED), COMPUTED);
+  assert.equal(at(COMPUTED + 1), COMPUTED + 1);
+  assert.equal(at(TOP), TOP);
+  assert.equal(at(TOP + 1), TOP);
+  assert.equal(at(10_000_000), TOP);
+  assert.equal(at(10_000_000, 65_536), 65_536 - 4_096 - 8_192, "小窗口：上限是给回复留地方的那一项");
+  assert.equal(at(57_600, 64_000), 51_904);
+  assert.equal(at(18_000, 20_000), 13_404);
+  assert.equal(at(10_000_000, 122_885), 110_596, "九成向下取整");
+  // 小窗口：算出的阈值不大于 0。写了 handoff 照写的来（D118）。
+  assert.equal(at(undefined, 20_000) <= 0, true);
+  assert.equal(at(5_000, 20_000), 5_000);
 });
 
 test("启动检查用较低的阈值：低到放不下固定部分加记忆的上界就失败，报出的阈值是 handoff", () => {
@@ -60,6 +69,19 @@ test("带 handoff 的进程在较低的用量就换段；不带的同样的用�
   reply(low, assistant({ usage: 10, text: "交接说明" }));
   assert.equal(low.p.segment.seq, 2);
   assert.equal(current(low).length, 1);
+});
+
+test("高过算出的值的 handoff 在 decide 里生效：过了算出的值还接着干，到它才换段", () => {
+  const purpose = (w: World) => w.p.phase.tag === "awaitingModel" && w.p.phase.purpose;
+  assert.equal(purpose(afterTool(preset({ contextWindow: W }), 140_000)), "handoff");
+  assert.equal(purpose(afterTool(preset({ contextWindow: W, handoff: 170_000 }), 140_000)), "turn");
+  assert.equal(purpose(afterTool(preset({ contextWindow: W, handoff: 10_000_000 }), TOP - 100)), "turn");
+
+  const top = afterTool(preset({ contextWindow: W, handoff: 10_000_000 }), TOP);
+  assert.equal(purpose(top), "handoff");
+  reply(top, assistant({ usage: 10, text: "交接说明" }));
+  assert.equal(top.p.segment.seq, 2);
+  assert.equal(purpose(top), "turn");
 });
 
 test("交接以后的检查也用较低的阈值：handoff 低到放不下固定部分，一份交接说明就报交接失败", () => {
