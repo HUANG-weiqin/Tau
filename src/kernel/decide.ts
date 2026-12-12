@@ -256,7 +256,8 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
   // 最后一次重发：调用全是 handoff 才从参数取说明，`stop` 和 `toolUse` 一样；有别的调用就照旧报失败，不悄悄丢掉它们。
   const onlyHandoff = last && m.content.every((c) => c.type !== "toolCall" || isHandoff(c));
   const note = m.content.flatMap((c) => (c.type === "text" ? [c.text] : onlyHandoff && c.type === "toolCall" ? Object.values(typeof c.arguments === "object" && c.arguments !== null ? c.arguments : {}).filter((v) => typeof v === "string") : [])).join("\n").trim();
-  if ((m.stopReason === "stop" || m.stopReason === "length" || (last && m.stopReason === "toolUse" && onlyHandoff)) && note !== "") {
+  // 第一次回复是 `length` 时带文字也不收（D120）：思考占掉大半时只剩半截说明。按没写出说明重发，拿到整个输出上限。
+  if ((m.stopReason === "stop" || (m.stopReason === "length" && turn.retry !== undefined) || (last && m.stopReason === "toolUse" && onlyHandoff)) && note !== "") {
     if (d.append.length > 0) throw new Error("换段前不能有要追加的消息");
     const { next, ...kept } = d.p;
     const to = next ?? d.p.preset;

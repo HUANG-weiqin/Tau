@@ -561,12 +561,18 @@ describe("5.4 换段", () => {
     assert.equal(w.p.lastEffect, s.prev.lastEffect + 1);
   });
 
-  test("2. 交接回复 length 也接受", () => {
+  test("2. 交接回复 length：第一次带文字也不收，按没写出说明重发；重发的才接受", () => {
     const w = atHandoff();
-    reply(w, assistant({ usage: 3_000, text: "截断的交接说明……", stopReason: "length" }));
+    const old = current(w);
+    const cut = () => assistant({ usage: 3_000, text: "截断的交接说明……", stopReason: "length" });
+    reply(w, cut());
+    assert.equal(w.p.segment.seq, 1);
+    assert.deepEqual(current(w), old, "失败的回复不写进段");
+    assert.deepEqual(w.p.phase, { tag: "awaitingModel", turn: { steps: 3, queued: [], hops: 0, replyTo: [], retry: { kind: "handoff", n: 1 } }, purpose: "handoff" });
+    reply(w, cut());
     assert.equal(w.p.segment.seq, 2);
     assert.ok(plainText(current(w)[0]!).endsWith("截断的交接说明……"));
-    assert.deepEqual(w.p.phase, { tag: "awaitingModel", turn: { steps: 3, queued: [], hops: 0, replyTo: [] }, purpose: "turn" });
+    assert.deepEqual(w.p.phase, { tag: "awaitingModel", turn: { steps: 4, queued: [], hops: 0, replyTo: [] }, purpose: "turn" });
   });
 
   test("3. 其它情况都算失败：不写入，endTurn(交接失败：…)，旧段不变", () => {

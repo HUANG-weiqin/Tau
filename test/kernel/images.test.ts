@@ -1,9 +1,9 @@
 // 设计稿 5.6：请求里的成批省略、两种 R、最坏的图片负载、交接以后的检查。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildContext, IMAGE_OMITTED, IMAGES_OMIT_BATCH, IMAGES_PER_REQUEST } from "../../src/kernel/context.ts";
+import { buildContext, IMAGE_OMITTED, IMAGES_OMIT_BATCH, IMAGES_PER_REQUEST, RESULT_OMITTED } from "../../src/kernel/context.ts";
 import { start } from "../../src/kernel/decide.ts";
-import { contextUsed, fixedTokens, HANDOFF_REQUEST_MAX_BYTES, handoffThreshold, IMAGE_TOKENS, IMAGES_PER_MESSAGE, MESSAGE_MAX_BYTES, outputMax, resultReserve, tokens, utf8Bytes } from "../../src/kernel/derive.ts";
+import { contextUsed, fixedTokens, HANDOFF_REQUEST_MAX_BYTES, handoffRequestMax, handoffThreshold, IMAGE_TOKENS, IMAGES_PER_MESSAGE, MESSAGE_MAX_BYTES, outputMax, requestOutputMax, resultReserve, tokens, utf8Bytes } from "../../src/kernel/derive.ts";
 import type { Message, ModelRequest } from "../../src/kernel/types.ts";
 import { assistant, call, codeText, current, env, feed, image, preset, reply, toolOkContent, userInput, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
@@ -18,8 +18,8 @@ test("两种 R：不收图片 16,384，收图片 16,384 + 2 × IMAGE_TOKENS；�
   assert.equal(resultReserve(preset({ input: ["text"] })), 16_384);
   assert.equal(resultReserve(preset({ input: SEE })), 16_384 + IMAGES_PER_MESSAGE * IMAGE_TOKENS);
   assert.equal(resultReserve(preset({ input: SEE })), 26_384);
-  const text: [number, number][] = [[64_000, 27_520], [128_000, 75_520], [200_000, 129_520], [1_000_000, 729_520]];
-  const seen: [number, number][] = [[64_000, 17_520], [128_000, 65_520], [200_000, 119_520], [1_000_000, 719_520]];
+  const text: [number, number][] = [[64_000, 27_520], [128_000, 83_328], [200_000, 146_328], [1_000_000, 846_328]];
+  const seen: [number, number][] = [[64_000, 17_520], [128_000, 73_328], [200_000, 136_328], [1_000_000, 836_328]];
   for (const [w, t] of text) assert.equal(handoffThreshold(preset({ contextWindow: w, input: ["text"] })), t, `不收图片 ${w}`);
   for (const [w, t] of seen) assert.equal(handoffThreshold(preset({ contextWindow: w, input: SEE })), t, `收图片 ${w}`);
 });
@@ -89,7 +89,15 @@ test("最坏的图片负载：交接请求、指令和交接说明的输出放�
         assert.ok(contextUsed(w.p, current(w)) <= W, `${label}：第 ${ran} 个结果之后超过窗口`);
       }
       assert.ok(w.p.phase.tag === "awaitingModel" && w.p.phase.purpose === "handoff", label);
-      const need = contextUsed(w.p, current(w)) + I + outputMax(pr);
+      // 算出的阈值下只有离最坏情况不到指令和补的结果时才缩；缩没缩，说明都至少有 min(窗口的 1/8, 8,192)。
+      const sent = buildContext(w.p, current(w)).messages;
+      if (contextUsed(w.p, current(w)) + I <= handoffRequestMax(pr)) {
+        assert.ok(sent.every((m) => m.role !== "toolResult" || m.content.every((c) => c.type !== "text" || c.text !== RESULT_OMITTED)), `${label}：缩了请求`);
+        assert.equal(sent.length, current(w).length + 1, label);
+      } else assert.ok(contextUsed(w.p, sent) <= handoffRequestMax(pr), `${label}：缩完还超过上限`);
+      const cap = requestOutputMax(w.p, sent);
+      assert.ok(cap >= Math.min(outputMax(pr), 8_192), `${label}：说明只有 ${cap}`);
+      const need = contextUsed(w.p, sent) + cap;
       assert.ok(need <= W, `${label}：${need} 放不进窗口 ${W}`);
       t.diagnostic(`${label}：执行 ${ran} 个，交接请求 + 输出 ${need}（${((100 * need) / W).toFixed(1)}%）`);
     }

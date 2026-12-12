@@ -1,7 +1,7 @@
 // 从进程记录和工作段构造模型请求（见 .knowledge/kb-kernel.md）。
 import type { Tool } from "@earendil-works/pi-ai";
 // 和 derive.ts 互相引用：两边在模块加载时都不能用对方的值。
-import { contextUsed, handoffRequestMax, messageBytes, needsFit } from "./derive.ts";
+import { contextUsed, handoffRequestMax, messageBytes } from "./derive.ts";
 import { loopNote } from "./loop.ts";
 import { toolsFor } from "./tools.ts";
 import { textContent } from "./types.ts";
@@ -113,9 +113,8 @@ function withoutTau(m: Message): Message {
   return rest as Message;
 }
 
-/** `needsFit` 而交接请求超过上限时只缩请求，段不变（D118）：从后往前把末尾的工具结果换成一行；还超就连助手消息一起去掉，再来。段的第一条总在。 */
-function fitHandoff(p: Process, messages: Message[]): Message[] {
-  const max = handoffRequestMax(p.preset);
+/** 交接请求超过上限时只缩请求，段不变（D118、D120）：从后往前把末尾的工具结果换成一行；还超就连助手消息一起去掉，再来。段的第一条总在。 */
+function fitHandoff(p: Process, messages: Message[], max: number): Message[] {
   let out = messages;
   while (contextUsed(p, out) > max) {
     const at = out.findLastIndex((m) => m.role === "assistant");
@@ -137,11 +136,10 @@ export function buildContext(p: Process, segment: readonly Message[]): ModelRequ
     // 段末还没处理的用户消息不进交接请求：换段成功时它们原样带到新段（decide 的 onHandoff）。
     messages.splice(tailStart(segment));
     // 交接请求只要重发过就带提示，不看失败的种类：先 toolUse 再流出错时，第三次请求也要带。
-    const retry = p.phase.turn.retry !== undefined ? `\n\n${HANDOFF_RETRY}` : "";
-    messages.push({ role: "user", content: HANDOFF_INSTRUCTION + retry, timestamp: messages.at(-1)?.timestamp ?? p.createdAt });
-    // 先省旧图再判、再缩：缩掉后面的图不会把已经省掉的带回来。
-    messages = omitOldImages(messages);
-    if (needsFit(p, messages)) messages = fitHandoff(p, messages);
+    const again = p.phase.turn.retry !== undefined;
+    messages.push({ role: "user", content: again ? `${HANDOFF_INSTRUCTION}\n\n${HANDOFF_RETRY}` : HANDOFF_INSTRUCTION, timestamp: messages.at(-1)?.timestamp ?? p.createdAt });
+    // 先省旧图再缩：缩掉后面的图不会把已经省掉的带回来。上限只在上一次没写出说明时收紧，流出错的重发不收（D120）。
+    messages = fitHandoff(p, omitOldImages(messages), handoffRequestMax(p.preset, p.phase.turn.retry?.kind === "handoff"));
   } else if (p.phase.tag === "awaitingModel") {
     // 末尾的提示，不入库。D92 的重发提示优先，同一次请求只加一条；error 重发的是同一个请求，不加 D92 的。
     const retry = p.phase.turn.retry;

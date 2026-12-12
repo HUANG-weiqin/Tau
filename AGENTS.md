@@ -79,7 +79,7 @@ tau 是本机常驻的个人 Agent harness，目标是连续运行很多年。�
 
 **上下文与记忆**（第 5 节、第 8 节）
 
-- 换段是唯一缩短上下文的办法。两个例外都只改一次请求，库不变：旧图成批省略（[D40](.knowledge/kb-decisions.md#d40-第-6-步前一半的选择)）；交接请求放不下时缩掉末尾的工具结果和最后几步，只有开高过 `handoff` 才到得了（[D118](.knowledge/kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。处理一条输入只读进程记录和当前工作段。两个例外（[D36](.knowledge/kb-decisions.md#d36-第-4-步第二部分进程之间的工具的执行和两处例外)）：`post`、`stop_process` 还读收件人的进程记录，`spawn` 还读预设文件、它用到的工具定义文件和模型补充文件（[D105](.knowledge/kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)）。开段还读会话快照声明的上下文文件（[D72](.knowledge/kb-decisions.md#d72-上下文文件开段重读)）。工具定义在结果里声明的同样动作，读的也一样（[D64](.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
+- 换段是唯一缩短上下文的办法。两个例外都只改一次请求，库不变：旧图成批省略（[D40](.knowledge/kb-decisions.md#d40-第-6-步前一半的选择)）；交接请求超过上限时缩掉末尾的工具结果和最后几步（[D118](.knowledge/kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)、[D120](.knowledge/kb-decisions.md#d120-默认阈值给交接说明只留-8192)）。处理一条输入只读进程记录和当前工作段。两个例外（[D36](.knowledge/kb-decisions.md#d36-第-4-步第二部分进程之间的工具的执行和两处例外)）：`post`、`stop_process` 还读收件人的进程记录，`spawn` 还读预设文件、它用到的工具定义文件和模型补充文件（[D105](.knowledge/kb-decisions.md#d105-模型补充文件copilot-的模型列表跟着账号走)）。开段还读会话快照声明的上下文文件（[D72](.knowledge/kb-decisions.md#d72-上下文文件开段重读)）。工具定义在结果里声明的同样动作，读的也一样（[D64](.knowledge/kb-decisions.md#d64-内核的自由度给上层事实对称的控制和可组合的动作)）。
 - 每次调用模型都计一步。运行中收到的信件和通知排队到下一个安全点。只有信件催正在等的调用，通知不催。
 - 记忆只能通过记忆接口访问。写入必须带读到的版本号。
 

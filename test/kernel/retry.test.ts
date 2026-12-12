@@ -168,8 +168,19 @@ describe("4 换段", () => {
     assert.ok(!("retry" in ph.turn));
   });
 
-  test("有说明的 length 照旧被接受", () => {
+  test("有说明的 length：第一次按没写出说明重发，重发的才接受", () => {
     const w = beginHandoff();
+    const cut = () => assistant({ usage: LOW, stopReason: "length", text: "说明" });
+    reply(w, cut());
+    assert.equal(w.p.segment.seq, 1);
+    assert.deepEqual(waiting(w).turn.retry, { kind: "handoff", n: 1 });
+    reply(w, cut());
+    assert.equal(w.p.segment.seq, 2);
+  });
+
+  test("流出错重发以后的 length 带说明也接受", () => {
+    const w = beginHandoff();
+    reply(w, broke("断了"));
     reply(w, assistant({ usage: LOW, stopReason: "length", text: "说明" }));
     assert.equal(w.p.segment.seq, 2);
   });

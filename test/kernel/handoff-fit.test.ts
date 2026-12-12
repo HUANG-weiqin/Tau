@@ -1,8 +1,8 @@
-// D118：阈值开得比算出的值高时，交接请求可能放不进窗口。超过上限只缩请求，段不变；输出上限随请求缩小。
-// 没开高时请求和输出上限照旧。
+// D118、D120：交接请求超过“窗口减余量减给说明留的 m”时只缩请求，段不变。算出的阈值下只有最后一步贴着最坏情况才到得了，开高了 handoff 更容易到。
+// 输出上限对所有调用是一个式子：min(窗口的 1/8, max(m, 窗口 − 请求 − 余量))。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildContext, HANDOFF_INSTRUCTION, IMAGE_OMITTED, RESULT_OMITTED } from "../../src/kernel/context.ts";
+import { buildContext, HANDOFF_INSTRUCTION, HANDOFF_RETRY, IMAGE_OMITTED, RESULT_OMITTED } from "../../src/kernel/context.ts";
 import { SKIPPED, start } from "../../src/kernel/decide.ts";
 import { contextUsed, handoffRequestMax, handoffThreshold, MARGIN_TOKENS, MESSAGE_MAX_BYTES, messageBytes, outputMax, requestOutputMax, tokens } from "../../src/kernel/derive.ts";
 import { textContent } from "../../src/kernel/types.ts";
@@ -55,7 +55,7 @@ function request(w: World): Message[] {
 
 const fits = (p: Process, ms: readonly Message[]) => assert.ok(contextUsed(p, ms) <= handoffRequestMax(p.preset), `${contextUsed(p, ms)} 超过 ${handoffRequestMax(p.preset)}`);
 
-test("交接请求的上限：窗口减余量，再减一次回复的上限和 8,192 里小的那个", () => {
+test("交接请求的上限：窗口减余量，再减给交接说明留的 m（一次回复的上限和 8,192 里小的那个）", () => {
   assert.equal(handoffRequestMax(preset({ contextWindow: W })), W - MARGIN_TOKENS - 8_192);
   assert.equal(handoffRequestMax(preset({ contextWindow: 32_000 })), 32_000 - MARGIN_TOKENS - 4_000);
 });
@@ -93,7 +93,7 @@ test("最后一条回复本身就太大：请求里连它的结果一起去掉�
 test("去掉一轮还放不下就接着去掉前一轮；中间的用户消息留着", () => {
   const step = (id: string, usage: number): Message[] => [assistant({ usage, calls: [call(id)] }), result(id, textContent("好"))];
   const note: Message = { role: "user", content: "快到阈值了", timestamp: 0 };
-  const seg = deepFreeze([user, ...step("a0", 1_000), ...step("a1", 188_000), note, ...step("a2", 195_000)]);
+  const seg = deepFreeze([user, ...step("a0", 1_000), ...step("a1", 192_000), note, ...step("a2", 195_000)]);
   const p = handingOff(HIGH);
   const ms = buildContext(p, seg).messages;
   paired(ms);
@@ -144,36 +144,45 @@ test("先按整段省旧图，再缩：缩掉后面的，不把已经省掉的�
   fits(p, ms);
 });
 
-test("请求的输出上限：开高了，或请求加一次回复超过窗口，才缩；最少 1", () => {
+test("请求的输出上限：窗口里剩下的和一次回复的上限取小的，但不小于给交接说明留的 m；对哪个预设都一样", () => {
   const seg = (usage: number): Message[] => [user, assistant({ usage, text: "好" }), user];
-  const p = handingOff(HIGH);
-  assert.equal(requestOutputMax(p, seg(100_000)), outputMax(HIGH));
-  assert.equal(requestOutputMax(p, seg(190_000)), W - contextUsed(p, seg(190_000)) - MARGIN_TOKENS);
-  assert.equal(requestOutputMax(p, seg(199_000)), 1);
-  for (const pr of [preset({ contextWindow: W }), preset({ contextWindow: W, handoff: 20_000 })]) {
-    const q = handingOff(pr);
-    const edge = W - outputMax(pr);
-    const last = contextUsed(q, seg(edge)) - edge;
-    assert.equal(requestOutputMax(q, seg(edge - last)), outputMax(pr), "正好装得下：不缩");
-    assert.equal(requestOutputMax(q, seg(edge - last + 1)), outputMax(pr) - 1 - MARGIN_TOKENS, "多 1 个 token：缩");
+  for (const pr of [HIGH, preset({ contextWindow: W }), preset({ contextWindow: W, handoff: 20_000 })]) {
+    const p = handingOff(pr);
+    assert.equal(requestOutputMax(p, seg(100_000)), outputMax(pr));
+    assert.equal(requestOutputMax(p, seg(175_000)), W - contextUsed(p, seg(175_000)) - MARGIN_TOKENS);
+    for (const used of [190_000, 199_000]) assert.equal(requestOutputMax(p, seg(used)), 8_192);
   }
 });
 
-test("没开高阈值：和以前一样，回复接近写满、结果 32 KiB 时交接请求仍带整个结果", () => {
+test("算出的阈值下只有最后一步贴着最坏情况才缩：离最坏比指令和补的结果远就整个发出；缩没缩说明都至少有 m", () => {
   const big = "y".repeat(MESSAGE_MAX_BYTES);
-  const base = preset({ contextWindow: 64_000 });
-  const t0 = handoffThreshold(base);
-  for (const pr of [base, preset({ contextWindow: 64_000, handoff: t0 }), preset({ contextWindow: 64_000, handoff: t0 - 5_000 })]) {
-    const w = started(pr);
-    step(w, handoffThreshold(pr) - 1 + outputMax(pr) - 10, ["c1"], big);
-    const ms = request(w);
-    assert.deepEqual(ms.slice(0, -1), stripTau(current(w)));
-    assert.equal(requestOutputMax(w.p, ms), outputMax(pr));
+  for (const window of [64_000, 128_000, 272_000]) {
+    const pr = preset({ contextWindow: window });
+    const t0 = handoffThreshold(pr);
+    const m = Math.min(outputMax(pr), 8_192);
+    /** 最坏的一步是回复前用量 T − 1、回复写满、结果 32 KiB。`short` 是离它差多少 token。 */
+    const sent = (p: PresetSnapshot, short: number) => {
+      const w = started(p);
+      step(w, handoffThreshold(p) - 1 + outputMax(p) - short, ["c1"], big);
+      const ms = request(w);
+      fits(w.p, ms);
+      const cap = requestOutputMax(w.p, ms);
+      assert.ok(cap >= m && contextUsed(w.p, ms) + cap <= window, `窗口 ${window}：${cap}`);
+      return { whole: stripTau(current(w)), ms: ms.slice(0, -1) };
+    };
+    for (const p of [pr, preset({ contextWindow: window, handoff: t0 })]) {
+      const far = sent(p, 500);
+      assert.deepEqual(far.ms, far.whole, `窗口 ${window}`);
+      assert.equal(textOf(sent(p, 10).ms.at(-1)!), RESULT_OMITTED, `窗口 ${window}`);
+    }
+    // 阈值调低以后，最坏情况离上限还远。
+    const low = sent(preset({ contextWindow: window, handoff: t0 - 5_000 }), 10);
+    assert.deepEqual(low.ms, low.whole, `窗口 ${window}`);
+    // 平常的情形（刚过阈值）：说明拿到整整一次回复的上限。
+    const usual = started(pr);
+    step(usual, t0, ["c1"], "好");
+    assert.equal(requestOutputMax(usual.p, request(usual)), outputMax(pr));
   }
-  // 写的正好是能用的最高值以下、算出的值以上一点：这就开高了。
-  const w = started(preset({ contextWindow: 64_000, handoff: t0 + 1 }));
-  step(w, t0 + outputMax(base) - 10, ["c1"], big);
-  assert.equal(textOf(request(w).at(-2)!), RESULT_OMITTED);
 });
 
 test("开高的阈值总给回复留地方：没到阈值的轮次调用，输出上限不小于 min(窗口的 1/8, 8,192)", () => {
@@ -195,7 +204,7 @@ test("开高的阈值总给回复留地方：没到阈值的轮次调用，输�
   }
 });
 
-test("开高以后撤掉 handoff，而用量已经过了 T0：请求加一次回复超过窗口就照缩，输出上限也缩", () => {
+test("开高以后撤掉 handoff，而用量已经过了 T0：超过上限照缩，输出上限照样缩", () => {
   const base = preset({ contextWindow: W });
   const sent = (w: World) => {
     assert.ok(handoffThreshold(w.p.preset) < 180_000, "handoff 撤掉了");
@@ -206,7 +215,7 @@ test("开高以后撤掉 handoff，而用量已经过了 T0：请求加一次回
   };
   // 结果把用量顶到超过窗口，在等交接说明时撤掉。
   const waiting = started();
-  step(waiting, 175_000, ["c1"], HUGE);
+  step(waiting, 176_000, ["c1"], HUGE);
   feed(waiting, { kind: "reconfigure", preset: base });
   assert.equal(textOf(sent(waiting).at(-2)!), RESULT_OMITTED);
   // 一轮结束时用量过了 T0；撤掉以后下一条消息就换段。
@@ -216,4 +225,74 @@ test("开高以后撤掉 handoff，而用量已经过了 T0：请求加一次回
   feed(idle, userInput("继续"));
   const ms = sent(idle);
   assert.equal(requestOutputMax(idle.p, ms), W - contextUsed(idle.p, ms) - MARGIN_TOKENS);
+});
+
+/** 重发的交接请求：末尾的指令后面带重发提示。 */
+function retried(w: World): Message[] {
+  assert.equal(w.p.phase.tag === "awaitingModel" && w.p.phase.turn.retry !== undefined, true);
+  const stored = structuredClone(current(w));
+  const { messages } = buildContext(w.p, current(w));
+  assert.deepEqual(current(w), stored, "段不变");
+  paired(messages);
+  assert.equal(messages.at(-1)?.content, `${HANDOFF_INSTRUCTION}\n\n${HANDOFF_RETRY}`);
+  assert.ok(contextUsed(w.p, messages) <= handoffRequestMax(w.p.preset, true) || messages.every((m) => m.role === "user"), "缩不动时只剩用户消息");
+  return messages;
+}
+
+/** 思考吃光了输出：回复以 length 结束，没有文字。 */
+const silent = assistant({ usage: 0, stopReason: "length", text: "" });
+
+/** 思考占掉大半，只写出半截说明。 */
+const cut = assistant({ usage: 0, stopReason: "length", text: "目标：" });
+
+test("交接回复没写出说明（或第一次只写出半截）：重发按“窗口减余量减整个输出上限”缩请求，说明拿到整个输出上限", () => {
+  assert.equal(handoffRequestMax(preset({ contextWindow: W }), true), W - MARGIN_TOKENS - 25_000);
+  for (const [pr, bad] of [[preset({ contextWindow: W }), silent], [preset({ contextWindow: W }), cut], [HIGH, silent], [HIGH, cut]] as const) {
+    const w = started(pr);
+    step(w, 1_000, ["a0"], "好");
+    // 第一次紧挨着上限：一个字不缩，输出只要到 m 出头。
+    step(w, pr === HIGH ? 171_000 : handoffThreshold(pr) - 1 + outputMax(pr) - 500, ["a1"], "y".repeat(MESSAGE_MAX_BYTES));
+    const first = request(w);
+    assert.deepEqual(first.slice(0, -1), stripTau(current(w)));
+    const cap = requestOutputMax(w.p, first);
+    assert.ok(cap >= 8_192 && cap < 9_000, `${cap}`);
+    reply(w, bad);
+    const second = retried(w);
+    assert.deepEqual(second.slice(0, -1), stripTau(current(w).slice(0, 3)), "末尾这一步去掉了，第一条还在");
+    assert.equal(requestOutputMax(w.p, second), outputMax(pr));
+    // 重发写出了说明：换段照常。
+    reply(w, assistant({ usage: 10, text: "交接说明" }));
+    assert.equal(w.p.segment.seq, 2);
+  }
+});
+
+test("重发时换掉结果就够的，回复留着", () => {
+  const w = started();
+  step(w, 165_000, ["a1"], "y".repeat(MESSAGE_MAX_BYTES));
+  assert.deepEqual(request(w).slice(0, -1), stripTau(current(w)));
+  reply(w, silent);
+  const ms = retried(w);
+  assert.equal(textOf(ms.at(-2)!), RESULT_OMITTED);
+  assert.equal(ms.length, current(w).length + 1);
+  assert.equal(requestOutputMax(w.p, ms), outputMax(HIGH));
+});
+
+test("流出错的重发按第一次的上限：请求里的结果留着，提示照带", () => {
+  const w = started();
+  step(w, 165_000, ["a1"], "y".repeat(MESSAGE_MAX_BYTES));
+  reply(w, assistant({ usage: 0, stopReason: "error", errorMessage: "overloaded" }));
+  assert.equal(w.p.phase.tag === "awaitingModel" && w.p.phase.turn.retry?.kind, "error");
+  const { messages } = buildContext(w.p, current(w));
+  assert.deepEqual(messages.slice(0, -1), stripTau(current(w)));
+  assert.equal(messages.at(-1)?.content, `${HANDOFF_INSTRUCTION}\n\n${HANDOFF_RETRY}`);
+});
+
+test("重发时第一条本身就超过上限：助手消息去完就停，第一条照发", () => {
+  const big: Message = { role: "user", content: codeText(2 * MESSAGE_MAX_BYTES, "u"), timestamp: 0 };
+  const seg = deepFreeze([big, assistant({ usage: 40_000, calls: [call("c1")] }), result("c1", textContent("好"))]);
+  const p = handingOff(preset({ contextWindow: 30_000, handoff: 27_000 }));
+  const again: Process = { ...p, phase: { ...p.phase, turn: { steps: 3, queued: [], hops: 0, replyTo: [], retry: { kind: "handoff", n: 1 } } } as Process["phase"] };
+  const ms = buildContext(again, seg).messages;
+  assert.deepEqual(ms.slice(0, -1), [big]);
+  assert.ok(contextUsed(again, ms) > handoffRequestMax(again.preset, true));
 });

@@ -44,33 +44,25 @@ export function resultReserve(p: PresetSnapshot): number {
 /** 预设写的 `handoff` 最多到窗口的这个比例（D118）。 */
 export const HANDOFF_MAX_RATIO = 0.9;
 
-/** 没写 `handoff` 的换段阈值：阈值之上放得下一次回复、一个没检查的工具结果、交接说明的输出和余量。 */
-function computedThreshold(p: PresetSnapshot): number {
-  return p.contextWindow - 2 * outputMax(p) - resultReserve(p) - MARGIN_TOKENS;
+/** 给交接说明留的输出 m（D120）：一次回复的上限和 8,192 里小的那个。 */
+function noteReserve(p: PresetSnapshot): number {
+  return Math.min(outputMax(p), 8192);
 }
 
-/** 换段阈值。`handoff` 不高于算出的值时照写的来；高过时最多到窗口的九成，还要给一次回复留地方（D118）。 */
+/** 换段阈值。没写 `handoff`：阈值之上放得下一次回复、一个没检查的工具结果、交接说明和余量。写了照写的来，最多到窗口的九成，还要给说明和余量留地方（D118、D120）。 */
 export function handoffThreshold(p: PresetSnapshot): number {
-  const computed = computedThreshold(p);
-  if (p.handoff === undefined || p.handoff <= computed) return p.handoff ?? computed;
+  if (p.handoff === undefined) return p.contextWindow - MARGIN_TOKENS - noteReserve(p) - outputMax(p) - resultReserve(p);
   return Math.min(p.handoff, Math.floor(p.contextWindow * HANDOFF_MAX_RATIO), handoffRequestMax(p));
 }
 
-/** 这次请求要不要按窗口缩（D118）：阈值开高了，或请求加一次回复超过窗口。后一种按证明在没开高时不会有。 */
-export function needsFit(p: Process, messages: readonly Message[]): boolean {
-  return handoffThreshold(p.preset) > computedThreshold(p.preset) || contextUsed(p, messages) + outputMax(p.preset) > p.preset.contextWindow;
+/** 交接请求最多多少 token，超过就缩请求（D118、D120）：窗口减余量减给交接说明留的输出。`noNote`（上一次没写出说明）时给整整一次回复的输出留地方。 */
+export function handoffRequestMax(p: PresetSnapshot, noNote = false): number {
+  return p.contextWindow - MARGIN_TOKENS - (noNote ? outputMax(p) : noteReserve(p));
 }
 
-/** 交接请求最多多少 token，超过就缩请求（D118）：窗口减余量，再减给交接说明留的输出。 */
-export function handoffRequestMax(p: PresetSnapshot): number {
-  return p.contextWindow - MARGIN_TOKENS - Math.min(outputMax(p), 8192);
-}
-
-/** 这次请求最多要多少输出：一次回复的上限；要按窗口缩时再和窗口里剩下的取较小的，至少 1（D118）。执行器再和模型的上限取小。 */
+/** 这次请求最多要多少输出：一次回复的上限和窗口里剩下的取小的，但不小于给交接说明留的量（D120）。执行器再和模型的上限取小。 */
 export function requestOutputMax(p: Process, messages: readonly Message[]): number {
-  const max = outputMax(p.preset);
-  if (!needsFit(p, messages)) return max;
-  return Math.min(max, Math.max(1, p.preset.contextWindow - contextUsed(p, messages) - MARGIN_TOKENS));
+  return Math.min(outputMax(p.preset), Math.max(noteReserve(p.preset), p.preset.contextWindow - contextUsed(p, messages) - MARGIN_TOKENS));
 }
 
 /** 快到换段阈值的提醒线占阈值的比例（D113；D116 从 0.95 改成 0.9）。内部常量。 */

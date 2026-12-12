@@ -115,7 +115,7 @@ hurry(id, n)
 ### 调用模型（`actions.ts`）
 
 1. 按第一个 `/` 把快照里的模型 ID 拆成 provider 和模型 ID，用 `models.getModel` 现查。目录含模型补充文件，每次现读（[kb-service 的模型补充文件](kb-service.md#模型补充文件d105)）。查不到就抛出 `模型目录里没有 <ID>`，执行器把它变成 `error` 回复。
-2. `models.streamSimple({ ...model, maxTokens: cap }, resolveImages(buildContext(process, segment), readBlob), { ...preset.options, signal, sessionId: process.id, maxTokens: cap, maxRetries: MODEL_RETRIES, reasoning? })`。先铺预设的 `options`（[kb-kernel](kb-kernel.md#预设选项)），再铺内核自己的键，内核的键赢：快照被手改成含 `maxTokens`、`sessionId`、`reasoning` 也一样。`options` 不参与 `cap`、启动检查和阈值的计算。`cap` = `min(model.maxTokens, requestOutputMax(process, request.messages))`。`requestOutputMax` 是窗口的 1/8。只有 `needsFit`（`handoff` 把阈值开高了，或请求加 1/8 超过窗口），它才再和请求之后窗口里剩下的（再减 `MARGIN_TOKENS`）取较小的，至少 1（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)）。快照有 `thinking` 才传 `reasoning`，没有就连键都不传（`options` 里的 `reasoning` 也会被去掉）。预设没写 `options.thinkingBudgets` 就不传，写了就照它传（也不参与 `cap` 的计算）。轮次调用和交接调用一样。
+2. `models.streamSimple({ ...model, maxTokens: cap }, resolveImages(buildContext(process, segment), readBlob), { ...preset.options, signal, sessionId: process.id, maxTokens: cap, maxRetries: MODEL_RETRIES, reasoning? })`。先铺预设的 `options`（[kb-kernel](kb-kernel.md#预设选项)），再铺内核自己的键，内核的键赢：快照被手改成含 `maxTokens`、`sessionId`、`reasoning` 也一样。`options` 不参与 `cap`、启动检查和阈值的计算。`cap` = `min(model.maxTokens, requestOutputMax(process, request.messages))`。`requestOutputMax` 是窗口的 1/8；请求之后窗口里剩下的（再减 `MARGIN_TOKENS`）比它小时按剩下的要，但不少于 min(1/8, 8,192)（[D118](kb-decisions.md#d118-handoff-能写到窗口的九成交接请求放不下时只缩请求)、[D120](kb-decisions.md#d120-默认阈值给交接说明只留-8192)）。快照有 `thinking` 才传 `reasoning`，没有就连键都不传（`options` 里的 `reasoning` 也会被去掉）。预设没写 `options.thinkingBudgets` 就不传，写了就照它传（也不参与 `cap` 的计算）。轮次调用和交接调用一样。
 3. 把 `text_delta`、`thinking_delta`、`toolcall_delta` 事件的 `delta` 连同进程 ID 和副作用编号交给 `onText`；后两种带 `kind`（`thinking`、`toolCall`），正文不带。其余事件不转发。服务怎样转发，见 [kb-service.md](kb-service.md#流式文本)。
 4. 返回 `stream.result()`，也就是最终的助手消息。
 
@@ -128,10 +128,10 @@ hurry(id, n)
 输出上限 `maxTokens`：
 
 - 为什么是窗口的 1/8：换段阈值只给一次回复留 `outputMax` 的空间（[kb-kernel](kb-kernel.md#换段阈值)）。请求得更多，交接请求就可能放不进窗口。
-- 接近窗口顶部时再缩：开高过阈值的会话，输入加 1/8 可能超过窗口。pi-ai 自己也按窗口截（下一条），但它的估算较弱，会少算中文。
+- 接近窗口顶部时缩：交接请求和开高过阈值的轮次调用，输入加 1/8 可能超过窗口。pi-ai 自己也按窗口截（下一条），但它的估算较弱，会少算中文。
 - 为什么取较小的：不向模型要它给不了的输出。快照只存窗口和 `input`，`model.maxTokens` 调用时现查（[D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限)）。
-- pi-ai 的 `buildBaseOptions` 取 `options.maxTokens ?? model.maxTokens`，再按窗口截一次（`clampMaxTokensToContext`：窗口减去它估算的输入，再减一份随输入增加的安全余量）。这一步只会调低，所以总输出不超过 `cap` 仍成立。换段阈值的前提是（没开高过阈值时）：用量到阈值、又来一个最大的工具结果和交接指令时，这一截仍不低于 `cap`。余量怎么算是 pi-ai 的事，升级时重新核（[升级 pi-ai](#升级-pi-ai)）。
-- pi-ai 的估算是锚点用量加上之后的字符数 / 4，不超过纯函数层的估算（字节数 / 2）。所以轮次调用时这一截不起作用。交接调用时，它最多把交接说明的上限压低“补的结果 + 交接指令”那么多。
+- pi-ai 的 `buildBaseOptions` 取 `options.maxTokens ?? model.maxTokens`，再按窗口截一次（`clampMaxTokensToContext`：窗口减去它估算的输入，再减一份随输入增加的安全余量）。这一步只会调低，所以总输出不超过 `cap` 仍成立。余量怎么算是 pi-ai 的事，升级时重新核（[升级 pi-ai](#升级-pi-ai)）。
+- pi-ai 的估算是锚点用量加上之后的字符数 / 4，不超过纯函数层的估算（字节数 / 2）。所以轮次调用时这一截不起作用。交接调用时，请求不超过[交接请求的上限](kb-kernel.md#阈值高过-t0d118)时，这一截至少给说明留 m。只有缩不下来、照发的请求可能更少。
 思考级别：
 
 - 预设的 `thinking` 是 pi-ai 的 `ThinkingLevel`：`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。来自会话快照，`reconfigure` 可以改，下一次调用起用新值（[D71](kb-decisions.md#d71-会话配置reconfigure会话快照可改)）。执行器照传 `reasoning`。
@@ -150,7 +150,7 @@ hurry(id, n)
 
 - 回答最坏剩 max(`cap` − 预算, 1,024)。`cap` 不大于“预算 + 1,024”时，pi-ai 把预算压到 `cap − 1,024`，回答只剩 1,024。
 - pi-ai 的默认预算：`minimal` 1,024，`low` 2,048，`medium` 8,192，`high` 及以上 16,384。所以回答只剩 1,024 的边界是：`high` 及以上 `cap` ≤ 17,408，`medium` ≤ 9,216，`low` ≤ 3,072，`minimal` ≤ 2,048。
-- 落在这里的主要是 vercel-ai-gateway 经 anthropic-messages 接入的非 Anthropic 模型，例如 alibaba/qwen-3-14b、deepseek/deepseek-r1，其中一部分连 `medium` 也落在范围里。哪些模型、多少个随目录变，用上面的式子对当前目录算。Anthropic 自己的模型 `cap` 都不小于 25,000：在用的 haiku-4-5 在 `high` 及以上最坏剩 8,616。
+- 落在这里的主要是 vercel-ai-gateway 经 anthropic-messages 接入的非 Anthropic 模型，例如 alibaba/qwen-3-14b、deepseek/deepseek-r1，其中一部分连 `medium` 也落在范围里。哪些模型、多少个随目录变，用上面的式子对当前目录算。式子里的 `cap` 按请求算。平常是窗口的 1/8；接近窗口顶部时缩小，最低 min(1/8, 8,192)（交接请求和开高过阈值的轮次调用）。Anthropic 自己的模型窗口的 1/8 不小于 25,000：在用的 haiku-4-5 在 `high` 及以上剩 8,616，缩到 8,192 时只剩 1,024。交接的第一次回复以 `length` 结束时内核不收，重发按更紧的请求上限，拿到整个 1/8（[D120](kb-decisions.md#d120-默认阈值给交接说明只留-8192)）。
 - 预设换到走预算路径的模型，先按上面的式子算。落在范围里，就把 `thinking` 降到不落在范围里的级别，或者不设 `thinking`，或者换模型。预设的 `options.thinkingBudgets` 写了对应级别的值，预算就取它，式子里的“预算”换成实际用的那个（仍被压到“上限减 1,024”以内）；没写才用上面的默认预算。测试和核实表查不出这件事，只能靠算。
 
 重试：
@@ -221,7 +221,7 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 | `Actions` 是两个有类型的函数，执行器自己构造 `Input` | 动作写不错结果的种类和编号；测试换一组假动作就能测执行器 |
 | 动作抛出也变成结果 | 模型失败和 pi-ai 一样写在助手消息里（D18 第 3 条）；工具失败是结果内容（[kb-kernel.md](kb-kernel.md)） |
 | 调用时才从模型目录取模型 | 快照只存 `contextWindow` 和 `input`（D19、D40） |
-| 请求的输出上限取 `min(model.maxTokens, 窗口的 1/8)`，不存进快照；模型的 `maxTokens` 也换成它 | 换段阈值按窗口的 1/8 留输出的空间；正确性不需要模型自己的上限（[D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限)） |
+| 请求的输出上限取 `min(model.maxTokens, 窗口的 1/8)`（接近窗口顶部时更小），不存进快照；模型的 `maxTokens` 也换成它 | 换段阈值按窗口的 1/8 留输出的空间；正确性不需要模型自己的上限（[D22](kb-decisions.md#d22-换段阈值用量估算和记忆上限)） |
 
 ## 认知模型
 
@@ -298,7 +298,7 @@ pi-ai 会经常升级（[D84](kb-decisions.md#d84-pi-ai-升级版本不再写死
 | 催（D104）：`hurry(id, n)` | 拨到运行中的工具的催的开关；别的 `n` 和不在运行的进程什么都不做；催了不改 `busy`；动作已结束再催不抛错。开始时进程没有排队的信，开关没拨 |
 | 催（D104）：开始时就有排队的信 | 工具开始前进程已经收到信，开关一开始就是催过的 |
 | 调用模型前换成真数据 | `test/store/blobs.test.ts`：10 张图的段，请求里最早的 4 张是省略说明，其余 6 张是真数据，只读了这 6 张；引用对不上时拒绝、不发请求；`test/server/protocol.test.ts`：faux 模型收到的是 base64，库里仍是引用 |
-| 调用模型的 `maxTokens`、`reasoning`、`maxRetries` | `model-call.test.ts` 的六个模型；另有真的 `createActions` 加 faux 模型，几组接近真实目录的窗口和上限：轮次调用和交接调用都请求 `min(model.maxTokens, floor(W/8))`；开高过阈值、接近顶部时缩小，见 `model-call.test.ts` |
+| 调用模型的 `maxTokens`、`reasoning`、`maxRetries` | `model-call.test.ts` 的六个模型；另有真的 `createActions` 加 faux 模型，几组接近真实目录的窗口和上限：轮次调用和交接调用都请求 `min(model.maxTokens, floor(W/8))`；接近窗口顶部时缩小，见 `model-call.test.ts` |
 
 ## 坑点
 

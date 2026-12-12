@@ -3,8 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildContext, tailStart } from "../../src/kernel/context.ts";
 import { effectOf, SKIPPED } from "../../src/kernel/decide.ts";
-import { contextUsed, HANDOFF_REQUEST_MAX_BYTES, handoffThreshold, MARGIN_TOKENS, MESSAGE_MAX_BYTES, messageBytes, outputMax, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, usageOf, utf8Bytes } from "../../src/kernel/derive.ts";
-import { assistant, call, codeText, current, feed, giveUp, preset, reply, stopInput, toolDone, userInput, world } from "./helpers.ts";
+import { contextUsed, HANDOFF_REQUEST_MAX_BYTES, handoffRequestMax, handoffThreshold, MARGIN_TOKENS, MESSAGE_MAX_BYTES, messageBytes, outputMax, requestOutputMax, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, usageOf, utf8Bytes } from "../../src/kernel/derive.ts";
+import { assistant, call, codeText, current, feed, giveUp, preset, reply, stopInput, toolDone, userInput, world, stripTau } from "./helpers.ts";
 import type { ReplySpec, World } from "./helpers.ts";
 
 /** 阈值是正数，但系统提示词和工具定义本身就超过阈值。 */
@@ -108,7 +108,7 @@ function worstReply(W: number, used: number, pad = 0, calls = manyCalls(40)): Wo
 }
 
 /**
- * 进程在等交接说明。交接请求的用量 + 指令 + 交接说明的输出 ≤ W − MARGIN + I + S，并且放得进窗口。
+ * 进程在等交接说明。交接请求的用量 + 指令 + 给交接说明留的 m ≤ W − MARGIN + I + S。所以只有离最坏情况不到 I + S 时才缩请求；缩没缩，说明都至少有 m 的输出，并且放得进窗口。
  * S 是锚点之后、除了那个完整工具结果的正文以外的所有字节：补的结果、ID 和名称。
  */
 function assertBound(w: World, label: string, full: string | null): number {
@@ -120,10 +120,14 @@ function assertBound(w: World, label: string, full: string | null): number {
   const S = tokens(after - (full === null ? 0 : utf8Bytes(full)));
   const used = contextUsed(w.p, kept);
   const { contextWindow: W } = w.p.preset;
-  const need = used + I + outputMax(w.p.preset);
-  assert.ok(need <= W - MARGIN_TOKENS + I + S, `${label}：交接请求 ${used} + 指令 ${I} + 输出 ${outputMax(w.p.preset)} = ${need}，超过 ${W} − ${MARGIN_TOKENS} + ${I} + ${S}`);
-  assert.ok(need <= W, `${label}：${need} 放不进窗口 ${W}`);
-  assert.equal(buildContext(w.p, seg).messages.length, kept.length + 1, label);
+  const m = Math.min(outputMax(w.p.preset), 8_192);
+  const need = used + I + m;
+  assert.ok(need <= W - MARGIN_TOKENS + I + S, `${label}：交接请求 ${used} + 指令 ${I} + 输出 ${m} = ${need}，超过 ${W} − ${MARGIN_TOKENS} + ${I} + ${S}`);
+  const sent = buildContext(w.p, seg).messages;
+  if (used + I <= handoffRequestMax(w.p.preset)) assert.deepEqual(sent.slice(0, -1), stripTau(kept), `${label}：没超过上限不缩请求`);
+  else assert.ok(contextUsed(w.p, sent) <= handoffRequestMax(w.p.preset), `${label}：缩完还超过上限`);
+  const cap = requestOutputMax(w.p, sent);
+  assert.ok(cap >= m && contextUsed(w.p, sent) + cap <= W, `${label}：输出上限 ${cap}`);
   return used;
 }
 

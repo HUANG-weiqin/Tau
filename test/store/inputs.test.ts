@@ -301,7 +301,7 @@ test("handoff 开到九成：结果把用量顶过请求上限时，只缩交接
   const db = tempDb(t);
   const memory = fakeMemory();
   const preset: PresetSnapshot = { ...PRESET, tools: ["read"], contextWindow: 200_000, handoff: 1_000_000 };
-  const replies = [reply("toolUse", [toolCall("c1", "read", { path: "a" })], 175_000), say("交接说明"), say("完成")];
+  const replies = [reply("toolUse", [toolCall("c1", "read", { path: "a" })], 178_000), say("交接说明"), say("完成")];
   const sent: { results: string; used: number; max: number }[] = [];
   const exec = createExecutor(db, {
     async callModel(job) {

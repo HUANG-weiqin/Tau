@@ -6,7 +6,7 @@ import type { World } from "./helpers.ts";
 import { assistant, call, current, env, feed, preset, reply, toolDone, userInput, world } from "./helpers.ts";
 
 const W = 200_000;
-const COMPUTED = 129_520;
+const COMPUTED = 146_328;
 const TOP = 180_000;
 
 test("阈值：写了 handoff 就用它，高过算出的值也生效，有上限；没写是算出的值", () => {
@@ -73,8 +73,8 @@ test("带 handoff 的进程在较低的用量就换段；不带的同样的用�
 
 test("高过算出的值的 handoff 在 decide 里生效：过了算出的值还接着干，到它才换段", () => {
   const purpose = (w: World) => w.p.phase.tag === "awaitingModel" && w.p.phase.purpose;
-  assert.equal(purpose(afterTool(preset({ contextWindow: W }), 140_000)), "handoff");
-  assert.equal(purpose(afterTool(preset({ contextWindow: W, handoff: 170_000 }), 140_000)), "turn");
+  assert.equal(purpose(afterTool(preset({ contextWindow: W }), 150_000)), "handoff");
+  assert.equal(purpose(afterTool(preset({ contextWindow: W, handoff: 170_000 }), 150_000)), "turn");
   assert.equal(purpose(afterTool(preset({ contextWindow: W, handoff: 10_000_000 }), TOP - 100)), "turn");
 
   const top = afterTool(preset({ contextWindow: W, handoff: 10_000_000 }), TOP);
