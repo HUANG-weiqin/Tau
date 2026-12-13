@@ -287,8 +287,9 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 - 数据流：
   - 每条 `update` 换掉这个进程的 `self`。追加的消息紧跟着推来（带 `process` 的 `message`），`app.js` 的 `onPushed` 用 `lib/history.js` 的 `applyPushed` 并进被跟着的进程的缓存，用 `createPeeker().push` 并进别的进程的末尾几条。
   - `applyPushed` 只收正好接在缓存末尾后面的一条：已有的丢掉，跳号的丢掉，没读过的段丢掉；换段时先 `noteSelf`，新段从 0 起。
-  - `history` 只补缺：缓存比 `self.messages` 少就读。收到 `update` 以后先等 `PUSH_GRACE`（250ms）再决定读不读，推来的消息接得上就一次都不读（`createHistoryReader` 和 `createPeeker` 的 `grace`）。`ps`（首次和重连）、`follow` 切进程不等。
+  - 自动读 `history` 只补缺：缓存比 `self.messages` 少就读。收到 `update` 以后先等 `PUSH_GRACE`（250ms）再决定读不读，推来的消息接得上就一次都不读（`createHistoryReader` 和 `createPeeker` 的 `grace`）。`ps`（首次和重连）、`follow` 切进程不等。
   - 读 `history` 的同时推送也在往同一份缓存里追加。一次请求读到的消息先攒在本地，收到 `end`（或 `error`、请求中断）时一次并进缓存、重画一次，不逐条重画。并的时候取缓存里最新的，用 `applyMessages` 按位置覆盖、保留后面已有的，不用手里的旧副本盖掉。只攒 seq 连续的，跳号就停。
+  - 回看旧段：`requestOlder` 只给缓存前面紧挨着的一段加空条目。复用同一个 `createHistoryReader`，不另发并行读。旧段收到错误或连续三次读不下去，`giveUp` 暂停补读，保留已有消息；手动重试才继续。当前段照常补。
   - 聚焦一个长的当前段（从 0 读起、`self.messages` 超过 `PREVIEW`，40 条）时，先读末尾 `PREVIEW` 条当预览（`S.preview`，形状 `{ segment, start, msgs }`），再照旧读整段。历史缓存仍然每段从 0 起连续，预览不进缓存。
   - 预览开头连着的工具结果要去掉（`alignPreview`）：它们的调用在 `start` 之前。全是工具结果就没有预览。读预览失败就跳过。
   - 预览接推送：`onPushed` 用 `pushPreview` 收正好接在预览末尾的消息。缓存里这一段的条数追上预览的末尾，预览就删掉。进程被删、被挤出被跟着的列表时也删。
@@ -410,7 +411,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 概况页开着时每 10 秒读一次全部 `inspect`，阶段、排队数、消息数变了马上再读。
 - 草稿：`ui/compose.js` 的 `useDraft` 按进程保留 `lib/draft.js` 的草稿，总管弹窗独用一份。写信框只订阅重画。寄出和图片处理都跟着草稿走，切走或重新挂载不影响回执。`test/extras/gui/draft.test.ts` 验证回执迟到、重寄和失败恢复。
 - 图片：`lib/image.js` 放常量和纯函数（`fitSize`、`isFit`、`attempts`、`room`），`prepare` 里是 canvas，只在浏览器跑。`ui/attach.js` 是贴、拖、选文件共用的钩子和小件，写信框和总管输入框都用。模型不收图片：`Frozen.input`（`process.preset.input`）里没有 `image`（`refusesImages`）；总管还没有进程时看模型目录的 `image`。
-- 只跟最近看过的几个进程读全部历史。别的进程只读当前段最后一条消息，拿到最后动静的时间。
+- 只跟最近看过的几个进程读当前段，按需补旧段。别的进程只读当前段最后一条消息，拿到最后动静的时间。
 
 ## 测试
 

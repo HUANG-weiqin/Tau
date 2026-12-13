@@ -4,7 +4,7 @@ import { html, Pill, useEffect, useState, TipLayer, MenuLayer } from "./ui/commo
 import * as api from "./api.js";
 import { createConn, createHistoryReader, createPeeker } from "./conn.js";
 import { emptyStore, reduce, textShown, streamingText, streamingLive, streamingOutput, childCounts } from "./lib/store.js";
-import { emptyHistory, segmentMessages, lastTimestamp, applyPushed, pushPreview, shownMessages } from "./lib/history.js";
+import { emptyHistory, segmentMessages, lastTimestamp, applyPushed, pushPreview, requestOlder, shownMessages } from "./lib/history.js";
 import { buildEntries, buildProjects, railSections, projectView, chiefCurrent, attention, seenFromInspect } from "./lib/derive.js";
 import { describeNow, phaseStartedAt, HANDOFF_LETTER } from "./lib/messages.js";
 import { processTitle } from "./lib/titles.js";
@@ -94,7 +94,8 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * 读取（函数）
  * @typedef {object} AppReaders
  * @property {(ts: number) => number} clock 服务时间戳换成页面时钟。
- * @property {(id: string) => History} history 这个进程的完整历史缓存（按段）。只有被 `follow` 的进程才读全；没读的是空的。
+ * @property {(id: string) => History} history 这个进程的消息缓存（按段）。没读的是空的。
+ * @property {(id: string, segment: number) => void} readOlder 读前一段或重试。
  * @property {(id: string) => import("./lib/history.js").Preview | undefined} preview 聚焦时先读到的当前段末尾；整段读到就没有了。
  * @property {(id: string) => readonly Message[]} messages 这个进程当前段的消息。被 `follow` 的是整段；其它的只有末尾几条。
  * @property {(id: string) => string} streamText 模型正在写的文字（只在等模型时有）。
@@ -677,6 +678,12 @@ function compute() {
 
     clock: (ts) => ts - S.skew,
     history: (id) => S.hist[id] ?? emptyHistory(),
+    readOlder: (id, segment) => {
+      const h = S.hist[id];
+      if (!h) return;
+      S.hist[id] = requestOlder(h, segment);
+      reader.follow(id);
+    },
     preview: (id) => S.preview[id],
     messages: messagesOf,
     streamText: (id) => streamingText(S.store, id),

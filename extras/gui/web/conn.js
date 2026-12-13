@@ -124,10 +124,19 @@ export function createHistoryReader(io) {
       if (!merged && got.length > 0) io.setHist(id, applyMessages(io.getHist(id) ?? h, p.segment, p.from, got));
       h = io.getHist(id) ?? h;
       const after = h.segs[p.segment]?.msgs.length ?? 0;
-      if (gaveUp) continue; // 抛错（连不上）不算放弃，走下面的退避。
+      if (gaveUp || h.segs[p.segment]?.sealed) {
+        stuck = 0;
+        continue;
+      }
       if (failed || !ended || after === before) {
         stuck++;
-        if (stuck >= 3) return;
+        if (stuck >= 3) {
+          if (!p.sealed) return;
+          // 旧段断线不能挡住当前段，也不能让回看一直显示“正在读取”。
+          io.setHist(id, giveUp(h, p.segment));
+          stuck = 0;
+          continue;
+        }
         await sleep(800 * stuck);
       } else stuck = 0;
     }

@@ -162,6 +162,7 @@ function Stream({ app, e }) {
   useLayoutEffect(() => {
     if (shownId.current === e.id) return;
     shownId.current = e.id;
+    setOpenOld({});
     follow.current?.snap();
   }, [e.id]);
   // “跳到调用”：停掉跟随末尾，折着的先展开，再滚过去闪一下。找不到（不在已读的消息里）弹提示。
@@ -196,12 +197,23 @@ function Stream({ app, e }) {
 
   /** @type {any[]} */
   const rows = [];
-  // 旧的段：一行一段，点开看。
+  // 打开已有会话默认只读当前段，按需往回翻。读完别跟到末尾去。
+  const earlier = (/** @type {number} */ s) => {
+    follow.current?.leave();
+    setOpenOld({ ...openOld, [s]: true });
+    app.readOlder(e.id, s);
+  };
+  const firstSeg = segs[0];
+  if (firstSeg && firstSeg > 1 && (firstSeg === cur || (h.segs[firstSeg]?.sealed && !h.segs[firstSeg]?.failed))) {
+    rows.push(html`<${FoldRow} text="更早的消息" label=${`看第 ${firstSeg - 1} 段`} onOpen=${() => earlier(firstSeg - 1)} />`);
+  }
   for (const s of segs) {
     if (s >= cur) continue;
     const old = segmentMessages(h, s);
+    if (h.segs[s]?.failed) rows.push(html`<${FoldRow} text=${`第 ${s} 段没读完，可能已清理`} label="重试" onOpen=${() => earlier(s)} />`);
+    else if (!h.segs[s]?.sealed && old.length === 0) rows.push(html`<${FoldRow} text=${`正在读取第 ${s} 段…`} />`);
     if (old.length === 0) continue;
-    rows.push(html`<${FoldRow} text=${`第 ${s} 段 · ${old.length} 条消息`} label=${openOld[s] ? "收起" : "展开"} onOpen=${() => setOpenOld({ ...openOld, [s]: !openOld[s] })} />`);
+    rows.push(html`<${FoldRow} key=${`old${e.id}:${s}`} text=${`第 ${s} 段 · ${old.length} 条消息`} label=${openOld[s] ? "收起" : "展开"} onOpen=${() => setOpenOld({ ...openOld, [s]: !openOld[s] })} />`);
     if (openOld[s]) rows.push(...renderItems(app, e, itemsOf(old), s, false, null, null));
   }
   if (!pv && msgs.length > 0) {

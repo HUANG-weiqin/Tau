@@ -6,8 +6,8 @@
 /** @typedef {import("./types.js").Message} Message */
 
 /**
- * `sealed`：这一段已经不是当前段，并且在它不是当前段以后完整读过一遍。
- * @typedef {{ msgs: Message[], total: number | null, sealed: boolean }} SegCache
+ * `sealed`：不再自动读的旧段。读完或放弃时封住；放弃的可手动重试。
+ * @typedef {{ msgs: Message[], total: number | null, sealed: boolean, failed?: true }} SegCache
  */
 /** @typedef {{ followed: number | null, segs: Record<number, SegCache> }} History */
 /** 下一次要发的 `history` 请求。`sealed`：规划时这一段已经不是当前段，读完的 `end` 才算数。 @typedef {{ segment: number, from: number, sealed: boolean }} HistoryPlan */
@@ -123,7 +123,18 @@ export function applyEnd(h, reply, request) {
 export function giveUp(h, segment) {
   const cur = h.segs[segment];
   if (!cur || h.followed === null || segment >= h.followed) return h;
-  return { ...h, segs: { ...h.segs, [segment]: { ...cur, sealed: true } } };
+  return { ...h, segs: { ...h.segs, [segment]: { ...cur, sealed: true, failed: true } } };
+}
+
+/** 往前翻一段，或重试没读完的旧段。`plan` 负责从缺的地方接着读。
+ * @param {History} h @param {number} segment @returns {History}
+ */
+export function requestOlder(h, segment) {
+  if (h.followed === null || segment < 1 || segment >= h.followed) return h;
+  const cur = h.segs[segment];
+  if (cur ? !cur.failed : !h.segs[segment + 1]) return h;
+  const next = cur ? { msgs: cur.msgs, total: cur.total, sealed: false } : blank();
+  return { ...h, segs: { ...h.segs, [segment]: next } };
 }
 
 /**

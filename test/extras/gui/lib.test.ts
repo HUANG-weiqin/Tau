@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activityAt, applyFilter, attention, buildEntries, jobCount, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { formatAgo, formatBytes, formatClock, formatContext, formatDuration, formatElapsed } from "../../../extras/gui/web/lib/format.js";
-import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, segmentMessages } from "../../../extras/gui/web/lib/history.js";
+import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, requestOlder, segmentMessages } from "../../../extras/gui/web/lib/history.js";
 import { canHandoff, CARRY_HEADER, NEAR_NOTE, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
 import { cleanPlan, stopOrder } from "../../../extras/gui/web/lib/order.js";
 import { removePlan, skippedFor } from "../../../extras/gui/web/lib/remove.js";
@@ -149,6 +149,34 @@ test("history: 条数增长从已知的条数读，读完没有下一步", () =>
   h = feed(h, 1, 3, 2);
   assert.equal(plan(h, s5), null);
   assert.equal(known(h, 1), 5);
+});
+
+test("history: 重新打开第 8 段，按需往回读一段，换段和新消息不丢", () => {
+  const s = self("a", { segment: 8, messages: 2 });
+  let h = feed(noteSelf(emptyHistory(), s), 8, 0, 2);
+  assert.equal(plan(h, s), null);
+  h = requestOlder(h, 7);
+  assert.equal(requestOlder(h, 7), h);
+  assert.deepEqual(plan(h, s), { segment: 7, from: 0, sealed: true });
+  const next = self("a", { segment: 9, messages: 1 });
+  h = applyPushed(h, next, { segment: 9, seq: 0, message: user("新") });
+  h = applyEnd(feed(h, 7, 0, 3), { segment: 7, messages: 3 }, plan(h, next)!);
+  assert.equal(known(h, 7), 3);
+  assert.equal(known(h, 9), 1);
+  assert.equal(requestOlder(h, 7), h);
+  assert.deepEqual(plan(h, next), { segment: 8, from: 2, sealed: true });
+  h = applyEnd(h, { segment: 8, messages: 2 }, plan(h, next)!);
+  assert.equal(plan(h, next), null);
+  assert.equal(plan(requestOlder(h, 6), next)?.segment, 6);
+});
+
+test("history: 没读到的旧段不会卡住当前段，可以手动重试", () => {
+  const s = self("a", { segment: 3, messages: 1 });
+  const h = noteSelf(emptyHistory(), s);
+  for (const n of [0, 1, 3, 4]) assert.equal(requestOlder(h, n), h);
+  const failed = giveUp(requestOlder(h, 2), 2);
+  assert.equal(plan(failed, s)?.segment, 3);
+  assert.equal(plan(requestOlder(failed, 2), s)?.segment, 2);
 });
 
 test("history: 换段先读完旧段剩下的，再从 0 读新段", () => {
