@@ -423,7 +423,9 @@ test("换段按钮：send 带 handoff 换段，信带进新段；信、段号、
   const parsed = parseUser(first);
   assert.equal(parsed.handoff?.note, "目标是 X，做到一半。");
   assert.equal(parsed.handoff?.carried, HANDOFF_LETTER);
+  assert.match(parsed.handoff!.originals!, /\[1:0\] 用户：开工$/);
   assert.equal(typeof parsed.handoff?.brief, "string", "新段第一条带旧段的简略视图");
+  assert.doesNotMatch(parsed.handoff!.brief!, /原文见上|用户：开工/);
   assert.ok(!parsed.handoff!.note.includes(parsed.handoff!.brief!), "说明里没有混进简略视图");
   // 在新段里，换段信读不出“用户的信”以外的东西；canHandoff 此时还要等助手说话。
   assert.equal(canHandoff([first]), false);

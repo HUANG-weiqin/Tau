@@ -9,6 +9,7 @@ import { plainFirstLine } from "./plain.js";
 
 /** 新段第一条消息的开头和带过来的用户消息前的一行（`src/kernel/context.ts`）：只用来切出交接说明和带过来的消息。 */
 export const HANDOFF_HEADER = "（这是你在上一个工作段结束时写的交接说明。）\n\n";
+const NOTE_HEADER = "【接着做】这是你换段前写给自己的交接说明。\n\n";
 export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户消息。）";
 
 /**
@@ -27,7 +28,7 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
 /** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null }} Call */
 /**
  * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, notice: Notice | null, letters: Letter[], images: ImageRef[] }
- *   | { kind: "handoff", seq: number, ts: number, note: string, carried: string | null, brief: string | null, images: ImageRef[] }
+ *   | { kind: "handoff", seq: number, ts: number, note: string, carried: string | null, originals: string | null, brief: string | null, images: ImageRef[] }
  *   | { kind: "assistant", seq: number, ts: number, text: string, thinking: string, calls: Call[], stopReason: string | null, errorMessage: string | null }
  *   | { kind: "orphanResult", seq: number, ts: number, name: string, result: CallResult }
  *   | { kind: "fold", count: number, from: number, to: number }} Item
@@ -123,7 +124,7 @@ function letterOf(meta, text) {
  * @param {import("./types.js").UserMessage} m
  * `nearText` 不是 null：快到换段阈值的程序提醒（`tau.near`），`note` 是 null（那是“自动加在信前”的上一轮说明），界面标签用 `NEAR_NOTE`，`nearText` 是全文，没有信。
  * `notice` 不是 null：任务结束的通知（`tau.jobs`），没有信。
- * @returns {{ note: string | null, nearText: string | null, notice: Notice | null, handoff: { note: string, carried: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
+ * @returns {{ note: string | null, nearText: string | null, notice: Notice | null, handoff: { note: string, carried: string | null, originals: string | null, brief: string | null } | null, letters: Letter[], images: ImageRef[] }}
  */
 export function parseUser(m) {
   const text = tauText(m);
@@ -148,15 +149,18 @@ export function parseUser(m) {
   // 简略视图：只用 `tau.brief` 找到这一块，原样取出，不解析里面的行。说明到它前面的空行为止。
   const b = tau.brief && tau.brief[0] >= (nt ? 0 : from) && tau.brief[0] <= tau.brief[1] && tau.brief[1] <= text.length ? tau.brief : null;
   const brief = b ? text.slice(b[0], b[1]) : null;
+  // 只看实际写进消息的原话。tau.users 还存着没展示的条目。没有简略视图时，按说明位置退回固定标题。
+  const end = nt ? b?.[0] ?? (text.endsWith(NOTE_HEADER, nt[0]) ? nt[0] - NOTE_HEADER.length : 0) : 0;
+  const originals = end > 2 && text.endsWith("\n\n", end) ? text.slice(0, end - 2) : null;
   const noteEnd = nt ? nt[1] : b ? (b[0] - 2 >= from && text.slice(b[0] - 2, b[0]) === "\n\n" ? b[0] - 2 : b[0]) : -1;
   if (ats.length === 0) {
     const at = nt || b ? noteEnd : text.indexOf("\n\n" + CARRY_HEADER, from);
-    return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, brief }, letters: [], images };
+    return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? text.length : at), carried: null, originals, brief }, letters: [], images };
   }
   const first = Math.min(...ats.map((a) => a[0]));
   const last = Math.max(...ats.map((a) => a[1]));
   const at = nt || b ? noteEnd : text.lastIndexOf("\n\n" + CARRY_HEADER, first);
-  return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), brief }, letters: [], images };
+  return { note: null, nearText: null, notice: null, handoff: { note: text.slice(from, at < 0 ? first : at), carried: text.slice(first, last), originals, brief }, letters: [], images };
 }
 
 /**
@@ -227,7 +231,7 @@ export function toItems(messages, base = 0) {
   messages.forEach((m, seq) => {
     if (m.role === "user") {
       const p = parseUser(m);
-      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, note: p.handoff.note, carried: p.handoff.carried, brief: p.handoff.brief, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, notice: p.notice, letters: p.letters, images: p.images });
+      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, ...p.handoff, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, notice: p.notice, letters: p.letters, images: p.images });
     } else if (m.role === "assistant") {
       /** @type {Call[]} */
       const calls = [];
