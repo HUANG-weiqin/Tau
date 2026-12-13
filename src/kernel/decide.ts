@@ -5,7 +5,7 @@ import { CARRY_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, IMAGE_UNSUPPORTED, nearNot
 import { BYTES_PER_TOKEN, briefOf, clip, contextUsed, endedReason, endedText, estimatedUsed, finalReply, HANDOFF_REQUEST_MAX_BYTES, handoffRequested, handoffThreshold, IMAGES_PER_MESSAGE, JOB_COMMAND_MAX_BYTES, MARGIN_TOKENS, MESSAGE_MAX_BYTES, nearLine, newSegmentUsed, pendingCalls, RETRIES_PER_REPLY, STEPS_PER_TURN, tokens, utf8Bytes } from "./derive.ts";
 import { NOTICE_LOG_MAX_BYTES, NOTICE_TAIL_MAX_BYTES, NOTICES_TAIL_BYTES, noticeText, tailOf } from "./notice.ts";
 import { sameStructure, withCallParams } from "./snapshot.ts";
-import { collectUsers, USERS_MAX_BYTES, usersBlock, usersFrom } from "./users.ts";
+import { collectUsers, USERS_MAX_BYTES } from "./users.ts";
 import { findTool } from "./tools.ts";
 import { textContent, unreachable } from "./types.ts";
 import type { AssistantMessage, Content, Effect, Ended, Env, ImageContent, Input, Instant, Job, JobOutcome, JobReport, Letter, LetterMeta, Message, Notice, Phase, PresetSnapshot, Process, ProcessId, Purpose, ToolCall, ToolResultContent, ToolTau, Turn, Usage, UserTau } from "./types.ts";
@@ -289,16 +289,13 @@ function onHandoff(d: Draft, turn: Turn, m: AssistantMessage): void {
     const room = MESSAGE_MAX_BYTES - utf8Bytes(head + carried) - imageNote;
     const { used: usedWithCarried } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(head + carried, images, true, d.env.now), contextView);
     // 原话块的条目不管渲染没渲染，都存进 tau.users，下一段从那里接着带。
-    const { entries, omitted } = collectUsers(d.seg, tail0, d.p.segment.seq);
     const writeBlocks = room >= 0;
     const usersBudget = Math.min(USERS_MAX_BYTES, Math.floor((cap - usedWithCarried) / 2) * BYTES_PER_TOKEN) - 2;
-    const usersText = writeBlocks ? usersBlock(entries, omitted, usersBudget) : "";
+    const { entries, omitted, text: usersText, hidden } = collectUsers(d.seg, tail0, d.p.segment.seq, writeBlocks ? usersBudget : 0);
     const usersPart = usersText === "" ? "" : `${usersText}\n\n`;
-    // 真的写进原话块的条目：简略视图里只有它们写“（原文见上）”。
-    const shown = new Set((usersText === "" ? [] : entries.slice(usersFrom(entries, usersBudget))).map((e) => `${e.seg}:${e.i}`));
     const { used: usedWithUsers } = newSegmentUsed({ ...d.p, preset: to }, memoryView, userMessage(usersPart + head + carried, images, true, d.env.now, undefined, MESSAGE_MAX_BYTES + utf8Bytes(usersPart)), contextView);
     const budget = (writeBlocks ? Math.min(BRIEF_MAX_BYTES, Math.floor((cap - usedWithUsers) / 2) * BYTES_PER_TOKEN) : 0) - BRIEF_FIXED_BYTES;
-    const block = briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget, shown), budget);
+    const block = budget > 0 ? briefBlock(briefLines(d.seg, tail0, d.p.segment.seq, d.p.preset, budget, hidden), budget) : "";
     const prefix = usersPart + (block === "" ? "" : `${block}\n\n`);
     const noteAt = prefix.length + head.length - note.length;
     // 带过去的信，位置平移到新段第一条的文本里：每条消息的文本在 carriedText 里的起点。没有文本的消息不进 carriedText，它的信没有位置。

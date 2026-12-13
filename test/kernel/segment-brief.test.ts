@@ -62,7 +62,7 @@ describe("D103 简略视图：位置", () => {
     assert.ok(text.endsWith("\n\n" + HANDOFF_FINAL));
     const at = tau.letters[0]!.at!;
     assert.equal(text.slice(at[0], at[1]), "稍后处理这个");
-    assert.ok(text.slice(a, b).includes("[1:0] 用户：（原文见上）"));
+    assert.doesNotMatch(text.slice(a, b), /用户：|原文见上/);
     assert.ok(text.slice(0, a).includes("[1:0] 用户：做重构"));
     assert.ok(text.slice(a, b).includes("[1:1] 回复：好"));
   });
@@ -70,6 +70,7 @@ describe("D103 简略视图：位置", () => {
   test("没有带过去的信时，这一块在说明前面，tau 有 brief 和 note", () => {
     const w = world(P);
     feed(w, userInput("任务"));
+    bash(w, "make");
     handoff(w, "说明");
     const { text, tau } = firstOf(w);
     assert.equal(text.slice(tau.brief![1]), "\n\n" + HANDOFF_HEADER + "说明\n\n" + HANDOFF_FINAL);
@@ -138,7 +139,10 @@ describe("D103 简略视图：预算", () => {
     const w = world(small);
     const note = "说".repeat(5000);
     feed(w, userInput("任务"));
-    for (let i = 0; i < 200; i++) bash(w, `echo ${i} ${"y".repeat(90)}`);
+    for (let i = 0; i < 200; i++) {
+      reply(w, assistant({ usage: 1000, calls: [call("c", "bash", { command: `make ${i}` })] }));
+      toolDone(w, "报错".repeat(30), env(0), true);
+    }
     handoff(w, note);
     const { text, tau } = firstOf(w);
     // 除了简略视图，第一条的其余部分（用户原话块、说明、最后一行）先算；简略视图取剩下空间的一半。
@@ -173,10 +177,61 @@ describe("D103 简略视图：预算", () => {
   });
 });
 
-describe("D103 简略视图：多段", () => {
-  test("连续换段：每行只出现一次，不嵌套，越旧越先挤掉，省略数累加", () => {
+describe("换段不是重放操作流水账", () => {
+  test("只留最近几步操作和失败线索；成功回执、换段动作、纯读取不占行", () => {
     const w = world(P);
-    const omitted: number[] = [];
+    feed(w, userInput("请检查"));
+    reply(w, assistant({ usage: 1000, calls: [call("f", "bash", { command: "check" })] }));
+    toolDone(w, "关键失败\n[退出码 1]", env(0), true);
+    for (let i = 0; i < 50; i++) bash(w, `run-${i}`);
+    for (const [name, args] of [["self", {}], ["Memory_Get", { key: "k" }], ["read", { path: "x" }]] as const) {
+      reply(w, assistant({ usage: 1000, calls: [call("c", name, args)] }));
+      toolDone(w, "无用回执");
+    }
+    handoff(w, "下一步");
+    const { text, tau } = firstOf(w);
+    const block = text.slice(...tau.brief!);
+    assert.match(block, /✗ bash check：\[退出码 1\] 关键失败/);
+    assert.doesNotMatch(block, /无用回执|self|Memory_Get|read x|handoff|原文见上/);
+    assert.match(block, /run-49/);
+    assert.ok(linesOf(block).length <= 4, `不拿流水账填满预算：${linesOf(block).length}`);
+  });
+
+  test("大量派工：进程编号和未显示的来信各留最近三个，不用回执挤掉结论", () => {
+    const seg: Message[] = [];
+    for (let k = 1; k <= 20; k++) {
+      seg.push(assistant({ usage: 1, calls: [call("s", "spawn", { preset: "worker" })] }), toolRes("spawn", `已建进程 p${k}。它这一轮结束时会给你回信。`));
+    }
+    seg.push(user("多封回信"), assistant({ usage: 1, text: "还缺一个验证" }));
+    const hidden = Array.from({ length: 20 }, (_, k) => ({ seg: 1, i: 40, text: `结果${k + 1}`, from: `p${k + 1}` }));
+    const lines = briefLines(seg, seg.length, 1, P, 16_000, hidden);
+    assert.deepEqual(lines.filter((l) => l.includes("已建进程")).map((l) => l.split("已建进程 ")[1]), ["p18", "p19", "p20"]);
+    assert.deepEqual(lines.slice(3, 6), [18, 19, 20].map((k) => `[1:40] 信（来自 p${k}）：结果${k}`));
+    assert.equal(lines.at(-1), "[1:41] 回复：还缺一个验证");
+  });
+
+  test("升级时不转抄旧段里的空指针、旧交接、旧命令；只从结构化条目补原话", () => {
+    const brief = [BRIEF_HEADER, "[1:0] 用户：（原文见上）", "[1:1] 信（来自 a）：（原文见上）", "[1:2] → bash old", "[2:0] 交接说明：旧进度", BRIEF_END].join("\n");
+    const first: Message = { role: "user", content: brief, timestamp: 0, tau: { letters: [], handoff: true, brief: [0, brief.length], note: [0, 0] } };
+    const seg = [first, assistant({ usage: 1, text: "保留结论" })];
+    const lines = briefLines(seg, seg.length, 3, P, 16_000);
+    assert.deepEqual(lines, ["[3:1] 回复：保留结论"]);
+  });
+});
+
+describe("D103 简略视图：多段", () => {
+  test("只有已显示的原话和换段动作，不写空块、不偏移交接说明", () => {
+    const w = world(P);
+    feed(w, userInput("任务"));
+    handoff(w, "说明");
+    const { text, tau } = firstOf(w);
+    assert.equal(tau.brief, undefined);
+    assert.ok(!text.includes(BRIEF_HEADER) && !text.includes(BRIEF_END));
+    assert.equal(text.slice(...tau.note!), "说明");
+  });
+
+  test("连续换段：只带本段的最近操作，原话不重复，不滚存更早的工具和交接", () => {
+    const w = world(P);
     feed(w, userInput("任务一"));
     for (let s = 1; s <= 3; s++) {
       for (let i = 0; i < 100; i++) bash(w, `echo s${s}-${i} ${"z".repeat(90)}`);
@@ -186,21 +241,13 @@ describe("D103 简略视图：多段", () => {
       assert.equal(text.split(BRIEF_END).length, 2);
       const lines = linesOf(text);
       assert.equal(new Set(lines).size, lines.length, "每行只出现一次");
-      omitted.push(Number(/省略了 (\d+) 行/.exec(text)?.[1] ?? 0));
+      assert.doesNotMatch(text, /原文见上|交接说明：/);
       if (s < 3) reply(w, assistant({ usage: 1000, text: "好" })), feed(w, userInput(`再来${s}`));
     }
     const { text } = firstOf(w);
-    assert.equal(omitted[0], 0);
-    assert.ok(omitted[1]! > 0 && omitted[2]! > omitted[1]!, `省略数累加：${omitted}`);
-    assert.ok(text.includes("[1:0] 用户：任务一"), "原话在第一批取的里面");
-    // 工具行（第二批取）：留下的是最新的，没有被挤掉的行夹在中间。
+    assert.ok(text.includes("[1:0] 用户：任务一"));
     const tools = linesOf(text).filter((l) => l.includes(" bash echo "));
-    const seqs = tools.map((l) => Number(/echo s(\d)-(\d+)/.exec(l)![1]) * 1000 + Number(/echo s(\d)-(\d+)/.exec(l)![2]));
-    assert.ok(seqs.length > 0 && seqs.length < 300);
-    assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
-    assert.ok(seqs.at(-1) === 3099, "最新的在");
-    const contiguous = seqs.every((v, i) => i === 0 || v === seqs[i - 1]! + 1 || Math.floor(v / 1000) !== Math.floor(seqs[i - 1]! / 1000));
-    assert.ok(contiguous, "同一段里留下的是连续的一截（旧的先被挤掉）");
+    assert.deepEqual(tools.map((l) => /echo (s\d+-\d+)/.exec(l)![1]), ["s3-97", "s3-98", "s3-99"]);
   });
 
   test("从带着这一块的段 fork，新进程的第 1 段换段时不带那些行", () => {
@@ -216,19 +263,18 @@ describe("D103 简略视图：多段", () => {
     handoff(f, "说明二");
     const { text } = firstOf(f);
     assert.ok(!text.includes("SOURCE_MARK"));
-    assert.ok(text.includes("[1:0] 交接说明：说明一"));
+    assert.ok(!text.includes("说明一"));
   });
 });
 
 describe("D103 简略视图：取法", () => {
-  test("两遍取：第一封信很早、后面大量工具调用时，第一封信仍在", () => {
+  test("第一封信很早、后面大量工具调用时，仍有原话和最近的工具", () => {
     const w = world(P);
     feed(w, userInput("最早的任务"));
     for (let i = 0; i < 200; i++) bash(w, `echo ${i} ${"q".repeat(90)}`);
     handoff(w, "说明");
     const { text } = firstOf(w);
     assert.ok(text.includes("[1:0] 用户：最早的任务"));
-    assert.match(text, /放不下，省略了 \d+ 行/);
     assert.ok(!text.includes("echo 0 "), "最早的工具行被挤掉");
     assert.ok(text.includes("echo 199 "));
   });
@@ -241,7 +287,7 @@ describe("D103 简略视图：取法", () => {
     toolDone(w, "没有这个文件", env(0), true);
     handoff(w, "说明");
     const lines = linesOf(firstOf(w).text);
-    assert.ok(lines.includes("[1:1] → bash echo A; read b.ts"), lines.join("\n"));
+    assert.ok(lines.includes("[1:1] → bash echo A"), lines.join("\n"));
     assert.ok(!lines.some((l) => l.startsWith("[1:2]")), "成功的库外工具不出行");
     assert.ok(lines.includes("[1:3] ✗ read b.ts：没有这个文件"), lines.join("\n"));
   });
@@ -256,11 +302,11 @@ describe("D103 简略视图：取法", () => {
     assert.ok(linesOf(firstOf(w).text).includes("[1:4] ✗ bash false：[退出码 1] 开头 … 最后一行报错"));
   });
 
-  test("库内工具成功：行里带结果第一行", () => {
+  test("成功的 spawn 只带第一句，用来查新进程", () => {
     const w = world(P);
     feed(w, userInput("任务"));
     reply(w, assistant({ usage: 1000, calls: [call("c", "spawn", { preset: "worker", text: "去做" })] }));
-    toolDone(w, "新进程 ab12cd\n其余");
+    toolDone(w, "新进程 ab12cd。其余\n第二行");
     handoff(w, "说明");
     assert.ok(linesOf(firstOf(w).text).includes("[1:2] spawn worker → 新进程 ab12cd"));
   });
@@ -274,13 +320,13 @@ describe("D103 简略视图：取法", () => {
     assert.ok(linesOf(firstOf(w).text).includes("[1:2] ✗ bash false：[退出码 1] 开头 … 最后一行报错"));
   });
 
-  test("库内工具写成别的写法：成功行也带结果第一行（D109）", () => {
+  test("库内工具写成别的写法：连同成功回执一起跳过（D109）", () => {
     const w = world(P);
     feed(w, userInput("任务"));
     reply(w, assistant({ usage: 1000, calls: [call("c", "Memory_Get", { key: "k" })] }));
     toolDone(w, "键 k 不存在。\n注：工具名 \"Memory_Get\" 当作 memory_get。");
     handoff(w, "说明");
-    assert.ok(linesOf(firstOf(w).text).includes("[1:2] Memory_Get k → 键 k 不存在。"));
+    assert.doesNotMatch(firstOf(w).text, /Memory_Get|键 k 不存在/);
   });
 
   test("回归：最早的任务之后 80 次失败的 bash，任务仍在（失败行不进第一遍）", () => {
@@ -296,31 +342,39 @@ describe("D103 简略视图：取法", () => {
     assert.match(text, /放不下，省略了 \d+ 行/);
   });
 
+  test("新行放不下时继续挑能放下的线索，按字节恰好够的行不丢", () => {
+    const short = "[1:1] ✗ 验证失败";
+    const lines = [short, `[1:2] 助手：${"🧭".repeat(30)}`];
+    const cost = utf8Bytes(short) + 1;
+    assert.deepEqual(linesOf(briefBlock(lines, cost)), [short]);
+    assert.equal(briefBlock(lines, cost - 1), "");
+  });
+
   test("回归：一行比一半预算大、不到两倍时，这一块不是空的（第二遍补上第一遍没放下的）", () => {
     const line = `[1:0] 用户：${"字".repeat(95)}`;
     assert.ok(utf8Bytes(line) > 280 && utf8Bytes(line) <= 300);
     const budget = utf8Bytes(line) + 1 + 100;
     assert.ok(budget < 2 * (utf8Bytes(line) + 1));
-    const block = briefBlock({ lines: [line], omitted: 0 }, budget);
+    const block = briefBlock([line], budget);
     assert.ok(block.includes(line));
   });
 });
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 0 });
 const toolRes = (name: string, text: string, isError = false): Message => ({ role: "toolResult", toolCallId: "c", toolName: name, content: [{ type: "text", text }], isError, timestamp: 0 });
-const linesFor = (seg: Message[], budget = 16_000): string[] => briefLines(seg, seg.length, 1, P, budget).lines;
+const linesFor = (seg: Message[], budget = 16_000): string[] => briefLines(seg, seg.length, 1, P, budget);
 const thinkPart = (line: string): string => /推理：(.*?)(?: 助手：| → |$)/.exec(line)![1]!;
 
 describe("D114 简略视图：助手行", () => {
   test("带调用的消息：思考、助手、调用依次写在一行里", () => {
     const seg = [user("任务"), assistant({ usage: 1, thinking: "先看\n日志", text: "我来看", calls: [call("c", "bash", { command: "ls" })] }), toolRes("bash", "ok")];
-    assert.deepEqual(linesFor(seg), ["[1:0] 用户：（原文见上）", "[1:1] 推理：先看 日志 助手：我来看 → bash ls"]);
+    assert.deepEqual(linesFor(seg), ["[1:1] 推理：先看 日志 助手：我来看 → bash ls"]);
   });
 
   test("没有的部分不写；回复写“回复：”，不写思考；没有文字不出行；redacted 的思考不要", () => {
     const redacted = { ...assistant({ usage: 1, calls: [call("c", "bash", { command: "ls" })] }), content: [{ type: "thinking" as const, thinking: "秘密", redacted: true }, call("c", "bash", { command: "ls" })] };
     const seg = [user("任务"), redacted, toolRes("bash", "ok"), assistant({ usage: 1, thinking: "不该出现", text: "做完了" }), assistant({ usage: 1, thinking: "只有思考" })];
-    assert.deepEqual(linesFor(seg), ["[1:0] 用户：（原文见上）", "[1:1] → bash ls", "[1:3] 回复：做完了"]);
+    assert.deepEqual(linesFor(seg), ["[1:1] → bash ls", "[1:3] 回复：做完了"]);
   });
 
   test("加密的思考：密文只在签名里，不进视图，也不占“最近的”名额", () => {
@@ -331,9 +385,9 @@ describe("D114 简略视图：助手行", () => {
     const readable = assistant({ usage: 1, thinking: "读".repeat(300), calls: [call("c", "bash", { command: "ls" })] });
     const seg = [user("任务"), readable, toolRes("bash", "ok"), encrypted("make"), toolRes("bash", "ok"), placeholder, toolRes("bash", "ok"), encrypted("make test"), toolRes("bash", "ok")];
     const lines = linesFor(seg, 4000);
-    assert.deepEqual(lines.slice(2), ["[1:3] → bash make", "[1:5] → bash pwd", "[1:7] → bash make test"]);
+    assert.deepEqual(lines.slice(1), ["[1:3] → bash make", "[1:5] → bash pwd", "[1:7] → bash make test"]);
     assert.ok(!lines.some((l) => l.includes("gAAAAB") || l.includes("Reasoning redacted")));
-    assert.ok(utf8Bytes(thinkPart(lines[1]!)) > 240, "可读的那条仍按“最近的”给 1 KiB");
+    assert.ok(utf8Bytes(thinkPart(lines[0]!)) > 240, "可读的那条仍按“最近的”给 1 KiB");
   });
 
   test("回复按 LINE_MAX_BYTES 截，带调用的助手行不截", () => {
@@ -377,7 +431,7 @@ describe("D114 简略视图：助手行", () => {
 
   test("失败行的参数开头也去掉 cd <目录> && ", () => {
     const seg = [assistant({ usage: 1, calls: [call("c", "bash", { command: "cd /x && false" })] }), toolRes("bash", "坏了\n[退出码 1]", true)];
-    assert.equal(linesFor(seg)[1], "[1:1] ✗ bash false：[退出码 1] 坏了");
+    assert.equal(linesFor(seg)[0], "[1:1] ✗ bash false：[退出码 1] 坏了");
   });
 
   test("D115 加密来源的思考不进简略视图：Anthropic 密文签名、没有签名、签名不是裸字段名、api 不对", () => {
@@ -388,8 +442,8 @@ describe("D114 简略视图：助手行", () => {
     const cipher = "EqQBCkYIBRgC" + "x".repeat(400);
     const seg = [user("任务"), enc({ api: "anthropic-messages" }, cipher), toolRes("bash", "ok"), enc({}), toolRes("bash", "ok"), enc({ api: "openai-completions" }, '{"id":"r1"}'), toolRes("bash", "ok"), enc({ api: "openai-responses" }, "reasoning_content"), toolRes("bash", "ok"), enc({ api: "openai-completions" })];
     const lines = linesFor(seg);
-    assert.equal(lines.length, 6, lines.join(" | "));
-    assert.ok(lines.slice(1).every((l) => !l.includes("思考") && l.includes("助手：旁白 → bash ls")), lines.join(" | "));
+    assert.equal(lines.length, 5, lines.join(" | "));
+    assert.ok(lines.every((l) => !l.includes("思考") && l.includes("助手：旁白 → bash ls")), lines.join(" | "));
   });
 
   test("D115 明文来源的思考照写；同一条消息里两种来源的块只写明文的", () => {
@@ -398,20 +452,15 @@ describe("D114 简略视图：助手行", () => {
     assert.deepEqual(linesFor([mixed]), ["[1:0] 推理：明文想法 → bash ls"]);
   });
 
-  test("D115 往下带：升级前写的“思考：”行来源不明，整行丢掉计进省略的行数；“推理：”行照带，也照截", () => {
-    const old = ["[1:1] 思考：先回顾 助手：上一轮说… → bash npm test", "[1:3] 思考：" + "字".repeat(80) + " → 看完… 助手：旁白 → bash ls", `[1:5] 推理：${"字".repeat(200)} → bash ls`, "[1:7] → bash ls"];
+  test("D115：更早的思考、推理和工具行不转抄；D116 以前只取人的话", () => {
+    const old = ["[1:1] 思考：先回顾 助手：上一轮说… → bash npm test", "[1:3] 思考：" + "字".repeat(80) + " → 看完… 助手：旁白 → bash ls", `[1:5] 推理：${"字".repeat(200)} → bash ls`, "[1:7] → bash ls", "[1:8] 用户：早期约束", "[1:9] 信（来自 a）：要求"];
     const text = [LEGACY_HANDOFF_HEADER + "说明", "", BRIEF_HEADER, "（放不下，省略了 2 行。）", ...old, BRIEF_END].join("\n");
     const a = text.indexOf(BRIEF_HEADER);
     const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true, brief: [a, text.length] } };
-    const { lines, omitted } = briefLines([first], 1, 2, P, 16_000);
-    assert.equal(omitted, 4, "原来的 2 行加丢掉的 2 行");
-    assert.ok(!lines.some((l) => l.includes("思考：") || l.includes("先回顾")), lines.join(" | "));
-    assert.ok(lines.includes("[1:7] → bash ls"));
-    const long = lines.find((l) => l.startsWith("[1:5] 推理："))!;
-    assert.ok(utf8Bytes(long) <= 300 && long.endsWith("…"), `${utf8Bytes(long)}`);
+    assert.deepEqual(briefLines([first], 1, 2, P, 16_000), ["[1:8] 用户：早期约束", "[1:9] 信（来自 a）：要求"]);
   });
 
-  test("D115 明文思考的行跨多段往下带，每次换段重新截到 300 字节", () => {
+  test("D115 明文思考只留到下一段，不继续转抄", () => {
     const w = world(P);
     feed(w, userInput("任务"));
     reply(w, assistant({ usage: 1000, thinking: "字".repeat(2000), calls: [call("c", "bash", { command: "echo A" })] }));
@@ -423,8 +472,7 @@ describe("D114 简略视图：助手行", () => {
       feed(w, userInput("再来"));
       handoff(w, `说明${n}`);
     }
-    const carried = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] 推理："))!;
-    assert.ok(utf8Bytes(carried) <= 300 && carried.endsWith("…"), carried);
+    assert.doesNotMatch(firstOf(w).text, /推理：/);
   });
 
   test("D115 isPlainThinking 收紧：签名只认 reasoning_content、reasoning；模型 ID 像 claude、anthropic、gemini 的当加密", () => {
@@ -439,7 +487,7 @@ describe("D114 简略视图：助手行", () => {
     }
   });
 
-  test("往下带的旧行每行重新截到 300 字节", () => {
+  test("三条并行命令只保留到下一段，不转抄长行", () => {
     const w = world(P);
     feed(w, userInput("任务"));
     const arg = (c: string) => call(c, "bash", { command: c.repeat(100) });
@@ -453,8 +501,7 @@ describe("D114 简略视图：助手行", () => {
     reply(w, assistant({ usage: 1000, text: "好" }));
     feed(w, userInput("再来"));
     handoff(w, "说明二");
-    const carried = linesOf(firstOf(w).text).find((l) => l.startsWith("[1:1] "))!;
-    assert.ok(utf8Bytes(carried) <= 300 && carried.endsWith("…"), `${utf8Bytes(carried)}`);
+    assert.ok(!linesOf(firstOf(w).text).some((l) => l.startsWith("[1:1] ")));
   });
 });
 
@@ -480,7 +527,7 @@ describe("D114 简略视图：取法", () => {
       for (let k = 0; k < 3; k++) lines.push(`[1:${lines.length}] → bash ${"x".repeat(240)}`);
       lines.push(`[1:${lines.length}] 回复：第${r}轮结论`);
     }
-    const block = briefBlock({ lines, omitted: 0 }, 3000);
+    const block = briefBlock(lines, 3000);
     const got = block.split("\n");
     assert.equal(got.filter((l) => l.includes("回复：")).length, 20, "20 条回复都在");
     assert.ok(got.includes(lines[0]!));
@@ -513,7 +560,7 @@ test("HANDOFF_REQUEST_MAX_BYTES 是 618", () => {
 });
 
 describe("D116 往下带：新旧两种第一条", () => {
-  test("新格式：说明按 tau.note 取，简略视图那一块的行往下带，用户原话块不出行；人的话写“原文见上”，后台任务的信照旧", () => {
+  test("新格式：不抄旧说明和旧视图，后台任务的信照旧", () => {
     const users = [USERS_TITLE, "[1:0] 用户：原话一"].join("\n");
     const brief = [BRIEF_HEADER, "（放不下，省略了 1 行。）", "[1:0] 用户：（原文见上）", "[1:2] → bash ls", BRIEF_END].join("\n");
     const text = [users, "", brief, "", HANDOFF_HEADER + "新说明", "", HANDOFF_FINAL].join("\n");
@@ -522,16 +569,12 @@ describe("D116 往下带：新旧两种第一条", () => {
     const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true, brief: [a, a + brief.length], note: [n, n + 3] } };
     const bg = "[后台任务 abc123] 退出码 0\nlog：x.txt";
     const seg = [first, user("二段的话"), user(bg)];
-    const { lines, omitted } = briefLines(seg, seg.length, 2, P, 16_000);
-    assert.deepEqual(lines, ["[1:0] 用户：（原文见上）", "[1:2] → bash ls", "[2:0] 交接说明：新说明", "[2:1] 用户：（原文见上）", "[2:2] [后台任务 abc123] 退出码 0"]);
-    assert.equal(omitted, 1);
+    assert.deepEqual(briefLines(seg, seg.length, 2, P, 16_000), ["[2:2] [后台任务 abc123] 退出码 0"]);
   });
 
-  test("新格式的第一条被 clip 截过、note 和 brief 都丢了：只留开头一行，不把原话块当说明", () => {
+  test("第一条被 clip 截过、note 和 brief 都丢了：不把原话块当说明", () => {
     const text = [USERS_TITLE, "[1:0] 用户：原话一"].join("\n");
     const first: Message = { role: "user", content: text, timestamp: 0, tau: { letters: [], handoff: true } };
-    const { lines } = briefLines([first], 1, 2, P, 16_000);
-    assert.equal(lines.length, 1);
-    assert.ok(lines[0]!.startsWith("[2:0] 交接说明：【用户的原话】"));
+    assert.deepEqual(briefLines([first], 1, 2, P, 16_000), []);
   });
 });

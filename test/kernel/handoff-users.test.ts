@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { BRIEF_HEADER, HANDOFF_FINAL, HANDOFF_HEADER, HANDOFF_INSTRUCTION, nearNote, USERS_TITLE } from "../../src/kernel/context.ts";
 import { briefLines } from "../../src/kernel/brief.ts";
 import { contextUsed, HANDOFF_REQUEST_MAX_BYTES, handoffThreshold, MARGIN_TOKENS, NEAR_RATIO, nearLine, tokens } from "../../src/kernel/derive.ts";
-import { LOST_ENTRY, USER_ENTRY_MAX_BYTES, USERS_MAX_BYTES, usersBlock } from "../../src/kernel/users.ts";
+import { collectUsers, LOST_ENTRY, USER_ENTRY_MAX_BYTES, USERS_MAX_BYTES, usersBlock } from "../../src/kernel/users.ts";
 import type { Message, UserEntry } from "../../src/kernel/types.ts";
 import { assistant, call, codeText, current, feed, image, letterInput, preset, processLetter, reply, textOf, toolDone, userInput, userLetterWith, world } from "./helpers.ts";
 import type { World } from "./helpers.ts";
@@ -35,7 +35,7 @@ const usersOf = (w: World): string => {
 const entry = (seg: number, i: number, text: string, from?: string): UserEntry => ({ seg, i, text, ...(from === undefined ? {} : { from }) });
 
 describe("新段第一条：用户原话块", () => {
-  test("顺序：用户原话、简略视图、交接说明、带过去的信、最后一行；原文换行保留；简略视图有工具行，用户行写“原文见上”", () => {
+  test("顺序：用户原话、简略视图、交接说明、带过去的信、最后一行；原文换行保留；简略视图不重复已显示的用户和信", () => {
     const w = world(P);
     feed(w, userInput(TASK));
     step(w, "echo a", { text: "先看看" });
@@ -58,7 +58,7 @@ describe("新段第一条：用户原话块", () => {
     assert.ok(!users.includes("你：") && !/bash|echo/.test(users));
     const brief = briefOf(w);
     assert.ok(brief.includes("→ bash echo a") && brief.includes("→ bash echo b"), brief);
-    assert.ok(brief.includes("[1:0] 用户：（原文见上）") && /\[1:\d+\] 信（来自 q1）：（原文见上）/.test(brief), brief);
+    assert.doesNotMatch(brief, /原文见上|用户：|信（来自 q1）/);
     assert.ok(!brief.includes("给类型加字段") && !brief.includes("别的进程的话"));
     assert.ok(text.slice(iNote).startsWith(`${HANDOFF_HEADER}说明正文`));
     assert.ok(text.includes("补一句：别忘了测试"), "带过去的信");
@@ -90,20 +90,20 @@ describe("新段第一条：用户原话块", () => {
     assert.equal(tauOf(w).users!.length, 3);
     assert.equal(tauOf(w).users![0]!.text, TASK);
     const text = first(w);
-    assert.ok(!text.includes("第一份说明") && !text.includes("第二份说明") || text.indexOf("第一份说明") > text.indexOf(BRIEF_HEADER), "旧说明只在简略视图里");
+    assert.doesNotMatch(text, /第一份说明|第二份说明/);
   });
 
   test("预算很小：从新往旧取，省略计数对；单条超长从中间截", () => {
     const es: UserEntry[] = Array.from({ length: 6 }, (_, i) => entry(1, i, `第${i}句话`));
-    const all = usersBlock(es, 0, 100_000);
+    const all = usersBlock(es, 0, 100_000).text;
     assert.equal(all.split("\n").filter((l) => l.startsWith("[1:")).length, 6);
     assert.ok(!all.includes("省略"));
     const line = (e: UserEntry) => Buffer.byteLength(`[${e.seg}:${e.i}] 用户：${e.text}`) + 1;
     const base = Buffer.byteLength(USERS_TITLE) + 1 + Buffer.byteLength("（更早的原话省略了 9999999999 条）") + 1;
-    const small = usersBlock(es, 2, base + line(es[5]!) + line(es[4]!) + 3);
+    const small = usersBlock(es, 2, base + line(es[5]!) + line(es[4]!) + 3).text;
     const lines = small.split("\n");
     assert.deepEqual(lines.slice(1), ["（更早的原话省略了 6 条）", "[1:4] 用户：第4句话", "[1:5] 用户：第5句话"]);
-    assert.equal(usersBlock(es, 0, base + line(es[5]!) - 1), "", "放不下标题加一条就不写");
+    assert.equal(usersBlock(es, 0, base + line(es[5]!) - 1).text, "", "放不下标题加一条就不写");
     // 单条超长。
     const long = "头" + "甲".repeat(5000) + "尾";
     const w = world(P);
@@ -165,6 +165,78 @@ describe("新段第一条：用户原话块", () => {
     handoff(w, "第二份说明");
     assert.equal(w.p.segment.seq, 3);
     assert.deepEqual(tauOf(w).users!.map((e) => [e.seg, e.text]), [[1, TASK], [2, LOST_ENTRY], [2, "再做一步"]]);
+  });
+});
+
+describe("跨段摘录：只补原话块没显示的内容", () => {
+  const flood = (w: World, count: number) => {
+    for (let i = 0; i < count; i++) {
+      step(w, `echo ${i}`);
+      feed(w, letterInput(processLetter(`第${i}份审查：${"答".repeat(1500)}`, { id: `worker${i}` })));
+    }
+    step(w, "echo done");
+  };
+
+  test("上段还在原话块，这次被队友长信挤出去：同一位置的三封信都能找回，不抄旧占位符", () => {
+    const w = world(P);
+    feed(w, userInput("开始"));
+    reply(w, assistant({ usage: 1000, calls: [call("a")] }));
+    for (const text of ["每站恢复资源", "包括生命和法力", "以此为准"]) feed(w, userInput(text));
+    toolDone(w, "ok");
+    handoff(w, "说明一");
+    const group = tauOf(w).users!.slice(1);
+    assert.equal(group.length, 3);
+    assert.equal(new Set(group.map((e) => e.i)).size, 1);
+    assert.ok(usersOf(w).includes("每站恢复资源"));
+    flood(w, 5);
+    handoff(w, "说明二");
+    const t = first(w);
+    assert.ok(!usersOf(w).includes("每站恢复资源"));
+    assert.ok(!t.includes("（原文见上）"));
+    for (const e of group) {
+      assert.ok(briefOf(w).includes(`[1:${e.i}] 用户：${e.text}`));
+      assert.equal(t.split(e.text).length, 2);
+    }
+    assert.ok(!t.includes("说明一"));
+    assert.ok(!briefOf(w).includes("第4份审查"));
+  });
+
+  test("原话块边界落在同一消息中间：同一发送者也按封取舍", () => {
+    const w = world(P);
+    feed(w, userInput("开工"));
+    reply(w, assistant({ usage: 1000, calls: [call("a")] }));
+    for (let k = 0; k < 5; k++) feed(w, userInput(`要求${k}：${"字".repeat(1400)}`));
+    toolDone(w, "ok");
+    handoff(w, "说明");
+    const group = tauOf(w).users!.slice(1);
+    assert.equal(group.length, 5);
+    assert.equal(new Set(group.map((e) => e.i)).size, 1);
+    assert.ok(!usersOf(w).includes("要求0") && usersOf(w).includes("要求4"));
+    assert.ok(briefOf(w).includes("要求0") && !briefOf(w).includes("要求4"));
+    for (let k = 0; k < 5; k++) assert.equal(first(w).split(`要求${k}：`).length, 2);
+  });
+
+  test("从第八段分叉再换两次：原进程的位置不能挡住分叉自己的摘录", () => {
+    const copied: Message = { role: "user", timestamp: 0, content: "原进程的约束", tau: { handoff: true, letters: [], users: [entry(7, 42, "原进程的约束")] } };
+    const own: Message = { role: "user", timestamp: 1, content: "分叉自己的约束" };
+    const first = collectUsers([copied, own], 2, 1, USERS_MAX_BYTES);
+    const next: Message = { role: "user", timestamp: 2, content: first.text, tau: { handoff: true, letters: [], users: first.entries } };
+    const { hidden } = collectUsers([next], 1, 2, 0);
+    const lines = briefLines([next], 1, 2, P, 16_000, hidden);
+    assert.ok(lines.includes("[1:1] 用户：分叉自己的约束"), lines.join("|"));
+    assert.ok(!lines.some((l) => l.startsWith("[7:42]")));
+    assert.ok(first.text.includes("原进程的约束"));
+  });
+
+  test("一段的回信就超过原话存储上限，也不把本段用户要求挤没", () => {
+    const w = world(P);
+    feed(w, userInput("关键约定：先验证再提交"));
+    flood(w, 18);
+    handoff(w, "说明");
+    assert.ok(tauOf(w).usersOmitted! > 0);
+    assert.ok(!tauOf(w).users!.some((e) => e.text.includes("关键约定")));
+    assert.ok(briefOf(w).includes("[1:0] 用户：关键约定：先验证再提交"));
+    assert.ok(!briefOf(w).includes("（原文见上）"));
   });
 });
 
@@ -276,7 +348,7 @@ describe("D116 审阅修正", () => {
     assert.ok(!first(w).includes(LOST_ENTRY));
   });
 
-  test("简略视图的“（原文见上）”只给真的在原话块里的条目；块放不下的那条写摘录", () => {
+  test("原话块只放下最新一封时，摘录较早的一封；一封都放不下时，两条都摘录", () => {
     const w = world(P);
     feed(w, userInput("更早的话：" + "甲".repeat(30)));
     step(w, "echo a");
@@ -284,12 +356,14 @@ describe("D116 审阅修正", () => {
     step(w, "echo b");
     // 原话块只放得下标题加最新一条。
     const base = Buffer.byteLength(USERS_TITLE) + 1 + Buffer.byteLength("（更早的原话省略了 9999999999 条）") + 1;
-    const es = [entry(1, 0, "x"), entry(1, 5, "最新的话")];
-    assert.ok(usersBlock(es, 0, base + Buffer.byteLength("[1:5] 用户：最新的话") + 1).includes("最新的话") && !usersBlock(es, 0, base + Buffer.byteLength("[1:5] 用户：最新的话") + 1).includes("[1:0]"));
-    const seg = [...current(w)];
-    const shown = new Set(["1:5"]);
-    const { lines } = briefLines(seg, seg.length, 1, P, 16_000, shown);
-    assert.ok(lines.includes("[1:5] 用户：（原文见上）"), lines.join("|"));
+    const seg = current(w);
+    const { text, hidden } = collectUsers(seg, seg.length, 1, base + Buffer.byteLength("[1:5] 用户：最新的话") + 1);
+    assert.ok(text.includes("最新的话") && !text.includes("[1:0]"));
+    const lines = briefLines(seg, seg.length, 1, P, 16_000, hidden);
+    assert.ok(!lines.some((l) => l.startsWith("[1:5]")), lines.join("|"));
     assert.ok(lines.some((l) => l.startsWith("[1:0] 用户：更早的话：甲")), lines.join("|"));
+    const none = collectUsers(seg, seg.length, 1, 0);
+    assert.equal(none.text, "");
+    assert.deepEqual(briefLines(seg, seg.length, 1, P, 16_000, none.hidden).filter((l) => l.includes("用户：")), [lines[0], "[1:5] 用户：最新的话"]);
   });
 });

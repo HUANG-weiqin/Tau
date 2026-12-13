@@ -1,5 +1,4 @@
 // 新段第一条开头的“用户原话块”（D116）。只收用户和其他进程的原文；条目结构化存在第一条的 tau.users 里，往下带直接读它，不解析渲染出来的文字。纯函数。
-import { isNotice } from "./brief.ts";
 import { USERS_TITLE } from "./context.ts";
 import { briefOf, utf8Bytes } from "./derive.ts";
 import type { Content, Message, UserEntry } from "./types.ts";
@@ -16,7 +15,9 @@ export const LOST_ENTRY = "（原文没能保留）";
 const omitLine = (n: number): string => `（更早的原话省略了 ${n} 条）`;
 const blocksOf = (m: Message): readonly Content[] => (typeof m.content === "string" ? [{ type: "text", text: m.content }] : (m.content as readonly Content[]));
 const textOf = (m: Message): string => blocksOf(m).find((c) => c.type === "text")?.text ?? "";
-const lineOf = (e: UserEntry): string => `[${e.seg}:${e.i}] ${e.from === undefined ? "用户：" : `信（来自 ${e.from}）：`}${e.text}`;
+/** 库里 D117 以前的后台任务退出信。新通知只看 tau.jobs。 */
+export const isNotice = (body: string): boolean => /^\[后台任务 [0-9a-f]{6}\] 退出码 -?\d+$/.test(body.split("\n", 1)[0]!);
+export const userLine = (e: UserEntry): string => `[${e.seg}:${e.i}] ${e.from === undefined ? "用户：" : `信（来自 ${e.from}）：`}${e.text}`;
 
 /** 超长时取开头和结尾，中间写省略说明（字节数）。 */
 function cutMid(s: string, n: number): string {
@@ -61,43 +62,41 @@ export function userEntries(seg: readonly Message[], end: number, seq: number): 
  * 要存进新段第一条的条目：上一段第一条的 tau.users 加上这一段自己的，旧的在前；合计超过 USERS_STORE_MAX_BYTES 时从旧的丢，丢掉的条数记进 omitted。
  * 上一段第一条没写块时条目也在 tau.users 里，所以不会丢。旧格式的第一条没有 tau.users：它那一段的话只在它的简略视图里。
  */
-export function collectUsers(seg: readonly Message[], end: number, seq: number): { entries: UserEntry[]; omitted: number } {
+export function collectUsers(seg: readonly Message[], end: number, seq: number, budget: number) {
   const first = seg[0];
   const prev = first?.role === "user" && first.tau?.handoff === true ? first.tau : undefined;
-  const all = [...(prev?.users ?? []), ...userEntries(seg, end, seq)];
+  // 上一段的条目不可能指到本段或以后。fork 复制的首条是例外：旧段没复制，
+  // 这些原话在本进程的出处是第 1 段第 0 条。只改新条目的位置，不改复制的消息。
+  const older = (prev?.users ?? []).map((e) => e.seg < seq ? e : { ...e, seg: 1, i: 0 });
+  const all = [...older, ...userEntries(seg, end, seq)];
   let omitted = prev?.usersOmitted ?? 0;
   let left = USERS_STORE_MAX_BYTES;
   let from = all.length;
   while (from > 0) {
-    const cost = utf8Bytes(lineOf(all[from - 1]!)) + 1;
+    const cost = utf8Bytes(userLine(all[from - 1]!)) + 1;
     if (cost > left) break;
     left -= cost;
     from--;
   }
   omitted += from;
-  return { entries: all.slice(from), omitted };
+  const entries = all.slice(from);
+  const block = usersBlock(entries, omitted, budget);
+  // 以封为单位切，不按位置认：同一条消息可含多封信。刚被存储上限挤出去的也能摘录。
+  const hidden = all.slice(0, from + block.from);
+  return { entries, omitted, text: block.text, hidden };
 }
 
-/**
- * 用户原话块：标题，省略行，各条（旧的在前）。`budget` 是整块的字节预算（含标题）。
- * 从新往旧取，所有条目一视同仁，放不下就停。放不下标题加一条时返回空串。
- */
-export function usersBlock(entries: readonly UserEntry[], omitted: number, budget: number): string {
-  const from = usersFrom(entries, budget);
-  if (from === entries.length) return "";
-  const total = omitted + from;
-  return [USERS_TITLE, ...(total > 0 ? [omitLine(total)] : []), ...entries.slice(from).map(lineOf)].join("\n");
-}
-
-/** `usersBlock` 渲染进块的是 `entries.slice(from)`；一条也放不下时返回 `entries.length`。 */
-export function usersFrom(entries: readonly UserEntry[], budget: number): number {
+/** 原话块只渲染 entries.slice(from)。从新往旧取，所有条目一视同仁，放不下就停。 */
+export function usersBlock(entries: readonly UserEntry[], omitted: number, budget: number) {
   let left = budget - utf8Bytes(USERS_TITLE) - 1 - utf8Bytes(omitLine(9999999999)) - 1;
   let from = entries.length;
   while (from > 0) {
-    const cost = utf8Bytes(lineOf(entries[from - 1]!)) + 1;
+    const cost = utf8Bytes(userLine(entries[from - 1]!)) + 1;
     if (cost > left) break;
     left -= cost;
     from--;
   }
-  return from;
+  const total = omitted + from;
+  const text = from === entries.length ? "" : [USERS_TITLE, ...(total > 0 ? [omitLine(total)] : []), ...entries.slice(from).map(userLine)].join("\n");
+  return { text, from };
 }

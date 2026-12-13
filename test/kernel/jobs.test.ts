@@ -566,13 +566,13 @@ describe("别处认通知", () => {
     const { w, n } = withNotice();
     const seg = current(w);
     const at = seg.findIndex((m) => m.role === "user" && m.tau?.jobs !== undefined);
-    const { lines } = briefLines(seg, seg.length, 1, P, 100_000);
+    const lines = briefLines(seg, seg.length, 1, P, 100_000, userEntries(seg, seg.length, 1));
     const mine = lines.filter((l) => l.startsWith(`[1:${at}] `));
     assert.deepEqual(mine, [`[1:${at}] （任务 ${n} 结束：退出码 0，用时 ${"4 秒"}）`]);
     assert.ok(!lines.some((l) => l.includes("用户：（任务")));
     // 预算只够第一遍的一半时，通知行排在后面被丢，人的话不受影响。
     const userLine = lines.find((l) => l.startsWith("[1:0] "))!;
-    const block = briefBlock({ lines, omitted: 0 }, 2 * (utf8Bytes(userLine) + 1));
+    const block = briefBlock(lines, 2 * (utf8Bytes(userLine) + 1));
     assert.ok(block.includes(userLine), block);
     assert.ok(!block.includes("（任务"), block);
   });

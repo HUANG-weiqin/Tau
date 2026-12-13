@@ -134,7 +134,7 @@ export function renderSegmentParts(seg: number, rows: readonly Row[]): Rendered 
 export const renderSegment = (seg: number, rows: readonly Row[]): string => renderSegmentParts(seg, rows).text;
 
 // ---------- 简略视图：助手消息一行 ----------
-// 写法照内核的简略视图（kb-kernel 的“旧段的简略视图”），但只渲染这一段、不限长度、不取舍、不往下带。extras 不导入 src/，这份是抄的。
+// 按需查原文的索引：只渲染这一段，不限总长度。保留完整操作线索，不套用换段时的筛选（D122）。
 
 const CARRY_MARK = "（下面是写交接说明时还没处理的用户消息。）";
 /** D116 以前新段第一条的开头（抄内核的 `LEGACY_HANDOFF_HEADER`）：库里旧的第一条还是这个。新格式的第一条靠 `tau.note` 切，不看文字。 */
@@ -152,7 +152,7 @@ const LIBRARY_TOOLS: ReadonlySet<string> = new Set(["memory_get", "memory_set", 
 
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
 
-/** 每行上限（含行首位置，带调用的助手行不限）、带工具调用的助手文字上限、思考上限、参数开头和失败头尾的上限、一行最多写几个调用，单位字节（和内核的简略视图同数；这里思考不分“最近的”，一律 240）。 */
+/** 每行上限（含行首位置，带调用的助手行不限）、带工具调用的助手文字上限、思考上限、参数开头和失败头尾的上限、一行最多写几个调用，单位字节（这里思考不分“最近的”，一律 240）。 */
 export const LINE_MAX_BYTES = 300;
 export const NARRATION_MAX_BYTES = 120;
 export const THINK_MAX_BYTES = 240;
