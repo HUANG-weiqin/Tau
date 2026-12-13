@@ -492,16 +492,10 @@ describe("桥：工具定义", () => {
     assert.ok(written.command.includes(`${LIB}/history_dump.ts`), written.command);
     assert.equal(written.timeout, 60);
     assert.deepEqual(Object.keys(written.parameters.properties), []);
-    assert.deepEqual(readdirSync(join(bhome, "tools")).sort(), [
-      "computer.json",
-      "create_preset.json",
-      "delete_preset.json",
-      "history_dump.json",
-      "list_presets.json",
-      "peek.json",
-      "wait.json",
-      "web_search.json",
-    ]);
+    assert.deepEqual(readdirSync(join(bhome, "tools")).sort(), CATALOG.map((e) => `${e.name}.json`).sort());
+    const browser = JSON.parse(readFileSync(join(bhome, "tools", "browser.json"), "utf8"));
+    assert.equal(browser.output, "content");
+    assert.ok(browser.command.includes(`${LIB}/browser.ts`));
 
     l = await list();
     assert.deepEqual(l.library.map((x: any) => x.status), CATALOG.map(() => "installed"));
@@ -542,7 +536,7 @@ describe("桥：工具定义", () => {
     assert.equal((await list()).library.find((x: any) => x.name === "history_dump").status, "none");
   });
 
-  test("装进去的定义内核认：check 读得出，八个工具都在快照里", async () => {
+  test("装进去的定义内核认：check 读得出，工具库全部在快照里", async () => {
     const bhome = join(dir, "kernel-home");
     mkdirSync(join(bhome, "presets"), { recursive: true });
     const bridge = await createBridge({ port: 0, home: bhome, pipe: `\\\\.\\pipe\\tau-test-none-${process.pid}` });
@@ -555,20 +549,20 @@ describe("桥：工具定义", () => {
     for (const e of CATALOG) writeFileSync(join(home, ".tau", "tools", `${e.name}.json`), readFileSync(join(bhome, "tools", `${e.name}.json`)));
     writeFileSync(
       join(home, ".tau", "presets", "all.md"),
-      `---\nworkdir: ${work}\nmodel: ${model}\ntools: read, peek, wait, history_dump, web_search, list_presets, create_preset, delete_preset, computer\n---\nx\n`,
+      `---\nworkdir: ${work}\nmodel: ${model}\ntools: read, ${CATALOG.map((e) => e.name).join(", ")}\n---\nx\n`,
     );
     const [r] = await request({ op: "check", preset: "all" });
     assert.equal(r.type, "check", JSON.stringify(r));
     assert.equal(r.error, null);
     assert.deepEqual(
       r.snapshot.toolDefs.map((d: ToolDef) => d.name).sort(),
-      ["computer", "create_preset", "delete_preset", "history_dump", "list_presets", "peek", "wait", "web_search"],
+      CATALOG.map((e) => e.name).sort(),
     );
   });
 });
 
 test("catalog：每个工具的名字合规，脚本存在，定义没有多余字段", () => {
-  assert.deepEqual(CATALOG.map((c) => c.name), ["peek", "wait", "history_dump", "web_search", "list_presets", "create_preset", "delete_preset", "computer"]);
+  assert.deepEqual(CATALOG.map((c) => c.name), ["peek", "wait", "history_dump", "web_search", "list_presets", "create_preset", "delete_preset", "browser", "computer"]);
   for (const e of CATALOG) {
     assert.match(e.name, /^[A-Za-z0-9_-]{1,64}$/);
     assert.ok(existsSync(join(LIB, e.script)), e.script);

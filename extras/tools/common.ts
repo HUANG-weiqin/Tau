@@ -109,7 +109,7 @@ function fits(v: unknown, p: Prop): boolean {
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** 会写、删、输入的工具：猜错了做错事收不回，所以不按“多出来正好一个”补必填，也不把“同值”的多余参数当副本丢掉（`double:"click"` 和 `action:"click"` 同值，丢掉就只单击一次）。 */
-const SIDE_EFFECT = new Set(["create_preset", "delete_preset", "computer"]);
+const SIDE_EFFECT = new Set(["create_preset", "delete_preset", "computer", "browser"]);
 
 /** 参数表：必填的带“（必填）”。 */
 function usage(name: string): string {
