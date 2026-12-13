@@ -52,11 +52,12 @@ async function act(a: Action): Promise<Reply> {
     }
   }
   // 一次性页面不使用留着的标签页的站点数据。连同弹出页一起关。
-  const once = a.tab ? undefined : await browser.newContext();
+  const viewport = { width: 1280, height: 800 };
+  const once = a.tab ? undefined : await browser.newContext({ viewport });
   try {
     if (!page) {
       if (!once && !context) {
-        context = await browser.newContext();
+        context = await browser.newContext({ viewport });
         context.on("page", remember); // 包括网页自己打开的标签页
         context.once("close", () => { context = undefined; });
       }

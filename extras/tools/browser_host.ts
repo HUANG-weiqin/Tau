@@ -34,7 +34,9 @@ const idleMs = limit("TAU_BROWSER_IDLE_MS", 30 * 60_000);
 const callMs = limit("TAU_BROWSER_CALL_MS", 60_000);
 const { pipe, proc } = tauEnv();
 const ready = Promise.withResolvers<void>();
-const queue: { socket: Socket; request: object }[] = [];
+type Request = { effect: number };
+const queue: { socket: Socket; request: Request }[] = [];
+let expected: number | undefined;
 let active: Socket | undefined;
 let worker: ReturnType<typeof fork>;
 let alarm: NodeJS.Timeout;
@@ -55,6 +57,10 @@ function next() {
   const item = queue.shift();
   if (!item) return;
   if (item.socket.destroyed || item.socket.readableEnded) return next();
+  if (item.request.effect !== expected) {
+    item.socket.end(JSON.stringify({ error: true, text: "进程已不在等这次调用，未执行浏览器操作。" }) + "\n");
+    return next();
+  }
   clearTimeout(idle);
   active = item.socket;
   alarm = setTimeout(() => {
@@ -74,7 +80,7 @@ const server = createServer((socket) => {
     if (!input.includes("\n")) return;
     socket.off("data", read);
     socket.resume(); // 等待期间继续读，才能及时收到客户端断线
-    let request: object;
+    let request: Request;
     try { request = JSON.parse(input); } catch { socket.destroy(); return; }
     void ready.promise.then(() => {
       queue.push({ socket, request });
@@ -120,7 +126,14 @@ server.listen(process.argv[2]!, () => {
   });
   idle = setTimeout(shutdown, 15_000); // 调用方可能在拉起之后、连上之前被停
   void talk(pipe, { op: "watch", process: proc }, (r) => {
-    if (r.type === "update") ready.resolve();
+    if (r.type === "update") {
+      // 真正的停止先改变阶段，结束短命令的进程树可能要再等几秒。不能在这几秒里继续点。
+      const phase = r.self.phase;
+      const n = phase.tag === "awaitingTool" ? phase.n : undefined;
+      if (active && n !== expected) shutdown();
+      expected = n;
+      ready.resolve();
+    }
     return r.type === "removed" || r.type === "error";
   }).then(shutdown, shutdown);
 });

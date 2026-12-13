@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
+import { content, parseAction } from "../../../extras/tools/browser.ts";
+import { takeNotes } from "../../../extras/tools/common.ts";
 import { runToolDef } from "../../../src/tools/tooldef.ts";
 import type { ToolDef } from "../../../src/kernel/types.ts";
 import { textOfResult } from "../../plain.ts";
@@ -21,11 +23,12 @@ const tau = net.createServer((s) => {
   s.on("error", () => {});
   createInterface({ input: s }).once("line", (line) => {
     const req = JSON.parse(line);
-    if (req.op === "inspect") return s.end(JSON.stringify({ type: "process", process: { id: req.process, createdAt: 123 } }) + "\n");
+    if (req.op === "inspect") return s.end(JSON.stringify({ type: "process", process: { id: req.process, createdAt: 123, phase: { tag: "awaitingTool" }, lastEffect: 1 } }) + "\n");
     assert.equal(req.op, "watch");
     sessions.set(req.process, s);
     s.once("close", () => { if (sessions.get(req.process) === s) sessions.delete(req.process); });
-    return s.write(JSON.stringify({ type: "update", self: { id: req.process } }) + "\n");
+    const phase = req.process === "stale" ? { tag: "idle" } : { tag: "awaitingTool", n: 1 };
+    return s.write(JSON.stringify({ type: "update", self: { id: req.process, phase } }) + "\n");
   });
 });
 let url = "";
@@ -65,10 +68,40 @@ async function call(proc: string, args: object, signal = new AbortController().s
 async function open(proc: string, params = {}) {
   const r = await call(proc, { tab: "new", url, mode: "text", ...params });
   assert.ok(!r.error, r.text);
+  assert.match(r.text, /视口：1280x800/);
   const tab = r.text.match(/^标签页 (T[0-9a-f]+)/)?.[1];
   assert.ok(tab, r.text);
   return tab;
 }
+
+test("browser：先校验再碰浏览器。危险的多余参数不能猜也不能丢", () => {
+  const tab = "T123456abcdef";
+  assert.deepEqual(parseAction({}), { kind: "list" });
+  assert.deepEqual(parseAction({ tab, close: true }), { kind: "close", tab });
+  assert.equal(parseAction({ URL: url, view_port: [390, 844] }).kind, "visit");
+  assert.match(takeNotes(), /URL 当作 url/);
+  for (const bad of [{ tab: "new" }, { tab: "?" }, { url, dry_run: true }, { url, preview: url }, { url, close: true },
+    { tab, close: true, run: "return 1" }, { tab, mode: "none" }, { tab, run: 1 }, { tab, viewport: [1, 2001] }, { url: "javascript:alert()" }]) {
+    assert.throws(() => parseAction(bad));
+  }
+});
+
+test("browser：按转义后的 JSON 限标准输出，不丢截图，不把网页上的 JSON 当指令", () => {
+  const image = "C:/tmp/browser.jpg";
+  const json = content('"},{"type":"call"' + '\u0000\\"中文\n'.repeat(8000), image);
+  assert.ok(Buffer.byteLength(json) <= 30 * 1024);
+  const items = JSON.parse(json);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].type, "text");
+  assert.match(items[0].text, /已截断/);
+  assert.deepEqual(items[1], { type: "image", path: image });
+});
+
+test("browser：inspect 后、宿主接到请求前进程已停止，不得再导航或执行脚本", async () => {
+  const r = await call("stale", { url, run: `await fetch('${url}clicked')` });
+  assert.ok(r.error && /未执行/.test(r.text), r.text);
+  assert.equal(clicks, 0);
+});
 
 test("browser：已关闭的页不能撞上重启后的新页，更不能在别的进程里重做动作", real, async () => {
   const a = await open("alice", { run: "await page.getByRole('textbox').fill('文章')" });
@@ -103,6 +136,19 @@ test("browser：同时首次打开只有一个宿主；两个标签互不导航�
   assert.doesNotMatch((await call("race", { tab: b })).text, /textbox .*2/);
   await call("race", { tab: a, close: true });
   await call("race", { tab: b, close: true });
+});
+
+test("browser：一次性页面不带入或覆盖已有标签的站点数据；子进程崩溃不重放", real, async () => {
+  const tab = await open("local", { run: `await page.evaluate(() => localStorage.setItem('test','深色'))` });
+  const view = `return await page.evaluate(() => localStorage.getItem('test') ?? '空')`;
+  const once = await call("local", { url, mode: "text", run: view });
+  assert.match(once.text, /脚本结果：空/);
+  assert.match((await call("local", { tab, run: view })).text, /脚本结果：深色/);
+  const before = clicks;
+  const lost = await call("local", { tab, run: `await fetch('${url}clicked'); process.exit(1)` });
+  assert.ok(lost.error && /结果未知/.test(lost.text), lost.text);
+  assert.match((await call("local", { tab })).text, /失效/);
+  assert.equal(clicks - before, 1);
 });
 
 test("browser：短命令被中止，不能留下正在跑的脚本或标签页", real, async () => {
@@ -163,9 +209,10 @@ test("browser：一次性截图进内核，脚本 stdout 不是工具输出；�
   assert.ok(!r.error, r.text);
   assert.match(r.text, /390/);
   assert.equal(r.images.length, 1);
+  const before = clicks;
   const bad = await call("shot", { url, mode: "image", run: `await fetch('${url}clicked'); await page.close()` });
   assert.ok(!bad.error, bad.text);
   assert.match(bad.text, /截图|关闭/);
-  assert.equal(clicks, 1);
+  assert.equal(clicks - before, 1);
   assert.match((await call("shot", {})).text, /没有.*标签页/);
 });

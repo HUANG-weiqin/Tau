@@ -35,23 +35,27 @@ export function parseAction(raw: Record<string, unknown>): Action {
 async function address() {
   const { proc, pipe } = tauEnv();
   let born: number | undefined;
+  let effect: number | undefined;
   await talk(pipe, { op: "inspect", process: proc }, (r) => {
-    if (r.type === "process" && r.process.id === proc) born = r.process.createdAt;
+    if (r.type === "process" && r.process.id === proc && r.process.phase.tag === "awaitingTool") {
+      born = r.process.createdAt;
+      effect = r.process.lastEffect;
+    }
     return true;
   });
-  if (!Number.isSafeInteger(born)) throw new Fail("没有查到当前进程，未操作浏览器。");
+  if (!Number.isSafeInteger(born) || effect === undefined) throw new Fail("当前进程不在等工具，未执行浏览器操作。");
   const key = createHash("sha256").update(JSON.stringify([pipe, proc, born])).digest("hex");
-  return `\\\\.\\pipe\\tau-browser-${key}`;
+  return { pipe: `\\\\.\\pipe\\tau-browser-${key}`, effect };
 }
 
 async function ask(action: Action): Promise<Reply> {
-  const pipe = await address();
+  const { pipe, effect } = await address();
   const deadline = Date.now() + 15_000;
   let launched = false;
   for (;;) {
     let reply: Reply | undefined;
     try {
-      await talk(pipe, { action, cwd: process.cwd() }, (r) => { reply = r; return true; });
+      await talk(pipe, { action, effect, cwd: process.cwd() }, (r) => { reply = r; return true; });
       if (reply) return reply;
       throw new Error("没有收到回复");
     } catch (e) {
