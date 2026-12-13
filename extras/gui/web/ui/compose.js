@@ -1,12 +1,25 @@
 // 写信框：调度台底座。左边写给谁、它在哪个阶段；右边是墨井，墨井底行是“寄出以后会怎样”、快捷键和寄出键。
 // Enter 寄出，Ctrl+Enter 换行，/ 跳过来，Esc 离开（全局键在 app.js）。能贴图片（base64 放进 images）。
-import { html, Icon, Lamp, Pill, Tex, pad2, letterKey, useState, useRef, useEffect, useLayoutEffect } from "./common.js";
+import { html, Icon, Lamp, Pill, Tex, pad2, letterKey, useState, useRef, useLayoutEffect } from "./common.js";
+import { newDraft } from "../lib/draft.js";
 import { contextPercent } from "../lib/format.js";
 import { useAttach, AttachBar, Thumbs } from "./attach.js";
 import { refusesImages } from "../lib/derive.js";
 
-/** 草稿按进程记着，切走再回来还在。 @type {Map<string, { text: string, images: { data: string, url: string }[] }>} */
+/** @type {Map<string | null, ReturnType<typeof newDraft>>} */
 const drafts = new Map();
+
+/** 一个收件人同时只有一个写信框。总管用 null，第一封信还没有进程 ID。 @param {string | null} id */
+export function useDraft(id) {
+  const [, bump] = useState(0);
+  const d = drafts.get(id) ?? newDraft();
+  drafts.set(id, d);
+  useLayoutEffect(() => {
+    d.refresh = () => bump((n) => n + 1);
+    return () => { d.refresh = () => {}; };
+  }, [d]);
+  return { ...d, at: useAttach(d) };
+}
 
 /**
  * 寄出以后会怎样，全从阶段算。
@@ -28,15 +41,9 @@ function fateOf(e, note) {
  */
 export function Compose({ app, e, name, note = null }) {
   const id = e.id;
-  const d0 = drafts.get(id);
-  const [text, setText] = useState(d0?.text ?? "");
-  const [images, setImages] = useState(d0?.images ?? []);
-  const [busy, setBusy] = useState(false);
+  const { text, setText, images, setImages, at, busy, send: submit } = useDraft(id);
   const area = useRef(/** @type {HTMLTextAreaElement | null} */ (null));
 
-  useEffect(() => {
-    drafts.set(id, { text, images });
-  }, [id, text, images]);
   // 高度跟着内容走；最低两行，最高由 CSS 的 max-height 卡住，再多就在框里滚。
   useLayoutEffect(() => {
     const a = area.current;
@@ -48,22 +55,10 @@ export function Compose({ app, e, name, note = null }) {
     a.style.flex = "";
   }, [text, images.length]);
 
-  const at = useAttach(images, setImages);
   // 图片还在压缩时不许寄：不然信不带图寄出，图随后落进清空了的草稿。
   const can = (text.trim() !== "" || images.length > 0) && !busy && at.busy === 0;
-  const send = async () => {
-    if (!can) return;
-    setBusy(true);
-    try {
-      await app.send(id, text, images.map((i) => i.data));
-      setText("");
-      setImages([]);
-      drafts.delete(id);
-    } catch {
-      // 提示已经弹了，草稿留着。
-    } finally {
-      setBusy(false);
-    }
+  const send = () => {
+    if (can) submit((body, pics) => app.send(id, body, pics));
   };
 
   const d = app.describe(e);

@@ -408,6 +408,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
   - 排队的信：`process.phase.turn.queued`。只有在跑的阶段才有。信本身没有时间，所以不显示时间（`mailOf`）。
   - 等它回信的：它这一轮的 `turn.replyTo`，加排队的信里的 `replyTo`。它在等的：别的在跑的进程，`turn.replyTo` 或排队的信的 `replyTo` 是它。推不出来的不写。
   - 概况页开着时每 10 秒读一次全部 `inspect`，阶段、排队数、消息数变了马上再读。
+- 草稿：`ui/compose.js` 的 `useDraft` 按进程保留 `lib/draft.js` 的草稿，总管弹窗独用一份。写信框只订阅重画。寄出和图片处理都跟着草稿走，切走或重新挂载不影响回执。`test/extras/gui/draft.test.ts` 验证回执迟到、重寄和失败恢复。
 - 图片：`lib/image.js` 放常量和纯函数（`fitSize`、`isFit`、`attempts`、`room`），`prepare` 里是 canvas，只在浏览器跑。`ui/attach.js` 是贴、拖、选文件共用的钩子和小件，写信框和总管输入框都用。模型不收图片：`Frozen.input`（`process.preset.input`）里没有 `image`（`refusesImages`）；总管还没有进程时看模型目录的 `image`。
 - 只跟最近看过的几个进程读全部历史。别的进程只读当前段最后一条消息，拿到最后动静的时间。
 

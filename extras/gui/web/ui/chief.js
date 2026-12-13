@@ -5,7 +5,8 @@ import * as gs from "../lib/state.js";
 import { itemsOf, clipText, canHandoff } from "../lib/messages.js";
 import { attention, refusesImages } from "../lib/derive.js";
 import { findModel } from "../lib/models.js";
-import { useAttach, AttachBar, Thumbs } from "./attach.js";
+import { AttachBar, Thumbs } from "./attach.js";
+import { useDraft } from "./compose.js";
 import { Typer, claim, pending, slotKey } from "./typer.js";
 import { Markdown, CopyReply } from "./mdview.js";
 import { Follower } from "./follow.js";
@@ -25,10 +26,6 @@ function chiefKey(app, chiefId, e) {
   return p && p.ok && p.memoryNs !== undefined ? p.memoryNs : chiefId;
 }
 
-/** 草稿记着，关掉再开还在。 */
-let draft = "";
-/** 草稿里的图片。 @type {import("./attach.js").Pic[]} */
-let draftImages = [];
 /** 点了“稍后”的条目，这次打开页面期间不再显示。 @type {Set<string>} */
 const later = new Set();
 /** 对话里最多先显示几条，更早的点开看。 */
@@ -247,23 +244,15 @@ function Picker({ app, onDone, close }) {
 
 /** 写信框：开头加一句“在看 …”。 @param {{ app: import("../app.js").App, chiefId: string, e: import("../lib/derive.js").Entry | null, target: { text: string, label: string, name: string } | null }} p */
 function ComposeBox({ app, chiefId, e, target }) {
-  const [text, setText] = useState(draft);
+  const { text, setText, images, setImages, at, busy, send: submit } = useDraft(null);
   const [withTarget, setWithTarget] = useState(true);
-  const [images, setImages] = useState(draftImages);
-  const at = useAttach(images, setImages);
-  const [busy, setBusy] = useState(false);
   const area = useRef(/** @type {HTMLTextAreaElement | null} */ (null));
-  useEffect(() => {
-    draft = text;
-    draftImages = images;
-  }, [text, images]);
   useLayoutEffect(() => {
     const a = area.current;
     if (!a) return;
     a.style.height = "auto";
     a.style.height = Math.min(a.scrollHeight, 150) + "px";
   }, [text]);
-  const imgs = images.map((i) => i.data);
   const model = chiefId ? app.presets[chiefId] : undefined;
   // 通用预设没有工作目录（D112）：总管进程要一个，就用现在聚焦的项目。
   const general = !!model && model.ok && model.workdir === "";
@@ -271,11 +260,10 @@ function ComposeBox({ app, chiefId, e, target }) {
   const can = (text.trim() !== "" || images.length > 0) && !busy && at.busy === 0 && !(general && !e && startDir === null);
   const noImage = e ? refusesImages(e.frozen) : model && model.ok ? findModel(app.models?.providers, model.model)?.model.image === false : false;
 
-  const send = async () => {
+  const send = () => {
     if (!can) return;
-    setBusy(true);
-    try {
-      const body = target && withTarget ? `在看 ${target.text}\n${text}` : text;
+    submit(async (letter, imgs) => {
+      const body = target && withTarget ? `在看 ${target.text}\n${letter}` : letter;
       if (e) {
         await app.send(e.id, body, imgs);
         const key = chiefKey(app, chiefId, e);
@@ -293,15 +281,7 @@ function ComposeBox({ app, chiefId, e, target }) {
           throw err;
         }
       }
-      setText("");
-      setImages([]);
-      draft = "";
-      draftImages = [];
-    } catch {
-      // 提示已经弹了，草稿留着。
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return html`<form class=${`ch-form ${at.over ? "over" : ""}`} ...${at.drop} onSubmit=${(/** @type {Event} */ ev) => { ev.preventDefault(); send(); }}>

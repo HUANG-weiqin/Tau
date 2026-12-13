@@ -3,41 +3,37 @@
 import { html, Icon, useState, useRef } from "./common.js";
 import { PER_MESSAGE, prepare, room, addNote } from "../lib/image.js";
 
-/** @typedef {{ data: string, url: string }} Pic */
+/** @typedef {import("../lib/draft.js").Pic} Pic */
 
-/**
- * @param {Pic[]} images 当前的图 @param {(f: (xs: Pic[]) => Pic[]) => void} setImages
- */
-export function useAttach(images, setImages) {
+/** @param {ReturnType<typeof import("../lib/draft.js").newDraft>} d */
+export function useAttach(d) {
   const [note, setNote] = useState(/** @type {string | null} */ (null));
-  const [busy, setBusy] = useState(0);
   const [over, setOver] = useState(false);
-  const count = useRef(images.length);
-  count.current = images.length;
+  const used = () => d.images.length + d.processing + d.reserved;
   const depth = useRef(0);
 
   /** @param {File[]} files */
   const add = async (files) => {
     const imgs = files.filter((f) => f.type.startsWith("image/"));
     if (imgs.length === 0) return;
-    const { take, dropped } = room(count.current, imgs.length);
+    const { take, dropped } = room(used(), imgs.length);
     /** @type {string[]} */
     const failed = [];
     setNote(addNote(dropped, failed));
     if (take === 0) return;
     // 先占住名额，免得连着加几次超出上限。
-    count.current += take;
-    setBusy((n) => n + take);
+    d.processing += take;
+    d.refresh();
     for (const f of imgs.slice(0, take)) {
       try {
         const r = await prepare(f);
-        setImages((xs) => (xs.length >= PER_MESSAGE ? xs : [...xs, { data: r.data, url: r.url }]));
+        d.images = [...d.images, { data: r.data, url: r.url }];
         if (r.resized) failed.push(`${f.name || "图片"} 已缩小压缩`);
       } catch (e) {
-        count.current -= 1;
         failed.push(`${f.name || "图片"}：${e instanceof Error ? e.message : e}`);
       }
-      setBusy((n) => n - 1);
+      d.processing--;
+      d.refresh();
     }
     setNote(addNote(dropped, failed));
   };
@@ -76,7 +72,7 @@ export function useAttach(images, setImages) {
       add([...(ev.dataTransfer?.files ?? [])]);
     },
   };
-  return { add, onPaste, drop, over, note, busy, clear: () => setNote(null), full: images.length + busy >= PER_MESSAGE };
+  return { add, onPaste, drop, over, note, busy: d.processing, reserved: d.reserved, full: used() >= PER_MESSAGE };
 }
 
 /**
@@ -90,7 +86,7 @@ export function AttachBar({ at, count, noImage }) {
       at.add([...ev.currentTarget.files]);
       ev.currentTarget.value = "";
     }} />
-    <button type="button" class="link att-pick" disabled=${at.full} title=${at.full ? `一封信最多 ${PER_MESSAGE} 张图片` : "选图片文件，也可以直接贴或拖进来"} onClick=${() => input.current?.click()}><${Icon} name="image" size=${13} sw=${2.4} /><span>${at.busy > 0 ? "处理中" : "添加图片"}</span><span class="mono att-n">${count + at.busy}/${PER_MESSAGE}</span></button>
+    <button type="button" class="link att-pick" disabled=${at.full} title=${at.full ? `一封信最多 ${PER_MESSAGE} 张图片` : "选图片文件，也可以直接贴或拖进来"} onClick=${() => input.current?.click()}><${Icon} name="image" size=${13} sw=${2.4} /><span>${at.busy > 0 ? "处理中" : "添加图片"}</span><span class="mono att-n">${count + at.busy + at.reserved}/${PER_MESSAGE}</span></button>
     ${at.full && html`<span class="att-note">已经是 ${PER_MESSAGE} 张，不能再加</span>`}
     ${at.note && html`<span class="att-note" role="status">${at.note}</span>`}
     ${noImage && count > 0 && html`<span class="att-note warn" role="status">这个模型不收图片，图会被省略</span>`}
