@@ -32,7 +32,7 @@ let url = "";
 let clicks = 0;
 const site = http.createServer((req, res) => {
   if (req.url === "/clicked") clicks++;
-  if (req.url === "/ready") site.emit("ready");
+  if (req.url === "/ready") site.emit("ready", req.headers["x-scratch"]);
   res.writeHead(200, { "Content-Type": "text/html;charset=utf-8" });
   res.end(`<title>排版练习</title><input aria-label="主题"><button onclick="this.textContent='第 2 页'">下一页</button>`);
 });
@@ -120,6 +120,21 @@ test("browser：短命令被中止，不能留下正在跑的脚本或标签页"
   await stopped;
   assert.equal(existsSync(scratch), false, "死循环被终止后不能留下 Edge 的临时资料目录");
   assert.match((await call("abort", { tab })).text, /失效/);
+});
+
+test("browser：首次调用被停止，宿主仍能清理这一份临时资料", real, async () => {
+  const controller = new AbortController();
+  const ready = once(site, "ready");
+  const run = `await fetch('${url}ready', {headers:{'x-scratch':encodeURIComponent(process.env.TEMP)}}); await new Promise(()=>{})`;
+  const progress = call("first", { url, run }, controller.signal);
+  const [encoded] = await Promise.race([ready, progress.then((r) => assert.fail(r.text))]);
+  const scratch = decodeURIComponent(encoded);
+  assert.ok(existsSync(scratch));
+  const stopped = once(sessions.get("first")!, "close");
+  controller.abort();
+  assert.match((await progress).text, /已中止/);
+  await stopped;
+  assert.equal(existsSync(scratch), false, scratch);
 });
 
 test("browser：空闲回收后不补开，服务消失后不能让旧脚本继续", real, async () => {

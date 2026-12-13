@@ -1,5 +1,5 @@
 // browser 的短命令。只在没连上时拉起宿主；连上以后不重发，连一次就可能已经点了一次。
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,7 +48,6 @@ async function ask(action: Action): Promise<Reply> {
   const pipe = await address();
   const deadline = Date.now() + 15_000;
   let launched = false;
-  let problem: Error | undefined;
   for (;;) {
     let reply: Reply | undefined;
     try {
@@ -61,13 +60,11 @@ async function ask(action: Action): Promise<Reply> {
       if (action.tab && action.tab !== "new") return missing(action.tab);
       if (!launched) {
         launched = true;
-        const child = spawn(process.execPath, [join(import.meta.dirname, "browser_host.ts"), pipe], {
-          cwd: import.meta.dirname, stdio: "ignore", windowsHide: true, detached: true,
-        });
-        child.on("error", (e) => { problem = e; });
-        child.unref();
+        // Windows 的 detached 不断父子链。等中间一层退出再交请求，否则第一次停止会连清理临时资料的宿主一起杀掉。
+        const r = spawnSync(process.execPath, [import.meta.filename, "--launch", pipe], { stdio: "ignore", windowsHide: true, timeout: 5000 });
+        if (r.status !== 0) throw new Fail(`无法启动浏览器宿主，未操作页面。${r.error?.message ?? ""}`);
       }
-      if (problem || Date.now() > deadline) throw new Fail(`浏览器宿主没有启动，未操作页面。${problem?.message ?? "请检查 extras 依赖和 tau 服务。"}`);
+      if (Date.now() > deadline) throw new Fail("浏览器宿主没有启动，未操作页面。请检查 extras 依赖和 tau 服务。");
       await delay(50);
     }
   }
@@ -85,7 +82,11 @@ export function content(text: string, image?: string): string {
   return out;
 }
 
-if (import.meta.main) run(async () => {
+if (import.meta.main && process.argv[2] === "--launch") {
+  spawn(process.execPath, [join(import.meta.dirname, "browser_host.ts"), process.argv[3]!], {
+    cwd: import.meta.dirname, stdio: "ignore", windowsHide: true, detached: true,
+  }).unref();
+} else if (import.meta.main) run(async () => {
   const action = parseAction(await readArgs());
   const reply = await ask(action);
   if (reply.error) throw new Fail(reply.text);
