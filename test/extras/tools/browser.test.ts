@@ -187,7 +187,8 @@ test("browser：空闲回收后不补开，服务消失后不能让旧脚本继�
   process.env.TAU_BROWSER_IDLE_MS = "800";
   const tab = await open("idle");
   delete process.env.TAU_BROWSER_IDLE_MS;
-  await once(sessions.get("idle")!, "close");
+  const socket = sessions.get("idle");
+  if (socket) await once(socket, "close"); // 机器忙时，短命令退出前可能已经回收
   assert.match((await call("idle", { tab })).text, /失效/);
   const ready = once(site, "ready");
   const progress = call("idle", { tab: "new", url, run: `await fetch('${url}ready'); await new Promise(()=>{})` });
@@ -198,7 +199,8 @@ test("browser：空闲回收后不补开，服务消失后不能让旧脚本继�
 
 test("browser：宿主限时能结束卡死的脚本，不等外层命令超时", real, async () => {
   process.env.TAU_BROWSER_CALL_MS = "8000";
-  const r = await call("limit", { tab: "new", url, run: "while (true) {}" });
+  // 同步卡住事件循环，但不让这条测试独占一个核。中止死循环另有覆盖。
+  const r = await call("limit", { tab: "new", url, run: "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0)" });
   delete process.env.TAU_BROWSER_CALL_MS;
   assert.ok(r.error, r.text);
   assert.match(r.text, /浏览器操作超时.*结果未知/);
