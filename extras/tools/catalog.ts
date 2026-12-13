@@ -161,7 +161,7 @@ export const CATALOG: ToolEntry[] = [
       properties: {
         url: { type: "string", description: "打开的网址（http、https 或本地 file URL）。续用标签页时省略就不跳转" },
         tab: { type: "string", description: "new 新建，或填返回的标签页编号。只给编号就查看当前页" },
-        run: { type: "string", description: "打开后执行的异步 Node.js 函数体，能力同 bash。可用 Playwright 的 page，例如 await page.getByRole('button',{name:'下一页'}).click()。逐步 await，不留后台操作。用 return 返回小结果" },
+        run: { type: "string", description: "打开后执行的异步 Node.js 函数体，能力同 bash。可用 Playwright 的 page，例如 await page.getByRole('button',{name:'下一页'}).click()。逐步 await，不留后台操作。只用 return 返回小结果，收不到 console.log" },
         viewport: { type: "array", items: { type: "integer", minimum: 1, maximum: 2000 }, minItems: 2, maxItems: 2, description: "[宽,高]，新页默认 [1280,800]，手机布局可用 [390,844]" },
         mode: { type: "string", enum: ["text", "image", "both"], description: "文字和控件、视口截图、两者都要。一次性默认 both，带 tab 默认 text" },
         close: { type: "boolean", description: "关闭标签页，只和标签页编号一起给" },

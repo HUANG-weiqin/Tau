@@ -1,6 +1,7 @@
 // browser_page：操作并观察一张已存在的 Playwright Page（D121）。
 // 不管启动、开关页、参数校验、写文件和输出总预算：调用方负责。
 // 顺序：viewport → goto → run → 观察。操作出错返回 error:true（可能已生效，不重试）；观察出错只在文字里说明。
+import { stripVTControlCharacters } from "node:util";
 import type { Page } from "playwright-core";
 
 export interface VisitArgs {
@@ -25,11 +26,12 @@ const IMAGE_MAX_SIDE = 2000;
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...a: string[]) => (page: Page) => Promise<unknown>;
 
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
-const msg = (e: unknown): string => cut(String((e as Error)?.message ?? e).split("\n").slice(0, 3).join(" "), ERROR_CHARS);
+const msg = (e: unknown): string => cut(stripVTControlCharacters(String((e as Error)?.message ?? e)).split("\n").slice(0, 3).join(" "), ERROR_CHARS);
 
 function show(value: unknown): string {
   if (value === undefined) return "";
   const s = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+  if (s === "") return '""';
   return s.length > RESULT_CHARS ? `${s.slice(0, RESULT_CHARS)}…（已截断，共 ${s.length} 字符）` : s;
 }
 
@@ -68,7 +70,8 @@ export async function visit(page: Page, args: VisitArgs): Promise<Visited> {
     } catch (e) {
       notes.push(`观察：脚本已执行完，但返回值无法转成文字（${msg(e)}）。不要因此重复操作。`);
     }
-    const { text, image } = await observe(page, args.mode, notes);
+    // 工具出错时内核只收文字。把失败后的页面也交回来，不做用不上的截图。
+    const { text, image } = await observe(page, failed ? "text" : args.mode, notes);
     const head = [
       failed,
       ...text.head,

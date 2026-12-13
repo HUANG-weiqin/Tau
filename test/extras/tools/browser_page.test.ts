@@ -75,8 +75,11 @@ test("run：真实 page，返回值进文字，页面错误也收集", { skip },
 
 test("run 出错：error:true，说清可能已生效，仍给出页面", { skip }, () =>
   withPage(async (page) => {
-    const r = await visit(page, { url: html("<p>还在</p>"), run: `await page.evaluate(() => { document.title = "改过"; }); throw new Error("半路挂了")`, mode: "text" });
+    // 错误走非零退出码，内核只收文字。即便原来只要截图，也要能看到出错后的页面。
+    const r = await visit(page, { url: html("<p>还在</p>"), run: `await page.evaluate(() => { document.title = "改过"; }); throw new Error("\\x1b[2m半路挂了\\x1b[22m")`, mode: "image" });
     assert.equal(r.error, true);
+    assert.equal(r.image, undefined);
+    assert.doesNotMatch(r.text, /\x1b/);
     assert.match(r.text, /半路挂了/);
     assert.match(r.text, /可能已经生效/);
     assert.match(r.text, /标题：改过/);
