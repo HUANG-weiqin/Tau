@@ -107,6 +107,9 @@ test("browser：同时首次打开只有一个宿主；两个标签互不导航�
 
 test("browser：短命令被中止，不能留下正在跑的脚本或标签页", real, async () => {
   const tab = await open("abort");
+  const temp = await call("abort", { tab, run: `return process.env.TEMP` });
+  const scratch = temp.text.match(/脚本结果：([^\n]+)/)?.[1];
+  assert.ok(scratch && existsSync(scratch), temp.text);
   const controller = new AbortController();
   const stopped = once(sessions.get("abort")!, "close");
   const ready = once(site, "ready");
@@ -115,7 +118,29 @@ test("browser：短命令被中止，不能留下正在跑的脚本或标签页"
   controller.abort();
   assert.match((await progress).text, /已中止/);
   await stopped;
+  assert.equal(existsSync(scratch), false, "死循环被终止后不能留下 Edge 的临时资料目录");
   assert.match((await call("abort", { tab })).text, /失效/);
+});
+
+test("browser：空闲回收后不补开，服务消失后不能让旧脚本继续", real, async () => {
+  process.env.TAU_BROWSER_IDLE_MS = "800";
+  const tab = await open("idle");
+  delete process.env.TAU_BROWSER_IDLE_MS;
+  await once(sessions.get("idle")!, "close");
+  assert.match((await call("idle", { tab })).text, /失效/);
+  const ready = once(site, "ready");
+  const progress = call("idle", { tab: "new", url, run: `await fetch('${url}ready'); await new Promise(()=>{})` });
+  await Promise.race([ready, progress.then((r) => assert.fail(r.text))]);
+  sessions.get("idle")!.destroy();
+  assert.match((await progress).text, /结果未知/);
+});
+
+test("browser：宿主限时能结束卡死的脚本，不等外层命令超时", real, async () => {
+  process.env.TAU_BROWSER_CALL_MS = "8000";
+  const r = await call("limit", { tab: "new", url, run: "while (true) {}" });
+  delete process.env.TAU_BROWSER_CALL_MS;
+  assert.ok(r.error, r.text);
+  assert.match(r.text, /浏览器操作超时.*结果未知/);
 });
 
 test("browser：一次性截图进内核，脚本 stdout 不是工具输出；观察失败不重做动作", real, async () => {
