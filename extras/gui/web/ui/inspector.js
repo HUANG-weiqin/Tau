@@ -6,7 +6,7 @@
 import { html, Icon, Tex, Stats, Sec, Note, useEffect, useRef, useState, Fragment } from "./common.js";
 import * as api from "../api.js";
 import { known } from "../lib/history.js";
-import { mailOf, projectView, rulerOf } from "../lib/derive.js";
+import { contextFilesOf, mailOf, projectView, rulerOf } from "../lib/derive.js";
 import { convertGate, convertPatch } from "../lib/models.js";
 import { foldTools } from "../lib/mcp.js";
 import { useAgentsInfo } from "./presetform.js";
@@ -200,7 +200,7 @@ function ProcOverview({ app }) {
   // 读全部进程记录。它的阶段、排队数、消息数变了就马上再读一次。
   const cur = id !== null ? app.store.procs[id]?.self : undefined;
   const ph0 = cur?.phase;
-  const inspected = usePoll(id !== null ? `inspect:${id}` : null, () => api.tauAll({ op: "inspect" }), POLL_MS, cur ? `${ph0?.tag}:${ph0 && ph0.tag !== "idle" ? ph0.queued : 0}:${cur.messages}` : null);
+  const inspected = usePoll(id !== null ? `inspect:${id}` : null, () => api.tauAll({ op: "inspect" }), POLL_MS, cur ? `${cur.segment}:${ph0?.tag}:${ph0 && ph0.tag !== "idle" ? ph0.queued : 0}:${cur.messages}` : null);
   // 读到的 inspect 也并进会话快照：reconfigure 能改段尺的刻线、模型和工具，不是建好后读一次。
   useEffect(() => {
     if (Array.isArray(inspected.value)) app.noteInspect(inspected.value);
@@ -220,6 +220,7 @@ function ProcOverview({ app }) {
   // 记忆库名（D112）按进程记，不再拿预设 ID 当库名。
   const memoryNs = entry?.memoryNs ?? null;
   const frozen = entry?.frozen ?? null;
+  const files = frozen?.context ? contextFilesOf(records, id, self.segment) : null;
   return html`<div class="ipage">
     <${PendingBar} app=${app} id=${id} self=${self} />
     <${Stats}
@@ -245,6 +246,10 @@ function ProcOverview({ app }) {
           <dt>上下文文件</dt><dd>${frozen === null ? html`<span class="dim">不知道</span>` : frozen.context ? html`<span class="itags">${frozen.context.map((c) => html`<span class="mono itag">${c}</span>`)}</span>` : html`<span class="dim">没有</span>`}</dd>
           <dt>记忆</dt><dd>${memory === null ? html`<span class="dim">不知道</span>` : memory && memoryNs !== null ? html`带，库名 <span class="mono">${memoryNs}</span>${memoryNs === self.preset ? "" : html` <span class="dim">（预设 ${self.preset}）</span>`}` : "不带"}</dd>
         </dl>
+        ${files && html`<details class="ifiles inote" key=${`${id}:${self.segment}`}>
+          <summary>本段读到的内容 · ${files.bytes} 字节${files.near && html`<span class="inote warn">上限 24 KiB，请核对末尾是否完整。</span>`}</summary>
+          <pre class="mono" tabindex="0">${files.text}</pre>
+        </details>`}
         <p class="inote">这是这个会话现在的快照，预设文件之后改了也不影响它。要改它，用“改这个会话”。</p>
         <div class="ilinks">
           <button type="button" class="link ilink" onClick=${(/** @type {Event} */ ev) => app.openDialog("session", /** @type {Element} */ (ev.currentTarget), { process: id })}><span>改这个会话</span><${Icon} name="arrow" size=${13} sw=${2.8} /></button>

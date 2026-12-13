@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityAt, applyFilter, attention, buildEntries, jobCount, buildProjects, chiefCurrent, classify, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
+import { activityAt, applyFilter, attention, buildEntries, jobCount, buildProjects, chiefCurrent, classify, contextFilesOf, currentOf, defaultPreset, filterCounts, indexPresets, matches, projectView, railSections, seenFromInspect } from "../../../extras/gui/web/lib/derive.js";
 import { formatAgo, formatBytes, formatClock, formatContext, formatDuration, formatElapsed } from "../../../extras/gui/web/lib/format.js";
 import { alignPreview, applyEnd, applyMessage, applyMessages, applyPushed, emptyHistory, giveUp, known, lastTimestamp, noteSelf, plan, pushPreview, requestOlder, segmentMessages } from "../../../extras/gui/web/lib/history.js";
 import { canHandoff, CARRY_HEADER, NEAR_NOTE, clipText, describeNow, describeStart, firstTextLine, foldMiddle, forkPoints, HANDOFF_HEADER, itemsOf, parseUser, phaseStartedAt, summarizeCall, toItems, turnStart } from "../../../extras/gui/web/lib/messages.js";
@@ -1472,6 +1472,21 @@ test("界面数据: 最近用过的模型、默认模型和思考强度有默认
   assert.equal(bad.defaultModel, undefined);
   assert.equal(bad.defaultThinking, undefined);
   assert.deepEqual(bad.recentModels, []);
+});
+
+test("inspect: 只显示该进程本段实际读到的上下文文件，按 UTF-8 字节提示余量", () => {
+  const text = "### A\n正文📷\n### B\n（读不到：非文件）";
+  const records = [
+    { id: "b", segment: { seq: 3, contextView: "另一个进程" } },
+    { id: "a", segment: { seq: 3, contextView: text } },
+    { id: "c", segment: { seq: 3 } },
+  ];
+  assert.deepEqual(contextFilesOf(records, "a", 3), { text, bytes: Buffer.byteLength(text), near: false });
+  assert.equal(contextFilesOf(records, "a", 4), null);
+  assert.equal(contextFilesOf(records, "c", 3), null);
+  assert.equal(contextFilesOf([], "a", 3), null);
+  const full = "字".repeat(8192);
+  assert.deepEqual(contextFilesOf([{ id: "a", segment: { seq: 4, contextView: full } }], "a", 4), { text: full, bytes: 24576, near: true });
 });
 
 test("inspect: 快照里还带模型、思考强度、换段阈值和 options", () => {

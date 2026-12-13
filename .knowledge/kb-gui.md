@@ -231,6 +231,7 @@ MCP 页（`bridge/mcp.ts`，做法见 [kb-extras 的 MCP 中转](kb-extras.md#mc
 
 [D72](kb-decisions.md#d72-上下文文件开段重读)：项目的上下文由内核在每次开段重读（D58 原来由上层把 AGENTS.md 拼进提示词，已改）。预设写 `context: AGENTS.md`，内核读 `<工作目录>/AGENTS.md`，放进系统提示词（[kb-store](kb-store.md#上下文文件视图)）。界面只认 `AGENTS.md` 这个文件名，不认 CLAUDE.md。
 
+- 进程概况的“本段读到的内容”：`contextFilesOf` 用进程 ID 和当前段号对上 `inspect` 的 `segment.contextView`。按 UTF-8 量实际字节数。原文按纯文本折叠显示，不解析其中的标记，不另读文件。
 - 新建预设：勾选“用项目的 AGENTS.md”就是在 `context` 里加一项 `AGENTS.md`，不再往提示词里拼块。文件在不在，靠 `/api/agents-md` 判断；在就默认勾上，不在勾选不可用。
 - 上下文文件字段（`ui/presetform.js`，预设表和会话表都有）：一行一个路径的列表，最多 8 行，旁边小字“每次换段重读，最多 24 KiB”。勾选是它的快捷：勾上加一行 `AGENTS.md`，取消去掉。
   - 校验分三层：页面（`lib/models.js` 的 `parseContext`）按规格查个数和每项的写法：去空白、跳空行、重复的去掉，最多 8 行，每项最长 260 个字符，不能有逗号和控制字符。桥（`bridge/presets.ts` 的 `contextItems`）收到数组时查同样几条，不合格回 400。两处都只管“写得成预设文件里的一行”。

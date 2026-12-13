@@ -72,6 +72,18 @@ export function seenFromInspect(line) {
   };
 }
 
+/** `inspect` 可能比投影晚一次换段。只展示本段的原文，不从正文猜哪些行是截断说明。
+ * @param {any[]} records @param {string} id @param {number} seq
+ * @returns {{ text: string, bytes: number, near: boolean } | null}
+ */
+export function contextFilesOf(records, id, seq) {
+  const segment = records.find((r) => r?.id === id)?.segment;
+  if (segment?.seq !== seq || typeof segment.contextView !== "string") return null;
+  const text = segment.contextView;
+  const bytes = new TextEncoder().encode(text).length;
+  return { text, bytes, near: 24 * 1024 - bytes < 1024 };
+}
+
 /** 会话的模型不收图片：快照里读到了输入类型、并且没有 `image`。读不到就当收（不乱说）。 @param {Frozen | null | undefined} f */
 export function refusesImages(f) {
   return !!f && Array.isArray(f.input) && !f.input.includes("image");

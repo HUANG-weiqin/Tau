@@ -60,6 +60,9 @@
 .ikv dd { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 .ikv dd .mono { font-size: 12px; }
 .ikv.small { row-gap: 5px; }
+.ifiles summary { cursor: pointer; color: var(--acc-t); font-weight: 700; }
+.ifiles .warn { display: block; margin-top: 5px; font-weight: 400; }
+.ifiles pre { margin-top: 6px; padding: 8px; max-height: 36vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ink0); color: var(--fg); font-size: 12px; }
 .itags { display: flex; flex-wrap: wrap; gap: 4px; }
 .itag { border: 1px solid var(--fg3); padding: 0 6px; font-size: 11px; line-height: 1.6; }
 .ipresets { display: flex; flex-direction: column; gap: 10px; }
