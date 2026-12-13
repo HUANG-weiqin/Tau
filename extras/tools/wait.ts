@@ -11,7 +11,7 @@ const MAX_PROCESSES = 8;
 /** 被来信打断时，最多再等这么久，让每个等待目标都读到一次状态再返回。 */
 const GRACE_MS = 1000;
 
-type Seen = { kind: "wait" } | { kind: "phase"; text: string; ended: boolean } | { kind: "gone"; text: string };
+type Seen = { kind: "wait" } | { kind: "phase"; text: string; ended: boolean; jobs: number } | { kind: "gone"; text: string };
 
 function endedText(e: unknown): string {
   if (e === "done") return "完成";
@@ -85,7 +85,7 @@ if (import.meta.main) run(async () => {
           const phase = r.self?.phase;
           // 开始时队列里就有信也算：返回得越快越对（只等每个目标读到一次状态，见 settle）。
           if (own && queued === null && phase?.tag === "awaitingTool" && phase.queued > 0) queued = phase.queued;
-          if (seen.has(id)) seen.set(id, { kind: "phase", ...phaseText(phase) });
+          if (seen.has(id)) seen.set(id, { kind: "phase", ...phaseText(phase), jobs: r.self?.jobs?.length ?? 0 });
         } else if (!seen.has(id)) {
           // 自己不是等待目标：这一路只用来打断，出错就不听了（读不到自己，无非等不到打断）。
           return true;
@@ -123,12 +123,15 @@ if (import.meta.main) run(async () => {
     const s = seen.get(id)!;
     return s.kind === "phase" && s.ended;
   });
+  const hasJobs = [...seen.values()].some((s) => s.kind === "phase" && s.jobs > 0);
   const rows = ids.map((id) => {
     const s = seen.get(id)!;
-    return `- ${id}：${s.kind === "wait" ? "还没读到状态" : s.text}`;
+    const jobs = s.kind === "phase" && s.jobs ? `；还有 ${s.jobs} 个后台任务` : "";
+    return `- ${id}：${s.kind === "wait" ? "还没读到状态" : s.text}${jobs}`;
   });
+  const ended = hasJobs ? "本轮已结束，但还有后台任务。任务结果不会随这一轮的回信寄来。" : "全部结束。";
   const head = queued !== null && !done
     ? `被来信打断：有 ${queued} 封信排队，到下一个安全点并入。先看信，再决定要不要接着等。`
-    : done ? (allEnded ? "全部结束。" : "不用再等了：有的进程已被删除。") : `等了 ${seconds} 秒，还没全部结束（超时不算错误，可以再等，或者先做别的）。`;
+    : done ? (allEnded ? ended : "不用再等了：有的进程已被删除。") : `等了 ${seconds} 秒，还没全部结束（超时不算错误，可以再等，或者先做别的）。`;
   process.stdout.write(`${head}\n${rows.join("\n")}\n`);
 });

@@ -241,6 +241,23 @@ describe("wait", () => {
     assert.ok(r.text.includes(`- ${a}：已结束，完成`) && r.text.includes(`- ${b}：已结束，完成`), r.text);
   });
 
+  test("本轮已经结束但还有任务：照常返回，不把它报成全部结束", async () => {
+    const id = await start("hold");
+    await untilPhase(id, "awaitingTool");
+    await request({ op: "send", process: id, text: "先回复" }); // 催 bash 放手。
+    await untilIdle(id);
+    const [ps] = await request({ op: "ps" });
+    const job = ps.processes.find((p: any) => p.self.id === id).self.jobs[0].n;
+    try {
+      const r = await tool("wait", { processes: [id], timeout: 5 }, "wt");
+      assert.equal(r.isError, false, r.text);
+      assert.match(r.text, /^本轮已结束，但还有后台任务/);
+      assert.ok(r.text.includes(`- ${id}：已结束，完成；还有 1 个后台任务`), r.text);
+    } finally {
+      await request({ op: "job_stop", process: id, job });
+    }
+  });
+
   test("已经结束的进程：马上返回", async () => {
     const a = await start("好");
     await untilIdle(a);
