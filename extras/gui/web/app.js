@@ -69,7 +69,7 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {Record<string, number>} lastAt 进程最后动静的时刻（页面时钟）。没读到的进程没有。
  * @property {Record<string, number>} children 每个进程开的进程个数（含空闲的）。
  * @property {Project[]} projects 全部项目（总管不在内）。
- * @property {{ pinned: Project[], active: Project[], rest: Project[], runningTotal: number }} rail 窄条的分段。
+ * @property {ReturnType<typeof railSections>} rail 窄条的分段。
  * @property {{ id: string, preset: string, kind: "error" | "unmerged", detail: string }[]} attention “待你看”里不需要 git 的部分：出错的进程。
  * @property {Entry | null} chiefEntry 总管的当前进程。
  * @property {"process" | "project" | "none"} focusKind 现在聚焦的是进程、项目，还是什么都没有（还没有项目）。

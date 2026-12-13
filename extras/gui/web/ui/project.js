@@ -153,7 +153,8 @@ function Plate({ app, p, members, repo }) {
         <div class="mono ctx-m">${members.length === 0 ? "还没有常驻进程" : sub || "全部在跑"}</div>
       </div>
       <div class="plate-act">
-        <${Pill} size="sm" label=${stopping ? "停止中" : "全部停止"} icon="stop" chip="red" disabled=${p.running === 0 || stopping} title="停项目里所有在跑的进程，子孙先停" onClick=${stopAll} />
+        ${p.jobs > 0 && html`<button type="button" class="link" title="打开任务页。停止进程不会结束这些命令" onClick=${() => app.setTab(2)}>后台任务 ${p.jobs}</button>`}
+        <${Pill} size="sm" label=${stopping ? "停止中" : "停止全部进程"} icon="stop" chip="red" disabled=${p.running === 0 || stopping} title="只停各自的这一轮，先停子孙。后台任务继续跑" onClick=${stopAll} />
         ${stopping && html`<div class="mono pv-prog" role="status">还有 ${p.running} 个在跑，继续停</div>`}
       </div>
     </div>

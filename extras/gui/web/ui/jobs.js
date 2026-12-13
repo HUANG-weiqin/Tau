@@ -249,6 +249,6 @@ export function JobsPage({ app }) {
 /** 选项卡上的小计数：在跑的任务数，从投影算，不读磁盘（所以不含等待中的那一条）。 @param {import("../app.js").App} app */
 export function jobTabCount(app) {
   if (app.focusKind === "process") return app.focused?.self.jobs?.length ?? 0;
-  if (app.focusKind === "project") return projectJobs((app.project?.entries ?? []).map((e) => e.self)).length;
+  if (app.focusKind === "project") return app.project?.jobs ?? 0;
   return 0;
 }

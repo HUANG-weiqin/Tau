@@ -272,7 +272,7 @@ function baseName(path) {
  * @typedef {{
  *   key: string, path: string, name: string, short: string, pinnedIndex: number,
  *   entries: Entry[], presets: Extract<PresetInfo, { ok: true }>[], agents: AgentSlot[],
- *   running: number, errors: number, lastActive: number,
+ *   running: number, jobs: number, errors: number, lastActive: number,
  * }} Project
  */
 
@@ -296,7 +296,7 @@ export function buildProjects(entries, state, presets, lastAt = {}) {
     if (!p) {
       const name = baseName(path);
       const custom = Object.entries(state.short).find(([k]) => pathKey(k) === key)?.[1];
-      p = { key, path, name, short: custom ?? Array.from(name).slice(0, 5).join(""), pinnedIndex: -1, entries: [], presets: [], agents: [], running: 0, errors: 0, lastActive: 0 };
+      p = { key, path, name, short: custom ?? Array.from(name).slice(0, 5).join(""), pinnedIndex: -1, entries: [], presets: [], agents: [], running: 0, jobs: 0, errors: 0, lastActive: 0 };
       map.set(key, p);
     }
     return p;
@@ -313,6 +313,7 @@ export function buildProjects(entries, state, presets, lastAt = {}) {
     const p = ensure(e.workdir);
     p.entries.push(e);
     if (e.status === "running") p.running++;
+    p.jobs += jobCount(e);
     if (e.status === "error") p.errors++;
     p.lastActive = Math.max(p.lastActive, activityAt(e, lastAt));
   }
@@ -321,11 +322,11 @@ export function buildProjects(entries, state, presets, lastAt = {}) {
 
 /**
  * 项目窄条的分段：钉住的（最多 9 个，按钉的顺序）、有动静的（没钉住，出错的排前面）、其余的（按最近的动静）。
- * `runningTotal` 是全部进程里在跑的个数，总管的也算。
+ * `runningTotal` 数进程，`jobsTotal` 数已放手的任务。两者都含总管。
  * @param {Project[]} projects
  * @param {Entry[]} entries
  * @param {Pick<GuiState, "pinned">} state
- * @returns {{ pinned: Project[], active: Project[], rest: Project[], runningTotal: number }}
+ * @returns {{ pinned: Project[], active: Project[], rest: Project[], runningTotal: number, jobsTotal: number }}
  */
 export function railSections(projects, entries, state) {
   const pinned = projects
@@ -333,10 +334,10 @@ export function railSections(projects, entries, state) {
     .sort((a, b) => a.pinnedIndex - b.pinnedIndex);
   const others = projects.filter((p) => !pinned.includes(p));
   const active = others
-    .filter((p) => p.running > 0 || p.errors > 0)
+    .filter((p) => p.running > 0 || p.jobs > 0 || p.errors > 0)
     .sort((a, b) => Number(b.errors > 0) - Number(a.errors > 0) || b.lastActive - a.lastActive || (a.name < b.name ? -1 : 1));
   const rest = others.filter((p) => !active.includes(p)).sort((a, b) => b.lastActive - a.lastActive || (a.name < b.name ? -1 : 1));
-  return { pinned, active, rest, runningTotal: entries.filter((e) => e.status === "running").length };
+  return { pinned, active, rest, runningTotal: entries.filter((e) => e.status === "running").length, jobsTotal: entries.reduce((sum, e) => sum + jobCount(e), 0) };
 }
 
 /** @typedef {"all" | "running" | "error"} Filter */
@@ -428,7 +429,7 @@ export function bucketIdle(idle, lastAt, clientNow) {
 
 /**
  * 进程栏要显示的东西。
- * - 常驻团队一行一个记忆库（D112），位置按名字排，不随状态变。行上是当前进程；其它的在跑和出错的露出（`shown`），空闲的折起来（`folded`）。
+ * - 常驻团队一行一个记忆库（D112），位置按名字排，不随状态变。行上是当前进程；其它的在跑、出错或有任务的露出（`shown`），空闲的折起来（`folded`）。
  *   正在搜索时不折：命中的全在 `shown`。
  * - 临时进程：出错的在前，在跑的其次，空闲但还有任务在跑的再其次（`jobIdle`，不折），其余空闲的分桶。
  * - 筛选和搜索以后没有命中成员的团队行不出现；没筛选没搜索时，没有进程的长期 Agent 也有一行：
@@ -476,7 +477,7 @@ export function projectView(project, o) {
     const globalCurrent = currentOf(ns, all, o.state, o.lastAt);
     const current = globalCurrent && vis.includes(globalCurrent) ? globalCurrent : ([...vis].sort(recent)[0] ?? null);
     const others = vis.filter((e) => e !== current).sort(recent);
-    const shown = others.filter((e) => searching || e.status === "running" || e.status === "error");
+    const shown = others.filter((e) => searching || e.status === "running" || e.status === "error" || jobCount(e) > 0);
     const presetId = current?.preset ?? t.slot?.preset ?? t.presetIds[0] ?? "";
     const name = o.state.names[ns] ?? all[0]?.name ?? t.slot?.name ?? displayName(o.state, presetId) ?? ns;
     teams.push({

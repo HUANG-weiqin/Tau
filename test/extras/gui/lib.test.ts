@@ -830,6 +830,21 @@ test("derive: 窄条分段：钉住最多 9 个，有动静的出错在前，在
   assert.deepEqual(r2.active.map((p) => p.name), ["beta", "Alpha"]);
 });
 
+test("derive: 全部空闲时，有后台任务的项目和同记忆库的非当前进程仍露出来", () => {
+  const jobs = [{ n: 1, command: "build", age: 100 }];
+  const { entries } = world([self("a", { preset: "dev", phase: doneIdle }), self("b", { preset: "dev", phase: doneIdle, jobs }), self("c", { preset: "boss", phase: doneIdle, jobs })]);
+  const st = gstate({ current: { dev: "a" } });
+  const rail = railSections(buildProjects(entries, st, presetList), entries, st);
+  assert.deepEqual(rail.active.map((p) => [p.name, p.running, p.jobs]), [["Alpha", 0, 1]]);
+  assert.equal(rail.runningTotal, 0);
+  assert.equal(rail.jobsTotal, 2);
+  const v = projectView(rail.active[0]!, { state: st, lastAt: {}, clientNow: NOW, filter: "all", query: "", titleOf: (id) => id });
+  const dev = v.teams.find((t) => t.presetId === "dev")!;
+  assert.equal(dev.current?.id, "a");
+  assert.deepEqual(dev.shown.map((e) => e.id), ["b"]);
+  assert.deepEqual(stopOrder(entries), []);
+});
+
 test("derive: 待你看：出错的，和做完了但分支没合并的", () => {
   const { entries } = world([self("e", { preset: "tmp", phase: failed }), self("d", { preset: "tmp", phase: doneIdle }), self("o", { preset: "other", phase: doneIdle }), self("c", { preset: "boss", phase: failed })]);
   assert.deepEqual(attention(entries).map((x) => [x.id, x.kind]), [["e", "error"]]);

@@ -9,8 +9,8 @@ function Tile({ app, p, n }) {
   // 开着资产页时项目键不亮：亮的应该是那把资产键。
   const current = app.viewKind === null && app.project?.key === p.key;
   const pinned = p.pinnedIndex >= 0;
-  const badge = p.errors > 0 ? "warn" : p.running > 0 ? "" : null;
-  const counts = `${p.entries.length} 个进程${p.running ? `，${p.running} 个在跑` : ""}${p.errors ? `，${p.errors} 个出错` : ""}`;
+  const badge = p.errors > 0 ? "warn" : p.running > 0 || p.jobs > 0 ? "" : null;
+  const counts = `${p.entries.length} 个进程${p.running ? `，${p.running} 个在跑` : ""}${p.jobs ? `，${p.jobs} 个后台任务` : ""}${p.errors ? `，${p.errors} 个出错` : ""}`;
   const label = `${p.name}：${p.entries.length === 0 ? "还没有进程" : counts}${pinned ? `，Alt+${n}` : "，没钉住"}`;
   const drag = useRef(/** @type {HTMLElement | null} */ (null));
   const tip = tipProps(() => html`<${Fragment}><b>${p.name}</b><div class="mono">${p.path}</div><div style="margin-top:6px">${p.entries.length === 0 ? "还没有进程" : counts}</div></${Fragment}>`);
@@ -62,7 +62,7 @@ function AssetKey({ app, kind, id, icon, label, hint, hot = false }) {
 
 /** @param {{ app: import("../app.js").App }} p */
 export function Rail({ app }) {
-  const { pinned, active, runningTotal } = app.rail;
+  const { pinned, active, runningTotal, jobsTotal } = app.rail;
   const all = app.projects.length;
   const chiefCount = app.attention.length;
   // 有读不出来的预设文件：预设键上亮橙色角标。
@@ -107,9 +107,10 @@ export function Rail({ app }) {
         </span></span>
         ${chiefCount > 0 && html`<span class="chief-n num" aria-hidden="true">${chiefCount}</span>`}
       </button>
-      <div class="rail-run" role="status" aria-label=${`全局 ${runningTotal} 个进程在跑`}>
-        <span class="rail-run-h"><span>在跑</span><i class=${runningTotal > 0 ? "on pulse" : ""} aria-hidden="true"></i></span>
+      <div class="rail-run" role="status" aria-label=${`全局 ${runningTotal} 个进程在跑，${jobsTotal} 个后台任务`}>
+        <span class="rail-run-h"><span>在跑</span><i class=${runningTotal > 0 || jobsTotal > 0 ? "on pulse" : ""} aria-hidden="true"></i></span>
         <span class="rail-run-v"><span class=${`num rail-run-n ${runningTotal > 0 ? "acc-fg" : ""}`}>${pad2(runningTotal)}</span><span class="rail-run-u">进程</span></span>
+        ${jobsTotal > 0 && html`<span class="rail-run-h" title="已放手、还在跑的任务"><b class="num acc-fg">${pad2(jobsTotal)}</b>任务</span>`}
       </div>
     </div>
   </nav>`;

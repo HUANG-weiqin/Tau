@@ -64,13 +64,14 @@ function Row({ app, p, n, pinned, full, canDrag, current, over, setOver, close, 
     app.focusProject(p.key);
     close();
   };
-  const idle = p.running === 0 && p.errors === 0;
+  const idle = p.running === 0 && p.errors === 0 && p.jobs === 0;
   const ago = p.lastActive > 0 ? formatAgo(app.now - p.lastActive) : "";
   const stat =
-    p.errors > 0 || p.running > 0
+    !idle
       ? html`<${Fragment}>
           ${p.errors > 0 && html`<span class="tag warn">出错 ${p.errors}</span>`}
           ${p.running > 0 && html`<span class="pj-run"><i class="pulse" aria-hidden="true"></i>在跑 ${p.running}</span>`}
+          ${p.jobs > 0 && html`<span class="pj-run">任务 ${p.jobs}</span>`}
         </${Fragment}>`
       : html`<span class="pj-ago">${p.entries.length === 0 ? "还没有进程" : ago || "没有动静"}</span>`;
   const pinLabel = pinned ? "从窄条上拿下" : full ? `窄条上最多钉 ${MAX_PINNED} 个` : "钉在窄条上";
