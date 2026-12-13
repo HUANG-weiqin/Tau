@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
 import { main, render } from "../../extras/handbook/install.ts";
+import { readContextView } from "../../src/store/context-files.ts";
 
 const repo = path.resolve(import.meta.dirname, "..", "..");
 const script = path.join(repo, "extras", "handbook", "install.ts");
@@ -27,6 +28,16 @@ describe("render", () => {
   test("真原型用假路径渲染后没有 {{", () => {
     const out = render(readFileSync(prototype, "utf8"), { TAU_HOME: "/t", SKILLS: "/s", REPO: "/r" });
     assert.ok(!out.includes("{{"));
+  });
+  test("主管开段：AGENTS、运维入口和装好的共享手册一起放得下", (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tau-manager-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const manual = render(readFileSync(prototype, "utf8"), { TAU_HOME: "C:/Users/example/.tau", SKILLS: "C:/Users/example/.agents/skills", REPO: "E:/tau" });
+    const file = path.join(dir, "handbook.md");
+    writeFileSync(file, manual);
+    const view = readContextView({ workdir: repo, context: ["AGENTS.md", ".knowledge/kb-ops.md", file] });
+    assert.ok(view.includes(readFileSync(path.join(repo, ".knowledge/kb-ops.md"), "utf8")));
+    assert.ok(view.endsWith(manual), `没装下整本手册。视图末尾：${view.slice(-80)}`);
   });
   test("原型：bash 一节按任务说（D117）：没跑完成了任务，结束有通知，job_wait 等，job_stop 结束；没有转后台、寄信的旧说法", () => {
     const text = readFileSync(prototype, "utf8");
