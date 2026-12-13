@@ -17,6 +17,7 @@
     "jpeg-js": "0.4.4",
     "koffi": "3.3.7",
     "marked": "18.1.2",
+    "playwright-core": "1.59.1",
     "preact": "10.29.8"
   }
 }
