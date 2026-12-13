@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tau · 任务（界面实样）</title>
+<meta name="theme-color" content="#0C0D0C">
+<!-- 字体：和 web/index.html 同三套，从 extras/node_modules 相对引用 -->
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/archivo/wdth.css">
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/jetbrains-mono/index.css">
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/noto-sans-sc/index.css">
+<!-- 真样式。web/styles.css 里是 @import url("/web/css/…") 绝对路径，双击 file:// 打开会找不到，
+     所以这里按它的顺序逐个链接真的 css（只列实样用得到的几份）。 -->
+<link rel="stylesheet" href="../../../../extras/gui/web/css/base.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/rail.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/list.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/main.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/dock.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/inspector.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/markdown.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/ruler.css">
+<!-- 新东西 -->
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div id="app">
+<div class="shell">
+
+  <!-- ============ 项目窄条（简化） ============ -->
+  <nav class="rail" aria-label="项目">
+    <span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(transparent 55%, rgba(0,0,0,.65) 100%)"></span>
+    <span class="rail-logo" aria-hidden="true">
+      <span aria-hidden="true" class="tx tx-dots-y" style="--m:linear-gradient(135deg, rgba(0,0,0,.5) 0%, transparent 75%)"></span>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--on-fill)" stroke-width="2.6" stroke-linecap="square"><path d="M5 8h14"/><path d="M12 8v8.5a3 3 0 0 0 3 3h1.5"/></svg>
+    </span>
+    <div class="rail-scroll">
+      <button type="button" class="tile pinned" aria-current="true" aria-label="tau，项目 01">
+        <span class="tile-shell"><span class="tile-face"><span class="tile-bar" aria-hidden="true"></span><span class="num tile-n">01</span><span class="tile-s">tau</span></span></span>
+        <span class="badge" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="tile pinned" aria-label="notes，项目 02">
+        <span class="tile-shell"><span class="tile-face"><span class="num tile-n">02</span><span class="tile-s">notes</span></span></span>
+      </button>
+      <span class="rail-sep" aria-hidden="true"></span>
+      <div class="rail-ops">
+        <button type="button" class="rail-op all"><span class="rail-op-l">全部 <span class="mono">4</span></span></button>
+        <button type="button" class="rail-op plus"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+      </div>
+    </div>
+    <div class="rail-base">
+      <button type="button" class="chief-btn" aria-label="总管">
+        <span class="tile-shell"><span class="tile-face"><span class="chief-dia" aria-hidden="true"></span><span class="chief-l">总管</span></span></span>
+      </button>
+      <div class="rail-run" role="status">
+        <span class="rail-run-h"><span>在跑</span><i class="on pulse" aria-hidden="true"></i></span>
+        <span class="rail-run-v"><span class="num rail-run-n acc-fg">02</span><span class="rail-run-u">进程</span></span>
+      </div>
+    </div>
+  </nav>
+
+  <div class="shell-body">
+
+    <!-- ============ 进程栏（简化）。在跑的任务数是行末的小记号 .jm ============ -->
+    <section class="plist" aria-label="tau 的进程">
+      <span aria-hidden="true" class="tx tx-dots-d" style="--m:linear-gradient(#000 0, transparent 230px)"></span>
+      <span aria-hidden="true" class="tx tx-grid-d" style="--m:linear-gradient(transparent 60%, #000 100%)"></span>
+      <div class="plist-top">
+        <button type="button" class="phead" aria-label="聚焦项目：tau">
+          <span class="num phead-n">01</span>
+          <span class="phead-t"><span class="phead-name ell">tau</span><span class="kicker dim ell">E:\tau</span></span>
+        </button>
+        <div class="chips" role="group" aria-label="按状态筛选">
+          <button type="button" class="chip all" aria-pressed="true"><span class="chip-l">全部</span><span class="chip-n mono">5</span></button>
+          <button type="button" class="chip running" aria-pressed="false"><span class="chip-l">在跑</span><span class="chip-n mono">2</span></button>
+          <button type="button" class="chip error" aria-pressed="false"><span class="chip-l">出错</span><span class="chip-n mono">0</span></button>
+        </div>
+      </div>
+      <div class="plist-body">
+        <div class="plist-scroll">
+          <div class="ghead"><span style="font-size:12px;font-weight:900">常驻团队</span><span class="label dim">TEAM</span><span class="sep"></span><span class="mono dim" style="font-size:11px">02</span></div>
+          <div class="tgroup">
+            <button type="button" class="row team" data-st="running" aria-current="true">
+              <span class="rbar" aria-hidden="true"></span>
+              <span class="num rn">01</span>
+              <span class="rmain">
+                <span class="rname"><b>内核</b><span class="mono dim ell">engineer</span></span>
+                <span class="rsub ell" id="pl-sub">等工具 · bash 0:24</span>
+              </span>
+              <span class="rend">
+                <span class="rend1"><span class="jm" id="pl-jm" title="2 个任务在跑"><i class="pulse"></i><b id="pl-jm-n">2</b></span><span class="lamp"><i></i><i></i><i class="on run"></i></span></span>
+                <span class="mono dim" style="font-size:11px">47%</span>
+              </span>
+            </button>
+            <button type="button" class="row team nested" data-st="idle">
+              <span class="tl" aria-hidden="true"></span>
+              <span class="num rn">↳</span>
+              <span class="rmain">
+                <span class="rname"><b>审阅</b><span class="mono dim ell">e9</span></span>
+                <span class="rsub ell">分叉 · 空闲 · 12 分钟</span>
+              </span>
+              <span class="rend"><span class="rend1"><span class="lamp idle"><i class="on"></i><i></i><i></i></span></span><span class="mono dim" style="font-size:11px">22%</span></span>
+            </button>
+          </div>
+          <div class="tgroup">
+            <button type="button" class="row team" data-st="idle">
+              <span class="num rn">02</span>
+              <span class="rmain">
+                <span class="rname"><b>文档</b><span class="mono dim ell">writer</span></span>
+                <span class="rsub ell">空闲 · 1 小时</span>
+              </span>
+              <span class="rend"><span class="rend1"><span class="lamp idle"><i class="on"></i><i></i><i></i></span></span><span class="mono dim" style="font-size:11px">18%</span></span>
+            </button>
+          </div>
+          <div class="ghead"><span style="font-size:12px;font-weight:900">临时</span><span class="label dim">TEMP</span><span class="sep"></span><span class="mono dim" style="font-size:11px">03</span></div>
+          <button type="button" class="row temp running" data-st="running">
+            <span class="glyph running pulse" aria-hidden="true"></span>
+            <span class="rmain">
+              <span class="ttitle ell">查依赖版本冲突</span>
+              <span class="tmeta"><span class="mono">e12</span><span class="arrow" aria-hidden="true">←</span><span class="ell">内核</span></span>
+            </span>
+            <span class="rend"><span class="rend1"><span class="jm" title="1 个任务在跑"><i class="pulse"></i><b>1</b></span><span class="lamp"><i></i><i></i><i class="on run"></i></span></span><span class="mono dim tt">bash 1:12</span></span>
+          </button>
+          <button type="button" class="row temp idle" data-st="idle">
+            <span class="glyph idle" aria-hidden="true"></span>
+            <span class="rmain"><span class="ttitle ell">整理 D116 的测试名</span><span class="tmeta"><span class="mono">e8</span><span class="arrow" aria-hidden="true">←</span><span class="ell">你开的</span></span></span>
+            <span class="rend"><span class="ended">正常结束</span><span class="mono dim tt">2 小时前</span></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 主区 ============ -->
+    <main class="main" aria-label="主区">
+
+      <!-- 铭牌（真结构，假数据） -->
+      <section class="plate-wrap" aria-label="当前聚焦的进程">
+        <span aria-hidden="true" class="tx tx-grid-d2"></span>
+        <div class="plate">
+          <span aria-hidden="true" class="tx tx-dots-y" style="--m:linear-gradient(100deg, transparent 50%, #000 96%)"></span>
+          <div style="position:relative">
+            <div class="plate-top"><span class="tag">当前聚焦</span><span class="mono" style="font-size:11px">tau / e7</span></div>
+            <div class="plate-name"><h1>内核</h1><span class="plate-id">engineer</span></div>
+            <dl class="plate-tags">
+              <div><dt>阶段</dt><dd>等工具</dd></div>
+              <div><dt>已等</dt><dd class="mono" id="pl-dur">0:24</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="plate-r">
+          <span class="slash xl-only" aria-hidden="true"></span>
+          <div class="ctx">
+            <div class="ctx-l"><b>第 3 段</b><span>上下文已用</span></div>
+            <div class="ctx-n"><span class="num ctx-big">47</span><span class="num ctx-pc">%</span></div>
+            <div class="ctx-ruler">
+              <span class="ctx-mk" style="left:80%"><span>自动换段</span></span>
+              <div class="ctx-bar"><span class="f"></span><span class="f"></span><span class="f"></span><span class="f"></span><span class="p"></span><span></span><span></span><span></span><span></span><span></span></div>
+              <span class="ctx-tick" style="left:80%"></span>
+            </div>
+            <div class="mono ctx-m">这一段 38 条消息</div>
+          </div>
+          <div class="plate-act">
+            <div class="plate-act-row">
+              <button type="button" class="pill sm" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt">分叉</span><span class="chip gray"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"><path d="M6 3v18"/><path d="M6 14h5a7 7 0 0 0 7-7V3"/></svg></span></span></span></button>
+              <button type="button" class="pill sm" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt">换段</span><span class="chip gray"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square"><path d="M7 3v10h12"/><path d="M15 9l4 4-4 4"/></svg></span></span></span></button>
+            </div>
+            <div class="plate-act-row">
+              <button type="button" class="pill sm"><span class="pill-shell"><span class="pill-face"><span class="pill-txt">停止</span><span class="chip red"><span style="width:9px;height:9px;background:currentColor;display:block"></span></span></span></span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 消息流 -->
+      <div class="stage">
+        <span aria-hidden="true" class="tx tx-grid-l" style="--m:radial-gradient(ellipse 85% 80% at 90% 90%, #000 0%, transparent 72%)"></span>
+        <span class="bignum wide-only" aria-hidden="true">03</span>
+        <span class="vlabel wide-only" aria-hidden="true">PROC e7 / SEG 03 / STEP 011 / 38 MSG / JOBS 2</span>
+        <span class="cross wide-only" style="left:116px;top:10px"></span><span class="cross" style="right:10px;bottom:10px"></span>
+        <div class="scroll" id="scroll" tabindex="0">
+          <div class="stream" id="stream"></div>
+        </div>
+        <button type="button" class="jump" id="jump" hidden>有新消息</button>
+      </div>
+
+      <!-- 任务坞：固定在写信框上方。每个在跑（或正在等）的任务一个机位 -->
+      <section class="jdock" id="jdock" aria-label="任务坞">
+        <div class="jd-in">
+          <div class="jd-grid">
+            <div class="jd-side">
+              <span aria-hidden="true" class="tx tx-dots-d" style="--m:linear-gradient(180deg, transparent 10%, #000 100%)"></span>
+              <div class="dk-lbl"><span class="dk-letter">TASKS</span><span class="dk-tick" aria-hidden="true"></span></div>
+              <div class="jd-cnt">
+                <span class="num jd-big" id="jd-n">02</span>
+                <span class="jd-sub"><b>在跑</b><span class="mono" id="jd-split">等待 1 · 放手 1</span></span>
+              </div>
+            </div>
+            <div class="jd-bays" id="jd-bays" role="list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 写信框（真结构，假数据） -->
+      <form class="dock k-run" aria-label="写信给 内核" onsubmit="return false">
+        <div class="dk-edge" aria-hidden="true"></div>
+        <div class="dk-grid">
+          <div class="dk-side">
+            <span aria-hidden="true" class="tx tx-dots-d" style="--m:linear-gradient(180deg, transparent 20%, #000 100%)"></span>
+            <div class="dk-lbl"><span class="dk-letter">LETTER</span><span class="dk-tick" aria-hidden="true"></span></div>
+            <label for="compose-input" class="dk-who"><span class="dk-to">写信给</span><span class="dk-name">内核</span></label>
+            <div class="dk-ids mono"><span>engineer · <b class="dk-pid">e7</b></span><span>SEG 03 · CTX 47%</span></div>
+            <div class="dk-st">
+              <span class="lamp" aria-hidden="true"><i></i><i></i><i class="on run"></i></span>
+              <b>等工具 bash</b>
+              <span class="mono" id="dk-dur">0:24</span>
+            </div>
+          </div>
+          <div class="dk-well">
+            <span class="dk-br g" aria-hidden="true"></span><span class="dk-br y" aria-hidden="true"></span>
+            <span aria-hidden="true" class="tx tx-grid-d" style="--m:radial-gradient(ellipse 90% 120% at 100% 100%, #000 0%, transparent 75%)"></span>
+            <textarea id="compose-input" rows="2" class="dk-in" placeholder="内核 在跑。写下要补充的话，寄出后排队…"></textarea>
+            <div class="dk-row">
+              <div class="dk-fate" role="status"><span class="dk-tok">00</span><span class="dk-tcap">封在排队</span><p>排进队，下个安全点并进这一轮</p></div>
+              <div class="dk-hints" aria-hidden="true"><span><kbd>Enter</kbd>寄出</span><span><kbd>/</kbd>跳到这里</span></div>
+              <button type="submit" class="pill dk-go bare" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt">寄出</span></span></span></button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      <!-- ============ 任务查看器：盖住主区 ============ -->
+      <section class="jv" id="jv" role="dialog" aria-modal="true" aria-label="任务查看器" hidden tabindex="-1">
+        <div class="jv-bar">
+          <div class="jv-g l">
+            <span class="jv-t">JOB VIEWER</span>
+            <div class="jv-find">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--fg2)" stroke-width="2.6" stroke-linecap="square" aria-hidden="true"><path d="M15.5 15.5L21 21"/><circle cx="10.5" cy="10.5" r="6.5"/></svg>
+              <input id="jv-q" class="jv-in" type="search" placeholder="搜索（/）" autocomplete="off" aria-label="搜索输出">
+              <span class="jv-count mono" id="jv-count"></span>
+              <button type="button" class="jk" id="jv-prev" aria-label="上一处" title="上一处 Shift+Enter">↑</button>
+              <button type="button" class="jk" id="jv-next" aria-label="下一处" title="下一处 Enter">↓</button>
+            </div>
+          </div>
+          <div class="jv-g r">
+            <button type="button" class="toggle" id="jv-follow" aria-pressed="true" title="新输出来了就跟到末尾；往上滚会自动停">跟随末尾</button>
+            <button type="button" class="jk" id="jv-copy" title="复制全部输出">复制</button>
+            <button type="button" class="jk" id="jv-copyp" title="复制文件路径">路径</button>
+            <button type="button" class="jk" id="jv-goto" title="跳到消息流里启动它的那条调用">调用</button>
+            <span id="jv-kill-slot"></span>
+            <button type="button" class="closer" id="jv-close" title="关闭 Esc">关闭</button>
+          </div>
+        </div>
+        <header class="jv-head" id="jv-head"></header>
+        <div class="jv-main">
+          <div class="jv-wrap">
+            <div class="jv-out" id="jv-out" tabindex="0" aria-label="任务的完整输出"></div>
+            <button type="button" class="jump" id="jv-new" hidden>有新输出</button>
+          </div>
+          <div class="jv-map" aria-label="输出小地图">
+            <div class="jv-map-h"><span class="label">MAP</span><span class="mono" id="jv-err"></span></div>
+            <div class="jv-map-c" id="jv-mapc"><canvas id="jv-map"></canvas><span class="jv-map-f" id="jv-mapf"></span></div>
+          </div>
+        </div>
+        <footer class="jv-foot mono" id="jv-foot"></footer>
+      </section>
+    </main>
+
+    <!-- ============ 详情栏：任务页 ============ -->
+    <aside class="inspector" aria-label="详情">
+      <div class="insp-col">
+        <span aria-hidden="true" class="tx tx-grid-d" style="--m:linear-gradient(transparent 35%, #000 100%)"></span>
+        <div class="insp-head"><span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(90deg, transparent 35%, #000 100%)"></span><h2>任务</h2><span class="label dim">JOBS</span><span class="mono ell insp-sub">e7</span></div>
+        <div role="tabpanel" aria-label="任务" class="insp-body" id="insp-body"></div>
+      </div>
+      <div role="tablist" aria-orientation="vertical" aria-label="详情的选项卡" class="insp-tabs">
+        <span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(transparent 55%, #000 100%)"></span>
+        <button type="button" role="tab" class="itab" aria-selected="false" title="实样里没有这一页"><span class="mono itab-n">01</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M4 4h7v7H4z"/><path d="M13 4h7v7h-7z"/><path d="M4 13h7v7H4z"/><path d="M13 13h7v7h-7z"/></svg><span class="itab-t">概况</span></button>
+        <button type="button" role="tab" class="itab" aria-selected="false" title="实样里没有这一页"><span class="mono itab-n">02</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8v8"/><path d="M18 10.5c0 4.5-6 4-12 6"/></svg><span class="itab-t">改动</span><span class="itab-c">3</span></button>
+        <button type="button" role="tab" class="itab" aria-selected="true"><span class="mono itab-n">03</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M3 5h18v14H3z"/><path d="M7 9.5l3 2.5-3 2.5"/><path d="M12.5 15H17"/></svg><span class="itab-t">任务</span><span class="itab-c" id="tab-c"><i class="pulse" aria-hidden="true"></i><span id="tab-n">2</span></span></button>
+        <span class="label itab-foot" aria-hidden="true">INSPECTOR / 03</span>
+      </div>
+    </aside>
+  </div>
+</div>
+</div>
+
+<!-- 实样的小控制条 -->
+<div class="mc" aria-label="实样控制">
+  <span class="mc-k">MOCK</span>
+  <button type="button" id="mc-theme" aria-pressed="false">夜</button>
+  <button type="button" id="mc-replay">重播</button>
+</div>
+
+<script src="mock.js"></script>
+</body>
+</html>

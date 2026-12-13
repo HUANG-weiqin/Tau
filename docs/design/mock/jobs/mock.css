@@ -1,0 +1,303 @@
+/* 任务的界面实样：只写新东西。其余全用真样式（web/css/*.css）。
+   取值照 docs/design/gui.md 第 8、9 节：墨黑加一种专色黄；字号差八倍；暗边亮台；直角和 45° 切角；不用透视。
+   黄只做小记号（左边一条、标签、一个小方块、一个黄框）；警示橙只用于非 0 退出和被结束。 */
+
+:root {
+  /* 终端槽露出的行数。矮屏少露几行，不挤掉别的消息。 */
+  --rows: 10;
+  --jl: 16px;
+  --ansi-g: #8DB38F;
+  --ansi-c: #7DB3B2;
+}
+@media (max-height: 1000px) { :root { --rows: 8; } }
+@media (max-height: 860px) { :root { --rows: 6; } }
+
+/* 控制条 */
+.mc { position: fixed; z-index: 300; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 8px; background: rgba(11, 12, 11, .78); color: var(--fg2); font-family: var(--mono); font-size: 10px; opacity: .5; transition: opacity var(--t-fast) var(--ease-in); }
+.mc:hover { opacity: 1; }
+.mc-k { letter-spacing: .24em; margin-right: 4px; }
+.mc button { height: 20px; padding: 0 8px; border: 1px solid var(--ink5); background: var(--ink3); color: var(--fg); font-size: 10px; font-weight: 700; }
+.mc button:hover { border-color: var(--acc); color: var(--acc-t); }
+
+/* ============================================================
+   ANSI：红归到警示橙，绿压成鼠尾草色，黄是信号黄，灰是弱字
+   ============================================================ */
+.a-r { color: var(--warn-t); }
+.a-g { color: var(--ansi-g); }
+.a-y { color: var(--acc-t); }
+.a-c { color: var(--ansi-c); }
+.a-k { color: var(--fg3); }
+.a-b { font-weight: 800; }
+.a-d { opacity: .7; }
+mark.hit { background: var(--acc); color: var(--on-fill); padding: 0; }
+mark.hit.hit-now { outline: 2px solid var(--fg); outline-offset: 0; }
+
+/* ============================================================
+   进程栏上的小记号：在跑的任务数
+   ============================================================ */
+.jm { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 4px; font-family: var(--mono); font-size: var(--fs-micro); line-height: 1.5; box-shadow: inset 0 0 0 1px currentColor; }
+.jm i { width: 5px; height: 5px; background: var(--acc); }
+.jm b { font-weight: 700; }
+.row[aria-current] .jm i { background: var(--on-fill); }
+.jm.zero { display: none; }
+
+/* ============================================================
+   1. 消息流里的命令条（重做 CallStrip）
+   ============================================================ */
+.call.jc { overflow: hidden; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%); box-shadow: inset 0 0 0 1px var(--ink4); }
+.call.jc.w { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 38%, var(--ink4)); }
+.jc .chead { min-height: 46px; }
+.jc .clabel { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; min-width: 138px; max-width: none; padding: 6px 14px 5px 14px; place-items: unset; transition: background-color var(--t-mid) var(--ease-in), color var(--t-mid) var(--ease-in); }
+.jc-st { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; line-height: 1.2; letter-spacing: .02em; white-space: nowrap; }
+.jc-st i { width: 6px; height: 6px; flex: none; background: currentColor; }
+.jc-t { font-size: 26px; font-weight: 800; line-height: .95; letter-spacing: -.005em; }
+.jc-t.long { font-size: 20px; }
+
+/* 等待中：信号黄的面。模型停在这里。 */
+.jc.w .clabel { background: var(--acc); color: var(--on-fill); }
+.jc.w .jc-st i { animation: tau-pulse 1s ease-in-out infinite; }
+/* 已放手、还在跑：暗面上一条黄边，小方块在跳，计时是黄字。它不在末尾也看得出还活着。 */
+.jc.h .clabel { background: var(--ink0); color: var(--fg); box-shadow: inset 4px 0 0 var(--acc); padding-left: 16px; }
+.jc.h .jc-st i { background: var(--acc); animation: tau-pulse 1.4s ease-in-out infinite; }
+.jc.h .jc-t { color: var(--acc-t); }
+/* 已结束 */
+.jc.ok .clabel { background: var(--ink4); color: var(--fg); }
+.jc.ok .jc-t { color: var(--fg2); }
+.jc.bad .clabel, .jc.kd .clabel { background: var(--warn); color: var(--on-fill); }
+.jc.kd .clabel { background-image: repeating-linear-gradient(-45deg, rgba(17, 18, 17, .16) 0 2px, transparent 2px 7px); }
+
+.jc .cbody { flex-wrap: nowrap; gap: 14px; padding: 6px 14px 6px 14px; align-content: center; }
+.jc .csum { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.jc-pr { color: var(--acc-t); margin-right: 8px; font-weight: 700; }
+.jc .cr { flex: none; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--fg2); gap: 10px; }
+.jc .cr b { font-family: var(--ui); font-weight: 800; color: var(--fg); }
+.jc .cr .fresh { color: var(--acc-t); }
+
+/* 终端槽：凹下去的暗色。直接显示实时输出，默认跟着末尾。 */
+.jt { position: relative; padding: 7px 0; background: var(--ink0); box-shadow: inset 0 4px 10px rgba(0, 0, 0, .55), inset 0 -1px 0 var(--ink4), inset 0 1px 0 var(--ink4); border-top: 1px solid var(--ink0); }
+.jt-view { --r: var(--rows); height: calc(var(--r) * var(--jl)); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; transition: height var(--t-mid) var(--ease-in); -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.28) 0, #000 var(--jl)); mask-image: linear-gradient(180deg, rgba(0,0,0,.28) 0, #000 var(--jl)); }
+.jc.d .jt-view { --r: 3; }
+.jc.d.open .jt-view { --r: 10; }
+.jl { flex: none; display: flex; height: var(--jl); line-height: var(--jl); font-family: var(--mono); font-size: 11.5px; color: var(--fg2); white-space: pre; }
+.jn { flex: none; width: 50px; padding-right: 12px; text-align: right; font-size: 10px; color: var(--fg3); opacity: .75; user-select: none; }
+.jx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; }
+.jl.new { animation: jl-in 420ms var(--ease-in); }
+@keyframes jl-in { from { background: color-mix(in srgb, var(--acc) 24%, transparent); } to { background: transparent; } }
+.jl.er { box-shadow: inset 3px 0 0 var(--warn); }
+.jt-k { position: absolute; z-index: 2; right: 10px; top: 7px; display: flex; gap: 4px; }
+.jk { height: 22px; min-width: 26px; padding: 0 8px; border: 1px solid var(--ink5); background: var(--ink3); color: var(--fg); font-family: var(--ui); font-size: var(--fs-xs); font-weight: 700; box-shadow: 0 1.5px 0 var(--ink0); transition: color var(--t-fast) var(--ease-in), background-color var(--t-fast) var(--ease-in), border-color var(--t-fast) var(--ease-in), transform 70ms var(--ease-in); }
+.jk:hover:not([disabled]) { border-color: var(--acc); background: var(--acc); color: var(--on-fill); }
+.jk:active:not([disabled]) { transform: translateY(1px); box-shadow: none; }
+.jk[disabled] { opacity: .4; cursor: default; }
+.jk.k-warn:hover:not([disabled]) { border-color: var(--warn); background: var(--warn); }
+/* 放手以后扫描线走得慢一点、暗一点：还在动，但不是模型在等 */
+.scan.slow { background: color-mix(in srgb, var(--acc) 7%, transparent); }
+.scan.slow::after { width: 14%; opacity: .55; animation-duration: 3.6s; }
+.jc.flash::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 4; box-shadow: inset 0 0 0 3px var(--acc); animation: jc-flash 1000ms var(--ease-in) 1 both; }
+@keyframes jc-flash { 0% { opacity: 0; } 14% { opacity: 1; } 100% { opacity: 0; } }
+
+/* 助手一句话（Markdown 之外只放一行） */
+.abox .reply p { margin: 0; }
+
+/* ============================================================
+   2. 任务坞
+   ============================================================ */
+.jdock { position: relative; z-index: 2; flex: none; display: grid; grid-template-rows: 1fr; container: jdock / inline-size; background: var(--ink1); box-shadow: 0 -10px 20px rgba(12, 13, 12, .16); transition: grid-template-rows var(--t-mid) var(--ease-in); }
+.jdock.out { grid-template-rows: 0fr; transition: grid-template-rows var(--t-leave) var(--ease-out); }
+.jd-in { min-height: 0; overflow: hidden; }
+.jd-grid { display: grid; grid-template-columns: 200px minmax(0, 1fr); border-top: 1px solid var(--ink0); box-shadow: inset 0 1px 0 var(--ink4); }
+.jd-side { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; padding: 8px 14px 9px 16px; background: var(--ink2); border-right: 1px solid var(--ink0); overflow: hidden; }
+.jd-side > :not(.tx) { position: relative; }
+.jd-cnt { display: flex; align-items: flex-end; gap: 10px; }
+.jd-big { font-size: 46px; font-weight: 800; line-height: .82; color: var(--fg); }
+.jd-big.on { color: var(--acc-t); }
+.jd-sub { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--fg2); line-height: 1.25; padding-bottom: 1px; }
+.jd-sub b { font-size: 12px; font-weight: 900; color: var(--fg); }
+.jd-sub .mono { font-size: 10.5px; }
+.jd-bays { display: flex; gap: 8px; align-items: stretch; padding: 8px 14px 9px 14px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.jd-bays::-webkit-scrollbar { display: none; }
+.jd-empty { align-self: center; font-size: var(--fs-sm); color: var(--fg3); }
+
+/* 机位：左边一条黄；大号任务编号；命令第一行；状态和计时；底下一条走纸带 */
+.jbay { position: relative; flex: 1 1 300px; min-width: 244px; max-width: 440px; height: 78px; display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) 22px; text-align: left; padding: 0; border: 0; background: var(--ink2); color: var(--fg); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%); box-shadow: inset 0 0 0 1px var(--ink4); cursor: pointer; transition: background-color var(--t-fast) var(--ease-in), flex-basis var(--t-leave) var(--ease-out), min-width var(--t-leave) var(--ease-out), max-width var(--t-leave) var(--ease-out), opacity var(--t-leave) var(--ease-out), margin var(--t-leave) var(--ease-out); }
+.jbay:hover { background: var(--ink3); }
+.jbay:active { background: var(--ink4); }
+.jbay.in { animation: tau-rise var(--t-mid) var(--ease-in); }
+.jbay.out { flex-basis: 0; min-width: 0; max-width: 0; margin-left: -8px; opacity: 0; pointer-events: none; }
+.jb-bar { position: absolute; z-index: 2; left: 0; top: 0; bottom: 22px; width: 4px; background: var(--acc); transition: background-color var(--t-mid) var(--ease-in); }
+.jbay.d .jb-bar { background: var(--fg3); }
+.jbay.d.bad .jb-bar { background: var(--warn); }
+.jb-no { position: relative; overflow: hidden; background: var(--ink0); }
+.jb-flip { position: absolute; left: 0; right: 0; top: 0; height: 200%; transition: transform var(--t-mid) var(--ease-in); }
+.jbay.d .jb-flip { transform: translateY(-50%); }
+.jb-face { height: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding-left: 4px; }
+.jb-face .label { font-size: 9px; letter-spacing: .3em; padding-left: .3em; color: var(--fg3); }
+.jb-face .num { font-size: 36px; font-weight: 800; line-height: .82; }
+.jb-face.x { background: var(--ink5); }
+.jb-face.x .label { color: var(--fg2); }
+.jb-face.x .num { color: var(--fg); }
+.jbay.bad .jb-face.x { background: var(--warn); }
+.jbay.bad .jb-face.x .label, .jbay.bad .jb-face.x .num { color: var(--on-fill); }
+.jb-tx { display: flex; flex-direction: column; justify-content: center; gap: 6px; min-width: 0; padding: 6px 4px 4px 12px; }
+.jb-cmd { font-size: 12.5px; line-height: 1.25; }
+.jb-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.jb-tag { flex: none; padding: 0 6px; font-size: 11px; font-weight: 800; line-height: 1.55; white-space: nowrap; }
+.jb-tag.w { background: var(--acc); color: var(--on-fill); }
+.jb-tag.h { box-shadow: inset 0 0 0 1px var(--acc); color: var(--acc-t); }
+.jb-tag.ok { background: var(--ink4); color: var(--fg2); }
+.jb-tag.bad { background: var(--warn); color: var(--on-fill); }
+.jb-time { font-size: 12.5px; font-weight: 700; color: var(--fg); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.jb-time i { width: 5px; height: 5px; background: var(--acc); animation: tau-pulse 1.2s ease-in-out infinite; }
+.jbay.d .jb-time i { display: none; }
+.jb-kill { align-self: start; margin: 6px 8px 0 0; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border: 1px solid var(--ink5); background: var(--ink3); color: var(--fg2); box-shadow: 0 1.5px 0 var(--ink0); }
+.jb-kill i { width: 8px; height: 8px; background: currentColor; display: block; }
+.jb-kill:hover { border-color: var(--warn); background: var(--warn); color: var(--on-fill); }
+.jbay.d .jb-kill { visibility: hidden; }
+.tape { grid-column: 1 / -1; display: block; width: 100%; height: 22px; }
+.jbay.d .tape { opacity: .45; }
+
+/* ============================================================
+   3. 任务查看器
+   ============================================================ */
+.jv { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background: rgba(8, 9, 8, .97); color: var(--fg); outline: none; animation: tau-fade var(--t-mid) var(--ease-in); }
+.jv[hidden] { display: none; }
+.jv.leave { animation: tau-fade-out var(--t-leave) var(--ease-out) both; }
+.jv-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 46px; padding: 6px 12px; background: var(--ink1); border-bottom: 1px solid var(--ink4); box-shadow: inset 0 4px 0 var(--acc); }
+.jv-g { display: flex; align-items: center; gap: 6px 8px; margin-top: 3px; flex-wrap: nowrap; }
+.jv-g.l { flex: 1 1 0; min-width: 250px; }
+.jv-g.r { flex: none; margin-left: auto; }
+.jv-t { flex: none; white-space: nowrap; font-family: var(--mono); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .12em; color: var(--fg2); margin-right: 6px; }
+.jv-find { display: flex; align-items: center; gap: 6px; flex: 1 1 160px; min-width: 0; max-width: 300px; margin-left: 6px; }
+.jv-in { flex: 1; min-width: 60px; height: 26px; padding: 0 8px; border: 1px solid var(--ink5); background: var(--ink0); color: var(--fg); font-family: var(--ui); font-size: var(--fs-sm); outline: none; appearance: none; border-radius: 0; }
+.jv-in:focus { border-color: var(--acc); }
+.jv-in::-webkit-search-cancel-button { appearance: none; }
+.jv-count:empty { display: none; }
+.jv-count { min-width: 30px; font-size: var(--fs-xs); color: var(--fg2); text-align: right; }
+.jv-count.none { color: var(--warn-t); }
+.jv-bar .toggle { min-height: 26px; }
+.jv-bar .jk { height: 26px; }
+
+.jv-head { position: relative; flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 24px; padding: 14px 24px 14px 24px; background: linear-gradient(160deg, #1E201D 0%, var(--ink0) 100%); border-bottom: 1px solid var(--ink4); overflow: hidden; }
+.jv-head > :not(.tx) { position: relative; }
+.jv-no { display: flex; align-items: flex-start; gap: 12px; }
+.jv-no .label { font-size: 11px; letter-spacing: .5em; color: var(--acc-t); writing-mode: vertical-rl; transform: rotate(180deg); line-height: 1; padding-top: 2px; }
+.jv-no .num { font-size: 96px; font-weight: 900; line-height: .8; color: transparent; -webkit-text-stroke: 1.5px var(--fg2); letter-spacing: -.01em; }
+.jv-cmd { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.jv-cmd pre { margin: 0; font-family: var(--mono); font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); max-height: 4.8em; overflow: hidden; }
+.jv-cmd pre::before { content: "$ "; color: var(--acc-t); font-weight: 700; }
+.jv-state { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
+.jv-lamp { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 900; line-height: 1.1; }
+.jv-lamp i { width: 14px; height: 14px; flex: none; background: var(--acc); }
+.jv-lamp.run i { animation: tau-pulse 1.2s ease-in-out infinite; }
+.jv-lamp.ok i { background: var(--fg3); }
+.jv-lamp.bad i { background: var(--warn); }
+.jv-lamp.bad { color: var(--warn-t); }
+.jv-lamp.kd i { background: transparent; box-shadow: inset 0 0 0 2px var(--warn); }
+.jv-lamp.kd { color: var(--warn-t); }
+.jv-lamp.nx i { background: transparent; box-shadow: inset 0 0 0 2px var(--fg3); }
+.jv-state small { font-size: 11.5px; color: var(--fg2); }
+.jv-head .ichips dd.mono { font-size: 12px; }
+
+.jv-main { flex: 1; min-height: 0; display: flex; }
+.jv-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
+.jv-out { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 0 28px; background: var(--ink0); box-shadow: inset 0 6px 12px rgba(0, 0, 0, .5); font-family: var(--mono); font-size: 12.5px; line-height: 20px; scrollbar-width: thin; scrollbar-color: var(--ink5) transparent; outline: none; overscroll-behavior: contain; }
+.vl { display: flex; min-height: 20px; color: #C3C5BF; }
+.vl:hover { background: var(--ink1); }
+.vn { flex: none; width: 66px; padding-right: 14px; text-align: right; color: var(--fg3); font-size: 11px; user-select: none; }
+.vx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 20px; }
+.vl.er { box-shadow: inset 3px 0 0 var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.vl.er .vn { color: var(--warn-t); }
+.vl.new { animation: jl-in 600ms var(--ease-in); }
+.jv .jump { bottom: 22px; }
+.jv-map { flex: none; width: 96px; display: flex; flex-direction: column; background: var(--ink1); border-left: 1px solid var(--ink4); }
+.jv-map-h { flex: none; white-space: nowrap; overflow: hidden; gap: 6px; display: flex; align-items: baseline; justify-content: space-between; padding: 8px 10px 6px; font-size: 10px; color: var(--fg3); border-bottom: 1px solid var(--ink3); }
+.jv-map-h .mono { font-size: 10px; color: var(--warn-t); }
+.jv-map-c { position: relative; flex: 1; min-height: 0; margin: 8px; cursor: pointer; touch-action: none; user-select: none; box-shadow: 0 0 0 1px var(--ink3); background: var(--ink0); }
+.jv-map-c canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.jv-map-f { position: absolute; left: -3px; right: -3px; box-sizing: border-box; border: 2px solid var(--acc); background: color-mix(in srgb, var(--acc) 10%, transparent); pointer-events: none; min-height: 8px; }
+.jv-foot { flex: none; display: flex; align-items: center; gap: 0; min-height: 30px; padding: 0 12px; background: var(--ink1); border-top: 1px solid var(--ink4); font-size: 11px; color: var(--fg2); white-space: nowrap; }
+.jv-foot > span { padding: 0 14px; border-left: 1px solid var(--ink4); }
+.jv-foot > span:first-child { padding-left: 0; border-left: 0; }
+.jv-foot .jv-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; padding-right: 0; }
+.jv-foot b { color: var(--fg); font-weight: 700; }
+
+/* 结束任务：先确认 */
+.jpop { position: fixed; z-index: 120; width: 300px; padding: 14px 16px 14px; background: var(--ink1); color: var(--fg); box-shadow: 0 0 0 1px var(--ink5), inset 0 3px 0 var(--warn), 0 14px 34px rgba(0, 0, 0, .55); animation: tau-fade var(--t-fast) var(--ease-in); }
+.jpop h4 { margin: 0 0 6px; font-size: 15px; font-weight: 900; }
+.jpop p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.6; color: var(--fg2); }
+.jpop-r { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ============================================================
+   4. 详情栏的“任务”页
+   ============================================================ */
+.jcard { position: relative; cursor: pointer; transition: background-color var(--t-fast) var(--ease-in); }
+.jcard:hover { background: var(--ink4); }
+.jcard.watching { box-shadow: inset 0 0 0 1px var(--acc); }
+.jcard.watching .bgbar { width: 8px; }
+.jcard .jc-no { font-size: 32px; font-weight: 800; line-height: .8; color: var(--fg); margin-right: 2px; }
+.jcard.run .jc-no { color: var(--acc-t); }
+.jcard .bg-h { align-items: flex-end; gap: 10px; padding-top: 11px; }
+.jcard .bgtag.line { background: transparent; box-shadow: inset 0 0 0 1px var(--acc); color: var(--acc-t); }
+.jcard.bad .bgtag.line { box-shadow: inset 0 0 0 1px var(--warn); color: var(--warn-t); }
+.jcard .jc-time { margin-left: auto; font-size: 11.5px; color: var(--fg2); white-space: nowrap; }
+.jcard .jc-cmd { margin: 8px 12px 0 16px; font-size: 12px; color: var(--fg); }
+.jcard .jc-state { margin: 4px 12px 0 16px; font-size: 11.5px; line-height: 1.5; color: var(--fg2); }
+.jcard .bg-pre { max-height: none; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.jcard canvas.tape { margin: 8px 0 0 0; height: 18px; }
+.jcard.ok .bgtag.line { background: transparent; box-shadow: inset 0 0 0 1px var(--fg3); color: var(--fg2); }
+.jcard .bg-f { padding-top: 7px; gap: 4px 14px; }
+.jcard .bg-f .link { color: var(--fg); min-height: 24px; }
+.jcard .bg-f .link.k { color: var(--warn-t); }
+.jcard .bg-f .sp { flex: 1; }
+.jcard .bg-file { flex: none; text-align: right; }
+.jlist { display: flex; flex-direction: column; gap: 8px; }
+
+/* ============================================================
+   5. 通知卡片（不是“你”的信）
+   ============================================================ */
+.card.nt { position: relative; max-width: 760px; align-self: flex-start; width: 100%; }
+.nt::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 4px; background: var(--fg3); }
+.nt.bad::before { background: var(--warn); }
+.nt .lh { padding-left: 18px; }
+.nt .lh .label { color: var(--fg2); font-size: 10px; }
+.nt-b { position: relative; padding: 10px 16px 12px 18px; display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
+.nt-ghost { position: absolute; z-index: 0; right: 22px; top: -4px; font-size: 92px; font-weight: 900; line-height: .9; color: transparent; -webkit-text-stroke: 1.5px rgb(var(--k) / .13); pointer-events: none; user-select: none; }
+.nt-b > :not(.nt-ghost) { position: relative; z-index: 1; }
+.nt-h { color: var(--tx); font-size: 19px; line-height: 1.25; font-weight: 900; letter-spacing: .01em; }
+.nt-cmd { font-size: 12.5px; color: var(--tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-cmd::before { content: "$ "; color: var(--tx); font-weight: 700; }
+.nt-tail { background: rgb(var(--k) / .055); box-shadow: inset 2px 0 0 rgb(var(--k) / .38); font-size: var(--fs-sm); color: var(--tx); }
+.nt-tail summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-weight: 700; cursor: pointer; user-select: none; }
+.nt-tail summary::-webkit-details-marker { display: none; }
+.nt-tail summary::before { content: ""; width: 5px; height: 5px; flex: none; background: currentColor; opacity: .65; }
+.nt-tail summary:hover { color: var(--tx); }
+.nt-tail pre { margin: 0; padding: 6px 12px 9px; background: var(--ink0); color: var(--fg); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.nt-tail[open] summary { border-bottom: 1px dashed var(--line-l); }
+.nt-a { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.card.nt { animation: tau-rise var(--t-slow) var(--ease-in); }
+
+/* 窄屏 */
+@media (max-width: 1179px) {
+  .jv-head { grid-template-columns: auto minmax(0, 1fr); }
+  .jv-state { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
+}
+@container jdock (max-width: 640px) {
+  .jd-grid { grid-template-columns: 112px minmax(0, 1fr); }
+  .jd-sub { display: none; }
+  .jbay { min-width: 218px; }
+}
+@container jdock (min-width: 1200px) {
+  .jd-grid { grid-template-columns: 236px minmax(0, 1fr); }
+}
+@media (max-width: 1179px) {
+  .jv-no .num { font-size: 72px; }
+  .jv-map { width: 76px; }
+  .jv-map-h .label { display: none; }
+  .jv-map-h { justify-content: flex-end; }
+}
+
+/* 杂项 */
+[hidden] { display: none !important; }
+.jb-face .sq { width: 17px; height: 17px; background: currentColor; display: block; }
+.jump { gap: 6px; }
+.jv .jump .mono { color: var(--fg2); font-weight: 400; }
