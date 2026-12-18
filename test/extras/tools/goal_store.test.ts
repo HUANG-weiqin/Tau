@@ -415,3 +415,28 @@ describe("挂进会话", () => {
 test("目录在家目录的 .tau/extras/goal 下", () => {
   assert.equal(goalDir(), path.join(home, ".tau", "extras", "goal"));
 });
+
+describe("告诉过父进程的记号和可选的目录", () => {
+  test("end.reported 读得回来；不是 true 就当坏文件", async () => {
+    const id = newId();
+    const end = { kind: "done" as const, reason: "好", at: 5 };
+    await updateGoal(id, () => goal({ status: "ended", end: { ...end, reported: true } }));
+    assert.equal(readGoal(id)?.end?.reported, true);
+    await updateGoal(id, () => goal({ status: "ended", end }));
+    assert.equal("reported" in (readGoal(id)?.end ?? {}), false);
+    writeFileSync(goalJsonPath(id), JSON.stringify({ ...goal({ status: "ended" }), end: { ...end, reported: false } }));
+    assert.equal(readGoal(id), null);
+  });
+
+  test("dir 参数：读写和 md 都落在给的目录，不碰默认目录", async () => {
+    const id = newId();
+    const other = join(dir, "other-goals");
+    await updateGoal(id, () => goal(), other);
+    assert.ok(existsSync(goalJsonPath(id, other)) && existsSync(goalMdPath(id, other)));
+    assert.equal(existsSync(goalJsonPath(id)), false);
+    assert.equal(readGoal(id), null);
+    assert.equal(readGoal(id, other)?.text, "把测试跑通");
+    assert.equal(await updateGoal(id, () => null, other), null);
+    assert.equal(existsSync(goalJsonPath(id, other)), false);
+  });
+});

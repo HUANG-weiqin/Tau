@@ -27,7 +27,7 @@ export interface Goal {
   by?: "user" | "model";
   at?: number;
   status?: "run" | "ended";
-  end?: { kind: EndKind; reason: string; at: number };
+  end?: { kind: EndKind; reason: string; at: number; reported?: true };
   cleared?: true;
   steps: Step[];
   resumes: { at: number; idle: number }[];
@@ -106,9 +106,10 @@ function checkId(pid: string): string {
 
 /** 目标目录。每次现算，测试改家目录能指到临时目录。 */
 export const goalDir = (): string => extrasDir("goal");
-export const goalJsonPath = (pid: string): string => path.join(goalDir(), `${checkId(pid)}.json`);
-export const goalMdPath = (pid: string): string => path.join(goalDir(), `${checkId(pid)}.md`);
-const lockPath = (pid: string): string => path.join(goalDir(), `${checkId(pid)}.lock`);
+// 下面的函数都带一个可选的 `dir`：桥跟着自己的 `home` 选项走（`<home>/extras/goal`），测试传临时目录。不传就是 `goalDir()`。
+export const goalJsonPath = (pid: string, dir: string = goalDir()): string => path.join(dir, `${checkId(pid)}.json`);
+export const goalMdPath = (pid: string, dir: string = goalDir()): string => path.join(dir, `${checkId(pid)}.md`);
+const lockPath = (pid: string, dir: string): string => path.join(dir, `${checkId(pid)}.lock`);
 
 // ---------- 读 ----------
 
@@ -151,14 +152,15 @@ function parse(v: unknown): Goal | null {
   if (v.end !== undefined) {
     const e = v.end;
     if (!isObj(e) || typeof e.kind !== "string" || !KINDS.has(e.kind) || typeof e.reason !== "string" || !isNum(e.at)) return null;
-    g.end = { kind: e.kind as EndKind, reason: e.reason, at: e.at };
+    if (e.reported !== undefined && e.reported !== true) return null;
+    g.end = { kind: e.kind as EndKind, reason: e.reason, at: e.at, ...(e.reported === true ? { reported: true as const } : {}) };
   }
   return g;
 }
 
 /** 读 json。没有、坏了、形状不对都返回 null，不抛。 */
-export function readGoal(pid: string): Goal | null {
-  const file = goalJsonPath(pid);
+export function readGoal(pid: string, dir: string = goalDir()): Goal | null {
+  const file = goalJsonPath(pid, dir);
   try {
     return parse(JSON.parse(readFileSync(file, "utf8")));
   } catch {
@@ -252,18 +254,18 @@ async function takeLock(file: string): Promise<void> {
  * 带锁的读改写。`fn` 拿到现在的值（没有或坏了是 null），返回新值；返回 null 就删掉 json 和 md。
  * 写 json，再生成 md，最后放锁。返回 `fn` 给的新值。
  */
-export async function updateGoal(pid: string, fn: (cur: Goal | null) => Goal | null): Promise<Goal | null> {
-  const lock = lockPath(pid);
-  mkdirSync(goalDir(), { recursive: true });
+export async function updateGoal(pid: string, fn: (cur: Goal | null) => Goal | null, dir: string = goalDir()): Promise<Goal | null> {
+  const lock = lockPath(pid, dir);
+  mkdirSync(dir, { recursive: true });
   await takeLock(lock);
   try {
-    const next = fn(readGoal(pid));
+    const next = fn(readGoal(pid, dir));
     if (next === null) {
-      rmSync(goalJsonPath(pid), { force: true });
-      rmSync(goalMdPath(pid), { force: true });
+      rmSync(goalJsonPath(pid, dir), { force: true });
+      rmSync(goalMdPath(pid, dir), { force: true });
     } else {
-      writeAtomic(goalJsonPath(pid), `${JSON.stringify(next, null, 2)}\n`);
-      writeAtomic(goalMdPath(pid), renderGoalMd(next, goalJsonPath(pid)));
+      writeAtomic(goalJsonPath(pid, dir), `${JSON.stringify(next, null, 2)}\n`);
+      writeAtomic(goalMdPath(pid, dir), renderGoalMd(next, goalJsonPath(pid, dir)));
     }
     return next;
   } finally {
@@ -333,10 +335,10 @@ export async function detachGoal(pipe: string, pid: string, mdPath: string): Pro
 }
 
 /** 拿掉 `context` 里在目标目录下、但不是这个进程的目标文件（`fork` 带来的）。 */
-export async function detachForeign(pipe: string, pid: string): Promise<AttachResult> {
+export async function detachForeign(pipe: string, pid: string, goals: string = goalDir()): Promise<AttachResult> {
   const cur = await readContext(pipe, pid);
-  const dir = normKey(goalDir());
-  const mine = normKey(goalMdPath(pid));
+  const dir = normKey(goals);
+  const mine = normKey(goalMdPath(pid, goals));
   const foreign = (p: string): boolean => {
     const k = normKey(p);
     return k !== mine && path.win32.dirname(k) === dir && k.endsWith(".md");
@@ -344,4 +346,40 @@ export async function detachForeign(pipe: string, pid: string): Promise<AttachRe
   const next = cur.filter((p) => !foreign(p));
   if (next.length === cur.length) return { changed: false, pending: false };
   return { changed: true, pending: await writeContext(pipe, pid, next) };
+}
+
+// ---------- 告诉父进程 ----------
+
+/**
+ * 目标结束了、`end.reported` 还没有：`inspect` 读 `parent`，有就以 `pid` 的名义寄 `endLetter` 给它，拿到回执再记 `reported`。没有父进程、或服务回了 error（父进程不在了）也直接记；连不上服务不记，下次再试。
+ * 先寄后记：崩溃在两步之间会多寄一封。谁结束目标谁调；模型调 `goal_end` 时由桥在那一轮结束时调。返回有没有处理。
+ */
+export async function reportEnd(pipe: string, pid: string, dir: string = goalDir()): Promise<boolean> {
+  const g = readGoal(pid, dir);
+  if (g === null || g.status !== "ended" || g.end === undefined || g.end.reported === true) return false;
+  const { kind, reason, at } = g.end;
+  let parent: string | undefined;
+  let error: string | undefined;
+  const done = await talk(pipe, { op: "inspect", process: pid }, (r) => {
+    if (r.type === "error") error = String(r.message);
+    else if (r.type === "process") parent = typeof r.process?.parent === "string" ? r.process.parent : undefined;
+    return r.type === "inspected" || r.type === "error";
+  });
+  if (error !== undefined) throw new Error(error);
+  // 服务先关了连接：没读完，不能当成没有父进程。
+  if (!done) throw new Error("读进程记录被中断");
+  if (parent !== undefined) {
+    let failed: string | undefined;
+    let got = false;
+    await talk(pipe, { op: "send", process: parent, text: endLetter(kind, reason), from: pid }, (r) => {
+      if (r.type === "error") failed = String(r.message);
+      if (r.type === "receipt") got = true;
+      return r.type === "receipt" || r.type === "error";
+    });
+    // 服务回了 error（父进程已被删之类）：重试没用，照常记。连不上服务由 `talk` 抛 ConnectError，不记，下次再试。
+    if (failed === undefined && !got) throw new Error("没有拿到回执");
+  }
+  // 这次结束已经被人重设或收起了：不记。
+  await updateGoal(pid, (cur) => (cur !== null && cur.end !== undefined && cur.end.at === at && cur.end.reported !== true ? { ...cur, end: { ...cur.end, reported: true } } : cur), dir);
+  return true;
 }

@@ -305,7 +305,8 @@ async function setupService(t: TestContext, fauxOptions: RegisterFauxProviderOpt
     open.add(s);
     s.on("close", () => open.delete(s));
   });
-  const bridge = await createBridge({ port: 0, home, pipe });
+  // 这里数服务上开着的连接：续跑循环的订阅会算进去，关掉。
+  const bridge = await createBridge({ port: 0, home, pipe, goalLoop: false });
   t.after(async () => {
     await bridge.close();
     for (const s of open) s.destroy();

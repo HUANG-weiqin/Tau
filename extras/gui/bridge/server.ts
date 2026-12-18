@@ -14,6 +14,7 @@ import type { PickFolder } from "./pick.ts";
 import { fileCredentials } from "../../auth/store.ts";
 import { clearKey, setKey } from "./keys.ts";
 import { accountModels, buildCatalog, overlayCatalog, readKeys } from "./models.ts";
+import { startGoalLoop } from "./goal.ts";
 import { createModelRefresher } from "./refresh.ts";
 import { refreshCodex } from "../../models/codex.ts";
 import { readLastSuccess, refreshCopilot } from "../../models/copilot.ts";
@@ -65,6 +66,8 @@ export interface BridgeOptions {
   codexRefresh?: () => Promise<RefreshResult>;
   /** MCP 中转的管道。默认 TAU_MCP_PIPE，再默认 \\.\pipe\tau-mcp。桥只查它，不拉起。 */
   mcpPipe?: string;
+  /** 目标的续跑循环（D123）。默认开；测试里不想连服务的关掉。 */
+  goalLoop?: boolean;
 }
 
 export interface Bridge {
@@ -314,14 +317,17 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...extraHosts.flatMap((h) => [`https://${h}`, `http://${h}`])]);
 
   for (const r of refreshers) r.start();
+  const goals = opts.goalLoop === false ? null : startGoalLoop({ pipe, dir: path.join(home, "extras", "goal") });
   return {
     port,
     server,
     csp,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await goals?.stop();
+      await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }
