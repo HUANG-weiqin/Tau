@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tau · 目标和清单（界面实样）</title>
+<meta name="theme-color" content="#0C0D0C">
+<!-- 字体：和 web/index.html 同三套，从 extras/node_modules 相对引用 -->
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/archivo/wdth.css">
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/jetbrains-mono/index.css">
+<link rel="stylesheet" href="../../../../extras/node_modules/@fontsource-variable/noto-sans-sc/index.css">
+<!-- 真样式。web/styles.css 里是 @import url("/web/css/…") 绝对路径，双击 file:// 打开会找不到，
+     所以这里按它的顺序逐个链接真的 css（只列实样用得到的几份）。 -->
+<link rel="stylesheet" href="../../../../extras/gui/web/css/base.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/rail.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/list.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/main.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/dock.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/inspector.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/markdown.css">
+<link rel="stylesheet" href="../../../../extras/gui/web/css/ruler.css">
+<!-- 新东西 -->
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div id="app">
+<div class="shell">
+
+  <!-- ============ 项目窄条（简化） ============ -->
+  <nav class="rail" aria-label="项目">
+    <span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(transparent 55%, rgba(0,0,0,.65) 100%)"></span>
+    <span class="rail-logo" aria-hidden="true">
+      <span aria-hidden="true" class="tx tx-dots-y" style="--m:linear-gradient(135deg, rgba(0,0,0,.5) 0%, transparent 75%)"></span>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--on-fill)" stroke-width="2.6" stroke-linecap="square"><path d="M5 8h14"/><path d="M12 8v8.5a3 3 0 0 0 3 3h1.5"/></svg>
+    </span>
+    <div class="rail-scroll">
+      <button type="button" class="tile pinned" aria-current="true" aria-label="tau，项目 01">
+        <span class="tile-shell"><span class="tile-face"><span class="tile-bar" aria-hidden="true"></span><span class="num tile-n">01</span><span class="tile-s">tau</span></span></span>
+        <span class="badge" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="tile pinned" aria-label="notes，项目 02">
+        <span class="tile-shell"><span class="tile-face"><span class="num tile-n">02</span><span class="tile-s">notes</span></span></span>
+      </button>
+      <span class="rail-sep" aria-hidden="true"></span>
+      <div class="rail-ops">
+        <button type="button" class="rail-op all"><span class="rail-op-l">全部 <span class="mono">4</span></span></button>
+        <button type="button" class="rail-op plus"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+      </div>
+    </div>
+    <div class="rail-base">
+      <button type="button" class="chief-btn" aria-label="总管">
+        <span class="tile-shell"><span class="tile-face"><span class="chief-dia" aria-hidden="true"></span><span class="chief-l">总管</span></span></span>
+      </button>
+      <div class="rail-run" role="status">
+        <span class="rail-run-h"><span>在跑</span><i class="on pulse" aria-hidden="true"></i></span>
+        <span class="rail-run-v"><span class="num rail-run-n acc-fg">01</span><span class="rail-run-u">进程</span></span>
+      </div>
+    </div>
+  </nav>
+
+  <div class="shell-body">
+
+    <!-- ============ 进程栏（简化）。有目标的进程，行末多一个目标记号 .gm ============ -->
+    <section class="plist" aria-label="tau 的进程">
+      <span aria-hidden="true" class="tx tx-dots-d" style="--m:linear-gradient(#000 0, transparent 230px)"></span>
+      <span aria-hidden="true" class="tx tx-grid-d" style="--m:linear-gradient(transparent 60%, #000 100%)"></span>
+      <div class="plist-top">
+        <button type="button" class="phead" aria-label="聚焦项目：tau">
+          <span class="num phead-n">01</span>
+          <span class="phead-t"><span class="phead-name ell">tau</span><span class="kicker dim ell">E:\tau</span></span>
+        </button>
+        <div class="chips" role="group" aria-label="按状态筛选">
+          <button type="button" class="chip all" aria-pressed="true"><span class="chip-l">全部</span><span class="chip-n mono">4</span></button>
+          <button type="button" class="chip running" aria-pressed="false"><span class="chip-l">在跑</span><span class="chip-n mono" id="pl-run-n">1</span></button>
+          <button type="button" class="chip error" aria-pressed="false"><span class="chip-l">出错</span><span class="chip-n mono">0</span></button>
+        </div>
+      </div>
+      <div class="plist-body">
+        <div class="plist-scroll">
+          <div class="ghead"><span style="font-size:12px;font-weight:900">常驻团队</span><span class="label dim">TEAM</span><span class="sep"></span><span class="mono dim" style="font-size:11px">02</span></div>
+          <div class="tgroup">
+            <button type="button" class="row team" data-st="running" aria-current="true" id="pl-row">
+              <span class="rbar" aria-hidden="true"></span>
+              <span class="num rn">01</span>
+              <span class="rmain">
+                <span class="rname"><b>内核</b><span class="mono dim ell">engineer</span></span>
+                <span class="rsub ell" id="pl-sub">在写</span>
+              </span>
+              <span class="rend">
+                <span class="rend1"><span class="gm" id="pl-gm" hidden></span><span class="lamp" id="pl-lamp"><i></i><i class="on run"></i><i></i></span></span>
+                <span class="mono dim" style="font-size:11px">31%</span>
+              </span>
+            </button>
+          </div>
+          <div class="tgroup">
+            <button type="button" class="row team" data-st="idle">
+              <span class="num rn">02</span>
+              <span class="rmain">
+                <span class="rname"><b>文档</b><span class="mono dim ell">writer</span></span>
+                <span class="rsub ell">空闲 · 目标已完成 · 1 小时</span>
+              </span>
+              <span class="rend"><span class="rend1"><span class="gm done" title="目标已完成"><span class="gm-c"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i></span><b>4/4</b></span><span class="lamp idle"><i class="on"></i><i></i><i></i></span></span><span class="mono dim" style="font-size:11px">18%</span></span>
+            </button>
+          </div>
+          <div class="ghead"><span style="font-size:12px;font-weight:900">临时</span><span class="label dim">TEMP</span><span class="sep"></span><span class="mono dim" style="font-size:11px">02</span></div>
+          <button type="button" class="row temp idle" data-st="idle">
+            <span class="glyph idle" aria-hidden="true"></span>
+            <span class="rmain"><span class="ttitle ell">查依赖版本冲突</span><span class="tmeta"><span class="mono">e12</span><span class="arrow" aria-hidden="true">←</span><span class="ell">内核</span></span></span>
+            <span class="rend"><span class="ended">正常结束</span><span class="mono dim tt">20 分钟前</span></span>
+          </button>
+          <button type="button" class="row temp idle" data-st="idle">
+            <span class="glyph idle" aria-hidden="true"></span>
+            <span class="rmain"><span class="ttitle ell">整理 D116 的测试名</span><span class="tmeta"><span class="mono">e8</span><span class="arrow" aria-hidden="true">←</span><span class="ell">你开的</span></span></span>
+            <span class="rend"><span class="ended">正常结束</span><span class="mono dim tt">2 小时前</span></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 主区 ============ -->
+    <main class="main" aria-label="主区">
+
+      <!-- 铭牌（真结构，假数据）。目标在的时候，阶段旁边多一格“目标” -->
+      <section class="plate-wrap" aria-label="当前聚焦的进程">
+        <span aria-hidden="true" class="tx tx-grid-d2"></span>
+        <div class="plate">
+          <span aria-hidden="true" class="tx tx-dots-y" style="--m:linear-gradient(100deg, transparent 50%, #000 96%)"></span>
+          <div style="position:relative">
+            <div class="plate-top"><span class="tag">当前聚焦</span><span class="mono" style="font-size:11px">tau / e7</span></div>
+            <div class="plate-name"><h1>内核</h1><span class="plate-id">engineer · deepseek-v4.1-flash</span></div>
+            <dl class="plate-tags" id="pl-tags">
+              <div><dt>阶段</dt><dd id="pt-phase">在写</dd></div>
+              <div><dt id="pt-dur-k">已等</dt><dd class="mono" id="pt-dur">0:04</dd></div>
+              <div id="pt-goal" hidden><dt>目标</dt><dd class="mono" id="pt-goal-v">0/0</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="plate-r">
+          <span class="slash xl-only" aria-hidden="true"></span>
+          <div class="ctx">
+            <div class="ctx-l"><b>第 2 段</b><span>上下文已用</span></div>
+            <div class="ctx-n"><span class="num ctx-big">31</span><span class="num ctx-pc">%</span></div>
+            <div class="ctx-ruler">
+              <span class="ctx-mk" style="left:80%"><span>自动换段</span></span>
+              <div class="ctx-bar"><span class="f"></span><span class="f"></span><span class="f"></span><span class="p"></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <span class="ctx-tick" style="left:80%"></span>
+            </div>
+            <div class="mono ctx-m">这一段 24 条消息</div>
+          </div>
+          <div class="plate-act">
+            <div class="plate-act-row">
+              <button type="button" class="pill sm" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt">分叉</span><span class="chip gray"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"><path d="M6 3v18"/><path d="M6 14h5a7 7 0 0 0 7-7V3"/></svg></span></span></span></button>
+              <button type="button" class="pill sm" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt">换段</span><span class="chip gray"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square"><path d="M7 3v10h12"/><path d="M15 9l4 4-4 4"/></svg></span></span></span></button>
+            </div>
+            <div class="plate-act-row">
+              <button type="button" class="pill sm" id="btn-stop"><span class="pill-shell"><span class="pill-face"><span class="pill-txt">停止</span><span class="chip red"><span style="width:9px;height:9px;background:currentColor;display:block"></span></span></span></span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 目标条：铭牌下面，目标在就一直在。你的话在左，它的步骤在右 ============ -->
+      <section class="gbar" id="gbar" data-st="none" aria-label="目标" hidden>
+        <div class="gb-in">
+          <div class="gb-side">
+            <span aria-hidden="true" class="tx tx-hatch-d gb-hatch"></span>
+            <div class="dk-lbl"><span class="gb-k" id="gb-k">GOAL</span><span class="dk-tick" aria-hidden="true"></span><span class="mono gb-rs" id="gb-rs">续跑 00</span></div>
+            <div class="gb-st"><i class="gb-lamp" aria-hidden="true"></i><b id="gb-st">进行中</b></div>
+            <div class="mono gb-meta" id="gb-meta">已 0:00 · 你 14:02 设的</div>
+          </div>
+          <div class="gb-main">
+            <button type="button" class="gb-text" id="gb-text" aria-expanded="false" title="点开看全文"></button>
+            <div class="gb-now" id="gb-now"></div>
+          </div>
+          <div class="gb-track">
+            <div class="gb-n"><span class="num gb-big" id="gb-big">0</span><span class="num gb-of" id="gb-of">/0</span><span class="gb-nl">步</span></div>
+            <div class="gb-cells" id="gb-cells" role="img" aria-label="步骤"></div>
+            <div class="gb-keys" id="gb-keys"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 消息流 -->
+      <div class="stage">
+        <span aria-hidden="true" class="tx tx-grid-l" style="--m:radial-gradient(ellipse 85% 80% at 90% 90%, #000 0%, transparent 72%)"></span>
+        <span class="bignum wide-only" aria-hidden="true">02</span>
+        <span class="vlabel wide-only" aria-hidden="true" id="vlabel">PROC e7 / SEG 02 / GOAL ON</span>
+        <span class="cross wide-only" style="left:116px;top:10px"></span><span class="cross" style="right:10px;bottom:10px"></span>
+        <div class="scroll" id="scroll" tabindex="0">
+          <div class="stream" id="stream"></div>
+        </div>
+        <button type="button" class="jump" id="jump" hidden>有新消息</button>
+      </div>
+
+      <!-- 写信框（真结构，假数据）。左块多一个拨档：寄信 / 目标 -->
+      <form class="dock k-run" id="dock" aria-label="写信给 内核" onsubmit="return false">
+        <div class="dk-edge" aria-hidden="true"></div>
+        <div class="dk-grid">
+          <div class="dk-side">
+            <span aria-hidden="true" class="tx tx-dots-d" style="--m:linear-gradient(180deg, transparent 20%, #000 100%)"></span>
+            <div class="dk-lbl"><span class="dk-letter" id="dk-letter">LETTER</span><span class="dk-tick" aria-hidden="true"></span></div>
+            <label for="compose-input" class="dk-who"><span class="dk-to" id="dk-to">写信给</span><span class="dk-name">内核</span></label>
+            <div class="chips gk" role="group" aria-label="这一封是信还是目标">
+              <button type="button" class="chip" id="mode-letter" aria-pressed="true"><span class="chip-l">寄信</span></button>
+              <button type="button" class="chip" id="mode-goal" aria-pressed="false"><span class="chip-l" id="mode-goal-l">设目标</span></button>
+            </div>
+            <div class="dk-st">
+              <span class="lamp" aria-hidden="true" id="dk-lamp"><i></i><i class="on run"></i><i></i></span>
+              <b id="dk-stb">在写</b>
+              <span class="mono" id="dk-dur">0:04</span>
+            </div>
+          </div>
+          <div class="dk-well" id="dk-well">
+            <span class="dk-br g" aria-hidden="true"></span><span class="dk-br y" aria-hidden="true"></span>
+            <span aria-hidden="true" class="tx tx-grid-d" style="--m:radial-gradient(ellipse 90% 120% at 100% 100%, #000 0%, transparent 75%)"></span>
+            <div class="dk-pre gpre" id="dk-pre" hidden><span class="tag acc">它需要你</span><p id="dk-pre-p"></p></div>
+            <textarea id="compose-input" rows="2" class="dk-in" placeholder="写给 内核…"></textarea>
+            <div class="dk-row">
+              <div class="dk-fate" role="status"><span class="dk-tok" id="dk-tok">00</span><span class="dk-tcap" id="dk-tcap">封在排队</span><p id="dk-fate-p">排进队，下个安全点并进这一轮</p></div>
+              <div class="dk-hints" aria-hidden="true"><span><kbd>Enter</kbd>寄出</span><span><kbd>Alt</kbd><kbd>G</kbd>设目标</span></div>
+              <button type="submit" class="pill dk-go bare" id="dk-go" disabled><span class="pill-shell"><span class="pill-face"><span class="pill-txt" id="dk-go-t">寄出</span></span></span></button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <!-- ============ 详情栏：目标页 ============ -->
+    <aside class="inspector" aria-label="详情">
+      <div class="insp-col">
+        <span aria-hidden="true" class="tx tx-grid-d" style="--m:linear-gradient(transparent 35%, #000 100%)"></span>
+        <div class="insp-head"><span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(90deg, transparent 35%, #000 100%)"></span><h2>目标</h2><span class="label dim">GOAL</span><span class="mono ell insp-sub">e7</span></div>
+        <div role="tabpanel" aria-label="目标" class="insp-body" id="insp-body"></div>
+      </div>
+      <div role="tablist" aria-orientation="vertical" aria-label="详情的选项卡" class="insp-tabs">
+        <span aria-hidden="true" class="tx tx-hatch-d" style="--m:linear-gradient(transparent 55%, #000 100%)"></span>
+        <button type="button" role="tab" class="itab" aria-selected="false" title="实样里没有这一页"><span class="mono itab-n">01</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M4 4h7v7H4z"/><path d="M13 4h7v7h-7z"/><path d="M4 13h7v7H4z"/><path d="M13 13h7v7h-7z"/></svg><span class="itab-t">概况</span></button>
+        <button type="button" role="tab" class="itab" aria-selected="true"><span class="mono itab-n">02</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 12h.01"/></svg><span class="itab-t">目标</span><span class="itab-c" id="tab-c" hidden><span id="tab-n">0/0</span></span></button>
+        <button type="button" role="tab" class="itab" aria-selected="false" title="实样里没有这一页"><span class="mono itab-n">03</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8v8"/><path d="M18 10.5c0 4.5-6 4-12 6"/></svg><span class="itab-t">改动</span><span class="itab-c">5</span></button>
+        <button type="button" role="tab" class="itab" aria-selected="false" title="实样里没有这一页"><span class="mono itab-n">04</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M3 5h18v14H3z"/><path d="M7 9.5l3 2.5-3 2.5"/><path d="M12.5 15H17"/></svg><span class="itab-t">任务</span></button>
+        <span class="label itab-foot" aria-hidden="true">INSPECTOR / 02</span>
+      </div>
+    </aside>
+  </div>
+</div>
+</div>
+
+<!-- 目标结束时的通知。真界面用浏览器的系统通知，实样里画成右上角的一张卡 -->
+<div class="gnote" id="gnote" role="status" hidden></div>
+
+<!-- 实样的小控制条：直接跳到某个状态，或从头演一遍 -->
+<div class="mc" aria-label="实样控制">
+  <span class="mc-k">MOCK</span>
+  <button type="button" data-jump="none">无目标</button>
+  <button type="button" data-jump="run">进行中</button>
+  <button type="button" data-jump="self">它设的</button>
+  <span class="mc-sep"></span>
+  <span class="mc-k" style="letter-spacing:.1em">结束</span>
+  <button type="button" data-jump="done">完成</button>
+  <button type="button" data-jump="blocked">需要你</button>
+  <button type="button" data-jump="stuck">卡住</button>
+  <button type="button" data-jump="error">出错</button>
+  <span class="mc-sep"></span>
+  <button type="button" id="mc-play">从头演</button>
+  <button type="button" id="mc-theme" aria-pressed="false">夜</button>
+</div>
+
+<script src="mock.js"></script>
+</body>
+</html>

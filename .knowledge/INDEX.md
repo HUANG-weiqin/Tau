@@ -29,7 +29,8 @@
 | 改预设的格式和读取规则 | [设计稿第 2 节](../docs/design/mvp.md#2-预设) |
 | v2 为什么这样设计、冻结了什么、每个原语为什么在内核 | [kb-contract.md](kb-contract.md)、[D47](kb-decisions.md#d47-v2-的来由六个缺口和-v1v2-的对照) |
 | 管理运行环境：重启、查库、备份恢复、清理、排错 | [运维入口](kb-ops.md) → [运维步骤](kb-ops-guide.md) |
-| 下一步做什么 | [任务执行清单](../docs/plan/jobs-checklist.md)（进行中，D117：重做后台命令）；[v2 执行清单](../docs/plan/kernel-v2-checklist.md)已完成 |
+| 下一步做什么 | [目标执行清单](../docs/plan/goal-checklist.md)（进行中，D123：目标和步骤清单）；[任务执行清单](../docs/plan/jobs-checklist.md)（D117）；[v2 执行清单](../docs/plan/kernel-v2-checklist.md)已完成 |
+| 目标、步骤清单、自动续跑 | [D123](kb-decisions.md#d123-目标和步骤清单弱模型做到自己结束为止)（为什么、每种结束）、[kb-extras 的目标](kb-extras.md#目标d123)（文件、工具、续跑循环）、[界面设计稿 5.5](../docs/design/gui.md#55-目标) |
 
 ## 每类事实由谁负责
 
@@ -44,6 +45,7 @@
 | [v2 执行清单](../docs/plan/kernel-v2-checklist.md) | v2 的步骤顺序、每步的任务和验收、当前进度 |
 | [界面执行清单](../docs/plan/gui-checklist.md) | 图形界面的步骤顺序、每步的任务和验收、要用户点头的地方、当前进度 |
 | [任务执行清单](../docs/plan/jobs-checklist.md) | D117（命令从出生就是任务）的步骤顺序、每步的任务和验收、要用户点头的地方、牵连清单、当前进度。设计和理由在 [D117](kb-decisions.md#d117-任务命令从出生就是任务内核记住它结果走运行循环回来) |
+| [目标执行清单](../docs/plan/goal-checklist.md) | D123（目标和步骤清单）的步骤顺序、每步的任务和验收、要用户点头的地方、当前进度。设计和理由在 [D123](kb-decisions.md#d123-目标和步骤清单弱模型做到自己结束为止) |
 | [MVP 执行清单](../docs/plan/mvp-checklist.md) | 已完成，留作记录 |
 | [kb-overview.md](kb-overview.md) | 产品边界、运行循环、状态分层、最小心智模型（含模型知道事情的三个入口）、源码入口 |
 | [kb-kernel.md](kb-kernel.md) | 纯函数层的类型（含段里消息的 `tau`、进程的 `since` 和 `next`）、预设的 `options`、换段信、会话配置（`reconfigure` 的 `decide` 规则、换段时采用待换配置、会话快照的比较 `snapshot.ts`）、换段时的旧段简略视图（D103）、快到阈值的提醒（D113）、任务和通知（D117：`Process.jobs`、`jobResult` 和 `jobStop`、`decide` 的 10 条规则、通知的文字）、上下文文件在纯函数层的部分（系统提示词、启动检查）、`start`、`fork`、`decide`、`effectOf`、`buildContext`、`observe` 和投影的字段（含 `self.pending`）、派生值、常量、工具描述、第 5 节的流程、纯函数层不变量 |
@@ -56,7 +58,7 @@
 | [kb-decisions.md](kb-decisions.md) | 决定的理由、核实过的事实、放弃的方案、未确认的默认值；v2 的来由和六个缺口（D47）、核实时对照的文档估算和需求来源（D48）；v2 也不做的三张表（D46） |
 | [kb-piweb-lessons.md](kb-piweb-lessons.md) | Pi Web 的实测问题，以及 tau 对应的规则 |
 | [kb-contract.md](kb-contract.md) | 冻结的内核契约清单、目标和不变量、每个原语为什么在内核、参与启动检查的量、改契约的程序、不算改契约的事、推导测试的做法、风险表 |
-| [kb-extras.md](kb-extras.md) | 上层建筑（`extras/`）放在哪、依赖规则、Pi Web 功能在 v2 上的做法和代价、上层命令行 `tx`（给用户和外部 harness 的主 Agent 用；命令、约定、退出码）、多 Agent 等待、任务（内置 `bash` 的事，上层怎样看、等、结束）、派工隔离的配方（git worktree）、工具库（含[浏览器](kb-extras.md#浏览器)、换段以后查旧段的提示）、技能库（`~/.agents/skills`）、领地（`~/.tau/extras/home/`）、备份脚本和计划任务、认证（登录脚本和凭据库的拷贝）、Copilot 和 Codex 的模型列表（生成模型补充文件）、HTTP 桥的检查 |
+| [kb-extras.md](kb-extras.md) | 上层建筑（`extras/`）放在哪、依赖规则、Pi Web 功能在 v2 上的做法和代价、上层命令行 `tx`（给用户和外部 harness 的主 Agent 用；命令、约定、退出码）、多 Agent 等待、任务（内置 `bash` 的事，上层怎样看、等、结束）、目标（文件、三个工具、续跑循环）、派工隔离的配方（git worktree）、工具库（含[浏览器](kb-extras.md#浏览器)、换段以后查旧段的提示）、技能库（`~/.agents/skills`）、领地（`~/.tau/extras/home/`）、备份脚本和计划任务、认证（登录脚本和凭据库的拷贝）、Copilot 和 Codex 的模型列表（生成模型补充文件）、HTTP 桥的检查 |
 | [kb-extending.md](kb-extending.md) | 扩展的核心原则、取舍顺序（放内核还是上层）、加功能的推导顺序、大致方向 |
 | [kb-ops.md](kb-ops.md) | 主管开段必读的运维规则、哪些操作先问用户 |
 | [kb-ops-guide.md](kb-ops-guide.md) | 运维步骤：服务和桥怎么起、改代码后重启什么、怎么只读查库、备份和恢复的顺序、清理的入口、排错顺序 |
