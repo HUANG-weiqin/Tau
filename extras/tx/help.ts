@@ -28,6 +28,11 @@ export function helpText(root: string): string {
   tx fork [--before n] [--preset p] [--workdir D] [--memory NS|--no-memory] [--id X] <进程>
                                               复制进程，打印新进程的 ID（--before 是段内序号；--preset 是换角色；
                                               --workdir 换工作目录；--memory 换记忆库，--no-memory 卸下记忆）
+  tx goal set <进程> <目标|->                 设目标：弱模型停下会被桥续跑，直到它用 goal_end 结束；换掉已有的目标
+  tx goal show <进程>                         看目标、谁设的、状态（结束了写种类和理由）、步骤清单、续跑几次
+  tx goal end <进程> [理由]                   你来结束目标
+  tx goal resume <进程>                       已结束的目标接着跑
+  tx goal clear <进程>                        收起：从会话里拿掉目标文件（进行中的要先 end）
   tx req [--timeout 秒] <JSON 请求|->         原样发任何线协议请求，每行回复原样写成一行 JSON
 
 什么叫“结束”
@@ -36,6 +41,7 @@ export function helpText(root: string): string {
   上一轮被停止、步数用完或出错的，只记下通知，不唤醒。
   它派出去的子进程跑完会唤醒它再开一轮，那一轮才是真结果。
   所以 tx wait 对“停了但还有任务或子进程”的进程只写状态（还有几个任务、几个子进程），继续等就行。
+  有目标的进程，目标还在进行就没结束（写“目标还在进行，桥会续跑它”；桥没在运行时等到超时）。结果多写一行目标的状态、结束的种类和理由。
   tx result 在这种时候照样打印当前回复，但标准错误写“回复可能还会变”，退出码 4。
 
 退出码

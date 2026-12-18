@@ -1,6 +1,6 @@
 # 目标执行清单（D123）
 
-`updated: 2026-12-18` · **当前：第 3 步做完，开始第 4 步。**
+`updated: 2026-12-18` · **当前：第 4、5 步做完，开始第 6 步（界面）。**
 
 按顺序做。每一步结束时，测试全部通过。为什么这样做只写在 [D123](../../.knowledge/kb-decisions.md#d123-目标和步骤清单弱模型做到自己结束为止)；文件、工具、续跑循环的做法写在 [kb-extras 的目标](../../.knowledge/kb-extras.md#目标d123)；界面写在[界面设计稿 5.5](../design/gui.md#55-目标)。本清单只列任务和验收，不复述设计。
 
@@ -66,15 +66,15 @@
 
 ## 第 4 步：命令行和等待
 
-- [ ] `tx goal set|show|end|resume|clear`，照 [tx 的命令表](../../.knowledge/kb-extras.md#上层的命令行-tx)。`tx help` 加一行。
-- [ ] `tx wait`、`tx result` 和工具库的 `wait`：目标在进行就当没结束；结果多写一行目标的状态和理由。先写测试：目标进行中时 `tx wait` 超时退出码 4，结束后返回 0。
+- [x] `tx goal set|show|end|resume|clear`，照 [tx 的命令表](../../.knowledge/kb-extras.md#上层的命令行-tx)。`tx help` 加一行。
+- [x] `tx wait`、`tx result` 和工具库的 `wait`：目标在进行就当没结束；结果多写一行目标的状态和理由。先写测试：目标进行中时 `tx wait` 超时退出码 4，结束后返回 0。
 
 **验收**：测试全过。
 
 ## 第 5 步：桥的路由
 
-- [ ] `/api/goal/list`、`/api/goal/get`、`/api/goal/set`、`/api/goal/end`、`/api/goal/resume`、`/api/goal/clear`，和 `tx goal` 共用第 1 步的代码。
-- [ ] 写进 [kb-gui 的 POST 接口](../../.knowledge/kb-gui.md#post-接口)。
+- [x] `/api/goal/list`、`/api/goal/get`、`/api/goal/set`、`/api/goal/end`、`/api/goal/resume`、`/api/goal/clear`，和 `tx goal` 共用第 1 步的代码。
+- [x] 写进 [kb-gui 的 POST 接口](../../.knowledge/kb-gui.md#post-接口)。
 
 **验收**：桥的测试全过。
 

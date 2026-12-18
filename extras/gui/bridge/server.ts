@@ -15,6 +15,8 @@ import { fileCredentials } from "../../auth/store.ts";
 import { clearKey, setKey } from "./keys.ts";
 import { accountModels, buildCatalog, overlayCatalog, readKeys } from "./models.ts";
 import { startGoalLoop } from "./goal.ts";
+import { getGoal, goalAction, listGoals } from "./goals.ts";
+import type { GoalAction } from "./goals.ts";
 import { createModelRefresher } from "./refresh.ts";
 import { refreshCodex } from "../../models/codex.ts";
 import { readLastSuccess, refreshCopilot } from "../../models/copilot.ts";
@@ -111,6 +113,7 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   const html = readFileSync(path.join(webDir, "index.html"));
   const csp = buildCsp(importMapHash(html.toString("utf8")));
   const state = createStateStore(home);
+  const goalDirOf = path.join(home, "extras", "goal");
   // 已知的项目目录：预设的工作目录、界面数据里登记的文件夹，和长期 Agent 槽位的工作目录。git 和 MCP 两边都用它。
   const knownDirs = async (): Promise<string[]> => {
     const saved = state.read();
@@ -241,6 +244,15 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
         return json(res, 200, listJobs(home, body));
       case "job/read":
         return json(res, 200, readJob(home, body));
+      case "goal/list":
+        return json(res, 200, listGoals(goalDirOf));
+      case "goal/get":
+        return json(res, 200, getGoal(goalDirOf, body));
+      case "goal/set":
+      case "goal/end":
+      case "goal/resume":
+      case "goal/clear":
+        return json(res, 200, await goalAction(name.slice(5) as GoalAction, pipe, goalDirOf, body));
       case "state": {
         if (body.set !== undefined && !isObject(body.set)) throw new HttpError(400, "set 必须是对象");
         return json(res, 200, { state: body.set === undefined ? state.read() : await state.update(body.set) });
@@ -317,7 +329,7 @@ export async function createBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...extraHosts.flatMap((h) => [`https://${h}`, `http://${h}`])]);
 
   for (const r of refreshers) r.start();
-  const goals = opts.goalLoop === false ? null : startGoalLoop({ pipe, dir: path.join(home, "extras", "goal") });
+  const goals = opts.goalLoop === false ? null : startGoalLoop({ pipe, dir: goalDirOf });
   return {
     port,
     server,

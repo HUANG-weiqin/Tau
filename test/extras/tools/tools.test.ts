@@ -19,6 +19,7 @@ import { createBridge } from "../../../extras/gui/bridge/server.ts";
 import { talk } from "../../../extras/tools/client.ts";
 import { CATALOG, definitionOf } from "../../../extras/tools/catalog.ts";
 import { phaseText } from "../../../extras/tools/wait.ts";
+import { emptyGoal, updateGoal } from "../../../extras/tools/goal_store.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { textOfResult } from "../../plain.ts";
 
@@ -265,6 +266,24 @@ describe("wait", () => {
     const r = await tool("wait", { processes: [a, a] }, "wt");
     assert.match(r.text, /^全部结束。/);
     assert.ok(Date.now() - t < 5_000);
+  });
+
+  test("目标还在进行：这一轮停了也不算结束，超时写明；目标结束以后返回，结果带种类和理由", async () => {
+    const id = await start("好");
+    await untilIdle(id);
+    await updateGoal(id, () => ({ ...emptyGoal(), text: "把测试跑通", by: "user", at: 1, status: "run" }));
+    const t = await tool("wait", { processes: [id], timeout: 1 }, "wt");
+    assert.equal(t.isError, false, t.text);
+    assert.match(t.text, /^等了 1 秒，还没全部结束/);
+    assert.ok(t.text.includes(`- ${id}：这一轮停了，但目标还在进行，桥会续跑它`), t.text);
+    // 一边等，一边由桥（这里是测试）把目标结束：没有阶段变化，靠轮询发现。
+    const pending = tool("wait", { processes: [id], timeout: 30 }, "wt");
+    await sleep(1500);
+    await updateGoal(id, (cur) => ({ ...cur!, status: "ended", end: { kind: "blocked", reason: "要你选方案", at: 2 } }));
+    const r = await pending;
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /^全部结束。/);
+    assert.ok(r.text.includes(`- ${id}：已结束，完成；目标已结束 · 需要你：要你选方案`), r.text);
   });
 
   test("超时不算错误：写明还没结束的和它们的阶段", async () => {

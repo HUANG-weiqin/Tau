@@ -13,6 +13,8 @@ import { sqliteMemory } from "../../src/memory/kv.ts";
 import { serve } from "../../src/server/serve.ts";
 import type { Service } from "../../src/server/serve.ts";
 import { talk } from "../../extras/tools/client.ts";
+import { emptyGoal, readGoal, updateGoal } from "../../extras/tools/goal_store.ts";
+import type { Goal } from "../../extras/tools/goal_store.ts";
 import { png } from "../images.ts";
 import { winPath } from "../../extras/tx/args.ts";
 import { finalOf, jobLines, psLine } from "../../extras/tx/cmds.ts";
@@ -870,5 +872,136 @@ describe("启动脚本 tx", () => {
     const bad = await sh(["start", "--workdir", "/tmp", "t", "x"]);
     assert.equal(bad.code, 2);
     assert.match(bad.err, /cygpath -w/);
+  });
+});
+
+describe("tx goal 和等目标（D123）", () => {
+  const goalOn = (over: Partial<Goal> = {}): Goal => ({ ...emptyGoal(), text: "把测试跑通", by: "user", at: 1000, status: "run", ...over });
+  /** 起一个进程，等它第一轮做完。 */
+  async function doneProc(text = "好"): Promise<string> {
+    const id = await startProc(text);
+    const w = await tx(["wait", id]);
+    assert.equal(w.code, 0, w.err);
+    return id;
+  }
+
+  test("show：没有目标；有目标时写原文、谁设的、状态、步骤、续跑几次", async () => {
+    const id = await doneProc();
+    const none = await tx(["goal", "show", id]);
+    assert.equal(none.code, 0, none.err);
+    assert.equal(none.out, `进程 ${id} 没有目标。\n`);
+    await updateGoal(id, () => goalOn({ steps: [{ text: "读代码", status: "done" }, { text: "改代码", status: "now" }, { text: "跑测试", status: "todo" }], resumes: [{ at: 1, idle: 0 }, { at: 2, idle: 1 }] }));
+    const run = await tx(["goal", "show", id]);
+    assert.equal(run.code, 0, run.err);
+    assert.equal(run.out, `进程 ${id} 的目标：\n把测试跑通\n设定者：用户\n状态：进行中\n步骤（做完 1/3）：\n  [x] 读代码\n  [>] 改代码\n  [ ] 跑测试\n续跑：2 次\n`);
+    await updateGoal(id, (cur) => ({ ...cur!, by: "model", status: "ended", end: { kind: "blocked", reason: "要你选\n方案", at: 5 } }));
+    const ended = await tx(["goal", "show", id]);
+    assert.match(ended.out, /设定者：模型\n状态：已结束 · 需要你\n理由：要你选\n方案\n步骤/);
+    const bad = await tx(["goal", "show"]);
+    assert.equal(bad.code, 2);
+  });
+
+  test("set：设上、挂进待换配置、标准错误说一句；- 从标准输入读；错误：没有进程 1、空正文 2", async () => {
+    const id = await doneProc();
+    const r = await tx(["goal", "set", id, "把", "测试跑通"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, `已给 ${id} 设目标\n`);
+    assert.match(r.err, /目标文件下一次换段才进系统提示词，这一段靠这封信。/);
+    assert.equal(readGoal(id)?.text, "把 测试跑通");
+    assert.equal(readGoal(id)?.by, "user");
+    const piped = await tx(["goal", "set", id, "-"], { input: "﻿多行\n目标\n" });
+    assert.equal(piped.code, 0, piped.err);
+    assert.equal(readGoal(id)?.text, "多行\n目标");
+    const ghost = await tx(["goal", "set", "nope-nope", "目标"]);
+    assert.equal(ghost.code, 1);
+    assert.match(ghost.err, /没有这个进程：nope-nope/);
+    assert.match(ghost.err, /现有的进程/);
+    assert.equal(readGoal("nope-nope"), null);
+    const empty = await tx(["goal", "set", id, "-"], { input: "\n" });
+    assert.equal(empty.code, 2);
+    const long = await tx(["goal", "set", id, "长".repeat(601)]);
+    assert.equal(long.code, 2);
+    assert.match(long.err, /最多 600 个/);
+    const unknown = await tx(["goal", "bogus", id]);
+    assert.equal(unknown.code, 2);
+  });
+
+  test("end：结束进行中的目标，理由可省；错误：没有进行中的目标退出码 1", async () => {
+    const id = await doneProc();
+    await updateGoal(id, () => goalOn());
+    const r = await tx(["goal", "end", id, "不要了", "换做法"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, `已结束 ${id} 的目标\n`);
+    assert.deepEqual({ kind: readGoal(id)?.end?.kind, reason: readGoal(id)?.end?.reason }, { kind: "user", reason: "不要了 换做法" });
+    const again = await tx(["goal", "end", id]);
+    assert.equal(again.code, 1);
+    assert.match(again.err, /已经结束/);
+    const bare = await doneProc();
+    await updateGoal(bare, () => goalOn());
+    assert.equal((await tx(["goal", "end", bare])).code, 0);
+    assert.equal(readGoal(bare)?.end?.reason, "你结束了目标。");
+  });
+
+  test("resume：已结束的接着跑，寄续跑信；错误：还在进行退出码 1", async () => {
+    const id = await doneProc();
+    await updateGoal(id, () => goalOn({ status: "ended", end: { kind: "stuck", reason: "卡了", at: 9 } }));
+    const r = await tx(["goal", "resume", id]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, `${id} 的目标接着跑（续跑 01）\n`);
+    assert.equal(readGoal(id)?.status, "run");
+    assert.equal(readGoal(id)?.resumes.length, 1);
+    const w = await tx(["wait", "--timeout", "3", id]);
+    assert.equal(w.code, 4, "目标又在进行了");
+    assert.match(JSON.stringify(await ask({ op: "history", process: id })), /【目标续跑 01】/);
+    const again = await tx(["goal", "resume", id]);
+    assert.equal(again.code, 1);
+    assert.match(again.err, /还在进行/);
+  });
+
+  test("clear：收起；错误：进行中的先结束，退出码 1", async () => {
+    const id = await doneProc();
+    await updateGoal(id, () => goalOn());
+    const bad = await tx(["goal", "clear", id]);
+    assert.equal(bad.code, 1);
+    assert.match(bad.err, /还在进行，先结束它再收起/);
+    assert.equal((await tx(["goal", "end", id, "好了"])).code, 0);
+    const r = await tx(["goal", "clear", id]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, `已收起 ${id} 的目标\n`);
+    assert.equal(readGoal(id)?.cleared, true);
+  });
+
+  test("tx wait：目标进行中超时退出码 4，写“目标还在进行”；目标结束以后返回 0，写种类和理由", async () => {
+    const id = await doneProc();
+    await updateGoal(id, () => goalOn());
+    const t = await tx(["wait", "--timeout", "2", id]);
+    assert.equal(t.code, 4, t.err);
+    assert.match(t.out, new RegExp(`## ${id}[^\\n]*\\n状态：这一轮停了，目标还在进行，桥会续跑它`));
+    // 一边等，一边由桥（这里是测试）把目标结束：没有阶段变化，靠轮询发现。
+    const pending = tx(["wait", "--timeout", "30", id]);
+    await sleep(1500);
+    await updateGoal(id, (cur) => ({ ...cur!, status: "ended", end: { kind: "blocked", reason: "要你选方案", at: 7 } }));
+    const r = await pending;
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /目标：已结束 · 需要你：要你选方案/);
+    assert.ok(r.ms < 25_000, `${r.ms}`);
+  });
+
+  test("tx result：目标进行中：打印回复，退出码 4；结束以后 0，回复后面多一行目标", async () => {
+    const id = await doneProc("你好");
+    await updateGoal(id, () => goalOn());
+    const run = await tx(["result", id]);
+    assert.equal(run.code, 4);
+    assert.match(run.out, /答：你好/);
+    assert.match(run.err, /回复可能还会变：这一轮停了，目标还在进行，桥会续跑它/);
+    await updateGoal(id, (cur) => ({ ...cur!, status: "ended", end: { kind: "done", reason: "全做完了", at: 7 } }));
+    const r = await tx(["result", id]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /答：你好\n目标：已结束 · 完成：全做完了\n$/);
+  });
+
+  test("tx help 里有 tx goal 的几行", async () => {
+    const r = await tx(["help"]);
+    for (const s of ["tx goal set", "tx goal show", "tx goal end", "tx goal resume", "tx goal clear"]) assert.ok(r.out.includes(s), s);
   });
 });

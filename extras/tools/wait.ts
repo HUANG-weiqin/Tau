@@ -3,6 +3,9 @@
 // 也订阅自己（`TAU_PROCESS`）：自己的阶段是 `awaitingTool` 而且有信排队，就提前返回。信本来就只能在安全点并入，等下去是白等。
 import { talk } from "./client.ts";
 import { dropUnknown, Fail, note, readArgs, run, takeArgs, tauEnv } from "./common.ts";
+import { goalStateLine } from "./goal_ops.ts";
+import { readGoal } from "./goal_store.ts";
+import type { Goal } from "./goal_store.ts";
 import { candidatesFor } from "./procs.ts";
 
 const DEFAULT_SECONDS = 300;
@@ -20,6 +23,21 @@ function endedText(e: unknown): string {
   if (typeof e === "object" && e !== null && "error" in e) return `出错：${String((e as { error: unknown }).error)}`;
   return "结束了";
 }
+
+/** 读目标文件；读不了（没有、坏了、ID 不合法）是 null。 */
+function goalOf(id: string): Goal | null {
+  try {
+    return readGoal(id);
+  } catch {
+    return null;
+  }
+}
+
+/** 目标还在进行：桥会续跑它，这一轮停了不算结束。 */
+const goalRunning = (id: string): boolean => {
+  const g = goalOf(id);
+  return g !== null && g.text !== undefined && g.status === "run";
+};
 
 /** 阶段写成一句话；第二项是它算不算结束。 */
 export function phaseText(phase: any): { text: string; ended: boolean } {
@@ -58,7 +76,7 @@ if (import.meta.main) run(async () => {
   const ctl = new AbortController();
   const finished = () => ids.every((id) => {
     const s = seen.get(id)!;
-    return (s.kind === "phase" && s.ended) || s.kind === "gone";
+    return (s.kind === "phase" && s.ended && !goalRunning(id)) || s.kind === "gone";
   });
   const timer = setTimeout(() => ctl.abort(), seconds * 1000);
   let failure: Error | null = null;
@@ -107,7 +125,12 @@ if (import.meta.main) run(async () => {
       ctl.abort();
     });
   };
+  // 目标在桥里结束没有阶段变化：隔一会儿再看一眼目标文件。
+  const poll = setInterval(() => {
+    if (finished()) ctl.abort();
+  }, 1000);
   await Promise.all([...ids, proc].map(watch));
+  clearInterval(poll);
   clearTimeout(timer);
   clearTimeout(grace);
   if (failure !== null) throw new Fail((failure as Error).message);
@@ -121,13 +144,22 @@ if (import.meta.main) run(async () => {
   const done = finished();
   const allEnded = ids.every((id) => {
     const s = seen.get(id)!;
-    return s.kind === "phase" && s.ended;
+    return s.kind === "phase" && s.ended && !goalRunning(id);
   });
   const hasJobs = [...seen.values()].some((s) => s.kind === "phase" && s.jobs > 0);
   const rows = ids.map((id) => {
     const s = seen.get(id)!;
     const jobs = s.kind === "phase" && s.jobs ? `；还有 ${s.jobs} 个后台任务` : "";
-    return `- ${id}：${s.kind === "wait" ? "还没读到状态" : s.text}${jobs}`;
+    let text = s.kind === "wait" ? "还没读到状态" : s.text;
+    if (s.kind === "phase" && s.ended) {
+      const g = goalOf(id);
+      if (g !== null && g.text !== undefined && g.status === "run") text = "这一轮停了，但目标还在进行，桥会续跑它";
+      else if (g !== null && g.cleared !== true) {
+        const line = goalStateLine(g);
+        if (line !== null) text += `；${line.replace(/^目标：/, "目标")}`;
+      }
+    }
+    return `- ${id}：${text}${jobs}`;
   });
   const ended = hasJobs ? "本轮已结束，但还有后台任务。任务结果不会随这一轮的回信寄来。" : "全部结束。";
   const head = queued !== null && !done

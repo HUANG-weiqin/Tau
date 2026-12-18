@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ConnectError, talk } from "../../tools/client.ts";
+import { currentStep } from "../../tools/goal_ops.ts";
 import { continueLetter, detachForeign, goalDir, readGoal, reportEnd, RESUME_PREFIX, updateGoal } from "../../tools/goal_store.ts";
 import type { EndKind, Goal } from "../../tools/goal_store.ts";
 
@@ -38,13 +39,6 @@ export type Verdict =
   | { do: "needTurn" }
   | { do: "resume"; letter: string; idleRuns: number }
   | { do: "end"; kind: EndKind; reason: string; idleRuns: number };
-
-/** 当前步：`now` 那一步，没有就是第一个 `todo`。 */
-function currentStep(g: Goal): { k: number; text: string } | null {
-  let i = g.steps.findIndex((s) => s.status === "now");
-  if (i < 0) i = g.steps.findIndex((s) => s.status === "todo");
-  return i < 0 ? null : { k: i + 1, text: g.steps[i]!.text };
-}
 
 /** 按 kb-extras 的顺序判一轮：出错（服务重启那两句除外），被停止，任务和子进程，正常结束（步数用完也算）。 */
 export function judgeRound(i: RoundInput): Verdict {

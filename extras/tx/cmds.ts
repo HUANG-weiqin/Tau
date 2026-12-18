@@ -2,7 +2,11 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { ConnectError } from "../tools/client.ts";
 import { extrasDir } from "../tools/common.ts";
+import { clearGoal, endGoalByUser, goalStateLine, GoalError, resumeGoal, setGoalByUser } from "../tools/goal_ops.ts";
+import { KIND_ZH, readGoal } from "../tools/goal_store.ts";
+import type { Goal } from "../tools/goal_store.ts";
 import { listPresets } from "../tools/list_presets.ts";
 import { describe } from "../tools/peek.ts";
 import { presetsDir } from "../tools/presets.ts";
@@ -272,7 +276,31 @@ async function fork(argv: string[], c: Ctx): Promise<number> {
   return 0;
 }
 
+/** 读目标文件；读不了（ID 不合法、没有、坏了）是 null。 */
+function goalOf(id: string): Goal | null {
+  try {
+    return readGoal(id);
+  } catch {
+    return null;
+  }
+}
+
+/** 目标还在进行：桥会续跑它，这一轮停了不算结束。 */
+const goalRunning = (id: string): boolean => {
+  const g = goalOf(id);
+  return g !== null && g.text !== undefined && g.status === "run";
+};
+
+const GOAL_RUNNING_TEXT = "目标还在进行，桥会续跑它";
+
+/** 结果后面多写的一行：目标的状态、结束的种类和理由。没有目标、已收起的不写。 */
+function goalLineOf(id: string): string | null {
+  const g = goalOf(id);
+  return g === null || g.cleared === true ? null : goalStateLine(g);
+}
+
 interface Seen {
+  id: string;
   preset?: string;
   phase?: any;
   gone?: boolean;
@@ -284,8 +312,8 @@ interface Seen {
 
 /** 这一轮停了（带结束原因的 idle），而且没有任务在跑。 */
 const stopped = (s: Seen): boolean => s.phase !== undefined && phaseText(s.phase).ended && s.bg === 0;
-/** 结束：被删了，或者停了、没有任务、也没有子进程在跑。 */
-const finished = (s: Seen): boolean => s.gone === true || (stopped(s) && s.kids === 0);
+/** 结束：被删了，或者停了、没有任务、也没有子进程在跑、目标也不在进行。 */
+const finished = (s: Seen): boolean => s.gone === true || (stopped(s) && s.kids === 0 && !goalRunning(s.id));
 const KIDS_POLL_MS = 1000;
 
 /** 没结束的状态：停了但还有任务或子进程，写清楚，不然写阶段。 */
@@ -293,7 +321,8 @@ function statusOf(s: Seen): string {
   if (s.phase === undefined) return "还没读到";
   const t = phaseText(s.phase);
   const pend = pendingText(s.bg, s.kids ?? 0);
-  if (t.ended && pend !== "") return `这一轮停了，但还有 ${pend}在跑，跑完会唤醒它`;
+  if (t.ended && pend !== "") return `这一轮停了，但还有 ${pend}在跑，跑完会唤醒它${goalRunning(s.id) ? `；${GOAL_RUNNING_TEXT}` : ""}`;
+  if (t.ended && goalRunning(s.id)) return `这一轮停了，${GOAL_RUNNING_TEXT}`;
   if (t.ended) return "这一轮停了，还在确认有没有子进程在跑";
   return t.text;
 }
@@ -304,7 +333,7 @@ async function wait(argv: string[], c: Ctx): Promise<number> {
   if (targets.length === 0) throw usage("tx wait 要至少一个进程 ID：tx wait [--any] [--timeout 秒] <进程>...。");
   const seconds = intOpt(p, "timeout", 1) ?? DEFAULT_WAIT_SECONDS;
   const any = p.flags.has("any");
-  const seen = new Map<string, Seen>(targets.map((id) => [id, { bg: 0 }]));
+  const seen = new Map<string, Seen>(targets.map((id) => [id, { id, bg: 0 }]));
   const unread = (): boolean => targets.some((id) => seen.get(id)!.phase === undefined && seen.get(id)!.gone !== true);
   const enough = (): boolean => (any ? targets.some((id) => finished(seen.get(id)!)) : targets.every((id) => finished(seen.get(id)!)));
   const ctl = new AbortController();
@@ -334,9 +363,10 @@ async function wait(argv: string[], c: Ctx): Promise<number> {
     }).finally(() => asking.delete(id));
   };
   const timer = setTimeout(() => ctl.abort(), seconds * 1000);
-  /** 停了但还有子进程时，子进程结束不一定有信给它：隔一会儿再查。 */
+  /** 停了但还有子进程时，子进程结束不一定有信给它：隔一会儿再查。目标在桥里结束没有阶段变化，也靠这一查发现。 */
   const poll = setInterval(() => {
     for (const id of targets) if (stopped(seen.get(id)!) && (seen.get(id)!.kids ?? 0) > 0) refreshKids(id);
+    check();
   }, KIDS_POLL_MS);
   await Promise.all(targets.map((id) => ask(c.pipe, { op: "watch", process: id }, (r) => {
     const s = seen.get(id)!;
@@ -371,7 +401,8 @@ async function wait(argv: string[], c: Ctx): Promise<number> {
     if (s.gone) return `${head}已被删除`;
     if (!finished(s)) return `${head}\n状态：${statusOf(s)}`;
     const reply = await readSegment(c.pipe, id).then((seg) => finalOf(seg.rows.map((r) => r.message))).catch((e: Error) => `（读不到回复：${e.message}）`);
-    return `${head}${endedLabel(s.phase.ended)}\n${reply === "" ? "（没有回复文字）" : reply}`;
+    const line = goalLineOf(id);
+    return `${head}${endedLabel(s.phase.ended)}\n${reply === "" ? "（没有回复文字）" : reply}${line === null ? "" : `\n${line}`}`;
   }));
   out(`${parts.join("\n\n")}\n`);
   if (satisfied) return 0;
@@ -390,9 +421,16 @@ async function result(argv: string[], c: Ctx): Promise<number> {
   const seg = await readSegment(c.pipe, id);
   const reply = finalOf(seg.rows.map((r) => r.message));
   if (reply !== "") out(`${reply}\n`);
+  const line = goalLineOf(id);
+  if (line !== null) out(`${line}\n`);
   const bg = self.jobs?.length ?? 0;
+  const goalOn = goalRunning(id);
   if (bg > 0 || kids > 0) {
-    err(`回复可能还会变：这一轮停了，但还有 ${pendingText(bg, kids)}在跑，跑完会唤醒它。用 tx wait ${id} 等。\n`);
+    err(`回复可能还会变：这一轮停了，但还有 ${pendingText(bg, kids)}在跑，跑完会唤醒它${goalOn ? `；${GOAL_RUNNING_TEXT}` : ""}。用 tx wait ${id} 等。\n`);
+    return 4;
+  }
+  if (goalOn) {
+    err(`回复可能还会变：这一轮停了，${GOAL_RUNNING_TEXT}。用 tx wait ${id} 等。\n`);
     return 4;
   }
   if (self.phase.ended === "done") return 0;
@@ -446,6 +484,89 @@ async function jobStop(argv: string[], c: Ctx): Promise<number> {
   return 0;
 }
 
+// ---------- 目标（D123） ----------
+
+const GOAL_USAGE = "tx goal 的用法：set <进程> <目标|->、show <进程>、end <进程> [理由]、resume <进程>、clear <进程>。";
+
+/** 把目标操作的失败变成带退出码的 Exit：参数不对是 2，没有进程列候选，连不上是 2，连上以后断了是 3，别的是 1。 */
+async function goalCall<T>(c: Ctx, lost: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof GoalError) {
+      if (e.kind === "bad") throw usage(e.message);
+      if (e.kind === "nope") return withIdHint(c.pipe, new Exit(1, e.message));
+      throw new Exit(1, e.message);
+    }
+    if (e instanceof ConnectError) throw new Exit(2, `${e.message}。先运行 tau serve。`);
+    const m = e instanceof Error ? e.message : String(e);
+    if (/^(连接出错|没有拿到回执|读进程记录被中断)/.test(m)) throw new Exit(3, `${m}。${lost}`);
+    throw new Exit(1, m);
+  }
+}
+
+const STEP_MARK = { done: "x", now: ">", todo: " " } as const;
+
+/** `tx goal show` 的文字。 */
+export function goalText(id: string, g: Goal | null): string {
+  if (g === null || (g.text === undefined && g.steps.length === 0)) return `进程 ${id} 没有目标。`;
+  const lines: string[] = [];
+  if (g.text === undefined) lines.push(`进程 ${id} 没有目标，只有步骤清单。`);
+  else {
+    lines.push(`进程 ${id} 的目标：`, g.text, `设定者：${g.by === "model" ? "模型" : "用户"}`);
+    if (g.status === "ended" && g.end !== undefined) lines.push(`状态：已结束 · ${KIND_ZH[g.end.kind]}`, `理由：${g.end.reason}`);
+    else lines.push("状态：进行中");
+    if (g.cleared === true) lines.push("已收起：目标文件不在会话的上下文文件里。");
+  }
+  if (g.steps.length > 0) {
+    const done = g.steps.filter((s) => s.status === "done").length;
+    lines.push(`步骤（做完 ${done}/${g.steps.length}）：`, ...g.steps.map((s) => `  [${STEP_MARK[s.status]}] ${s.text}`));
+  }
+  if (g.text !== undefined) lines.push(`续跑：${g.resumes.length} 次`);
+  return lines.join("\n");
+}
+
+async function goal(argv: string[], c: Ctx): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub === undefined || !["set", "show", "end", "resume", "clear"].includes(sub)) throw usage(`${sub === undefined ? "tx goal 要子命令。" : `不认识的子命令 ${sub}。`}${GOAL_USAGE}`);
+  const p = parse(rest, {});
+  const [rawProc, ...more] = p.rest;
+  if (rawProc === undefined) throw usage(`tx goal ${sub} 要进程 ID。${GOAL_USAGE}`);
+  const proc = oneId([rawProc], `tx goal ${sub} `);
+  const op = { pipe: c.pipe, pid: proc };
+  if (sub === "show") {
+    if (more.length > 0) throw usage("tx goal show 只要一个进程 ID。");
+    out(`${goalText(proc, goalOf(proc))}\n`);
+    return 0;
+  }
+  if (sub === "set") {
+    const text = await bodyOf(more, "目标");
+    const a = await goalCall(c, "信可能没寄到：用 tx goal show 看目标，重设一次无害。", () => setGoalByUser(op, text));
+    if (a.pending) err("目标文件下一次换段才进系统提示词，这一段靠这封信。\n");
+    if (a.warn !== undefined) err(`注：${a.warn}\n`);
+    out(`已给 ${proc} 设目标\n`);
+    return 0;
+  }
+  if (sub === "end") {
+    const reason = more.join(" ").trim();
+    await goalCall(c, "目标可能已经结束：用 tx goal show 看。", () => endGoalByUser(op, reason === "" ? undefined : reason));
+    out(`已结束 ${proc} 的目标\n`);
+    return 0;
+  }
+  if (more.length > 0) throw usage(`tx goal ${sub} 只要一个进程 ID。`);
+  if (sub === "resume") {
+    const r = await goalCall(c, "续跑信可能没寄到：用 tx goal show 看，再试一次无害。", () => resumeGoal(op));
+    if (r.pending) err("目标文件下一次换段才进系统提示词，这一段靠这封信。\n");
+    if (r.warn !== undefined) err(`注：${r.warn}\n`);
+    out(`${proc} 的目标接着跑（续跑 ${String(r.n).padStart(2, "0")}）\n`);
+    return 0;
+  }
+  const r = await goalCall(c, "用 tx goal show 看有没有收起。", () => clearGoal(op));
+  if (r.pending) err("目标文件下一次换段才从系统提示词里拿掉。\n");
+  out(`已收起 ${proc} 的目标\n`);
+  return 0;
+}
+
 async function presets(argv: string[]): Promise<number> {
   parse(argv, {});
   const rows = await listPresets(presetsDir()).catch((e: NodeJS.ErrnoException) => {
@@ -495,6 +616,7 @@ export const COMMANDS: Record<string, (argv: string[], c: Ctx) => Promise<number
   stop: each("stop", "已发出停止"),
   rm: each("remove", "已删除"),
   fork,
+  goal,
   presets,
   req,
 };
