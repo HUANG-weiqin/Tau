@@ -151,6 +151,69 @@ export const CATALOG: ToolEntry[] = [
     command: node,
   },
   {
+    name: "todo",
+    script: "todo.ts",
+    description:
+      "动手做一件有好几步的活之前，先用它把要做的几步写下来；每做完一步，再调一次更新。" +
+      "整份替换：每次把全部步骤一次给全，不是只给改了的那一步。同时只能有一步是 now（正在做）。最多 20 步，每步 80 字以内。" +
+      "status 是 todo（还没做）、now（正在做）、done（做完了）。steps 给空数组就是清空清单。有没有目标都能用。" +
+      "例：todo {\"steps\": [{\"text\": \"读代码\", \"status\": \"done\"}, {\"text\": \"改代码\", \"status\": \"now\"}, {\"text\": \"跑测试\", \"status\": \"todo\"}]}",
+    parameters: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          // 每项不限类型和取值：写成字符串、用别家的 status 词也能到脚本，由脚本规整或给能照抄的错误。
+          items: {},
+          description: "整份步骤清单。每项 {\"text\": 这一步做什么, \"status\": \"todo\"、\"now\" 或 \"done\"}",
+        },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+    timeout: 30,
+    output: "text",
+    command: node,
+  },
+  {
+    name: "goal_set",
+    script: "goal_set.ts",
+    description:
+      "接到一件要好几轮才做得完的活、又还没有目标时，给自己设一个目标：写清楚做到什么程度算完。" +
+      "设了以后，你停下来会被自动续跑，直到你用 goal_end 结束。改不了用户设的目标。",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", minLength: 1, maxLength: 600, description: "目标：做到什么程度算完，1 到 600 字" },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    timeout: 30,
+    output: "text",
+    command: node,
+  },
+  {
+    name: "goal_end",
+    script: "goal_end.ts",
+    description:
+      "结束目标。只在两种时候用：全部做完了，result 写 done，reason 写做了什么、怎么验证的；" +
+      "或者有只能由用户定的事，做不下去，result 写 blocked，reason 写清楚要用户定什么。" +
+      "不要为了停下而结束目标。清单里还有没做完的步骤时不能用 done。",
+    parameters: {
+      type: "object",
+      properties: {
+        result: { type: "string", enum: ["done", "blocked"], description: "done 是全做完了；blocked 是有只能由用户定的事" },
+        reason: { type: "string", minLength: 1, maxLength: 2000, description: "理由，1 到 2000 字" },
+      },
+      required: ["result", "reason"],
+      additionalProperties: false,
+    },
+    timeout: 30,
+    output: "text",
+    command: node,
+  },
+  {
     name: "browser",
     script: "browser.ts",
     description:

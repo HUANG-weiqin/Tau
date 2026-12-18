@@ -562,7 +562,7 @@ describe("桥：工具定义", () => {
 });
 
 test("catalog：每个工具的名字合规，脚本存在，定义没有多余字段", () => {
-  assert.deepEqual(CATALOG.map((c) => c.name), ["peek", "wait", "history_dump", "web_search", "list_presets", "create_preset", "delete_preset", "browser", "computer"]);
+  assert.deepEqual(CATALOG.map((c) => c.name), ["peek", "wait", "history_dump", "web_search", "list_presets", "create_preset", "delete_preset", "todo", "goal_set", "goal_end", "browser", "computer"]);
   for (const e of CATALOG) {
     assert.match(e.name, /^[A-Za-z0-9_-]{1,64}$/);
     assert.ok(existsSync(join(LIB, e.script)), e.script);
