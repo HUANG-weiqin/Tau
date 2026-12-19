@@ -38,6 +38,8 @@
 | `extras/gui/web/lib/jobs.js`、`joblog.js`、`jobreader.js` | 任务的纯逻辑：任务表、认通知和结果、命令条和通知卡认的事实（`jobs.js`）；输出窗口、去控制序列、搜索、小地图、虚拟滚动（`joblog.js`）；读输出文件的状态机（`jobreader.js`） |
 | `extras/gui/web/ui/jobs.js`、`jobview.js`、`jobcall.js` | 任务坞、详情栏的“任务”页、结束键（`jobs.js`）；任务查看器（`jobview.js`）；消息流里的命令条和通知卡（`jobcall.js`） |
 | `extras/gui/web/css/jobs.css` | 任务各处的样式（命令条、通知卡、任务坞、查看器、任务页、铭牌和进程栏的小标） |
+| `extras/gui/web/goalsdata.js`、`lib/goal.js` | 目标的数据和纯逻辑（[D123](kb-decisions.md#d123-目标和步骤清单弱模型做到自己结束为止)，设计稿 5.5）：`goalsdata.js` 读 `/api/goal/list` 的摘要（任何 `update` 后重读，节流 1 秒）和聚焦进程的整份目标（目标页开着时每 2 秒读）；`lib/goal.js` 认设目标的信、续跑信、三个目标工具的调用，算停在半路的一行、续跑行的计数（以目标文件的 `resumes` 为准）、进程栏和铭牌的摘要、按时刻插结束卡、目标结束的通知 |
+| `extras/gui/web/ui/goal.js`、`goalmsg.js`、`goalcall.js`、`goalpage.js`、`css/goal.css` | 目标条和进程栏小标（`goal.js`）；消息流里设目标的信、续跑行、停在半路的一行、结束卡（`goalmsg.js`）；`todo`/`goal_set`/`goal_end` 的工具条和模型设目标的暗卡（`goalcall.js`）；详情栏的“目标”页（`goalpage.js`）；样式（`goal.css`，样子照 `docs/design/mock/goal/` 的实样）。选项卡编号在 `lib/tabs.js` |
 | `extras/gui/web/*.css` | 样式 |
 | `extras/gui/start.ps1` | 起服务和桥，打开页面 |
 | `extras/gui/restart.ps1` | 重启服务、桥，或者两个都重启 |
