@@ -13,6 +13,7 @@ import { stopOrder } from "./lib/order.js";
 import { formatDuration } from "./lib/format.js";
 import { jobTable, jobCounts, NO_CALL } from "./lib/jobs.js";
 import { createJobsData } from "./jobsdata.js";
+import { createGoalsData } from "./goalsdata.js";
 import * as gs from "./lib/state.js";
 import { formatHash, parseHash } from "./lib/route.js";
 import { Rail } from "./ui/rail.js";
@@ -71,6 +72,10 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {Project[]} projects 全部项目（总管不在内）。
  * @property {ReturnType<typeof railSections>} rail 窄条的分段。
  * @property {{ id: string, preset: string, kind: "error" | "unmerged", detail: string }[]} attention “待你看”里不需要 git 的部分：出错的进程。
+ * @property {Readonly<Record<string, import("./lib/goal.js").GoalSummary>>} goals 进程 ID → 目标摘要（没有目标文件的进程没有这一项）。`lib/goal.js` 的 `briefOf` 算进程栏和铭牌用的摘要。
+ * @property {boolean} goalsReady 第一次读摘要有了结果。
+ * @property {boolean} goalsSettled 摘要不比收到的最新 `update` 旧（通知判断目标还在不在进行，见 `lib/notify.js` 的 `trackResults`）。
+ * @property {import("./lib/goal.js").GoalFile | null | undefined} goalFile 聚焦进程的整份目标：`undefined` 还没读到，`null` 没有。结束卡用 `withGoalEnd` 插进消息流。
  * @property {Entry | null} chiefEntry 总管的当前进程。
  * @property {"process" | "project" | "none"} focusKind 现在聚焦的是进程、项目，还是什么都没有（还没有项目）。
  * @property {Entry | null} focused 聚焦的进程。聚焦项目时是 null。
@@ -422,6 +427,7 @@ function onReply(r) {
     S.gotPs = true;
     S.psFresh = true;
     jobsData.notePs(r.processes);
+    goalsData.refresh();
     for (const p of r.processes) S.ever.add(p.self.id);
     for (const id of Object.keys(S.hist)) if (!S.store.procs[id]) delete S.hist[id];
     for (const id of Object.keys(S.preview)) if (!S.store.procs[id]) delete S.preview[id];
@@ -431,6 +437,7 @@ function onReply(r) {
     if (want && !S.store.procs[want]) setRoute({ proc: null });
   } else if (r.type === "update") {
     S.ever.add(r.self.id);
+    goalsData.noteUpdate(r.self.id);
     // 同一次推送里紧跟着有这次追加的消息：等一等，推来的接得上就不读 history。
     onSelf(r.self, PUSH_GRACE);
     // 第一次见，或者模型、段号、待换配置变了（`reconfigure` 或换段采用了待换的快照）：重读快照。
@@ -577,6 +584,8 @@ const jobsData = createJobsData({
   ps: async () => (await api.tauAll({ op: "ps" })).find((r) => r.type === "ps")?.processes ?? [],
   changed: () => schedule(),
 });
+/** 目标数据：全部进程的摘要和聚焦进程的整份目标（`goalsdata.js`，D123）。变了才重画。 */
+const goalsData = createGoalsData({ list: api.goalList, get: api.goalGet, changed: () => schedule() });
 /** 打开任务查看器的那个键。关闭以后焦点回到它。 @type {HTMLElement | null} */
 let jobOpener = null;
 /** @type {JobsView} */
@@ -660,6 +669,10 @@ function compute() {
     projects,
     rail,
     attention: attention(entries, { lastAt, clientNow: now }),
+    goals: goalsData.summaries(),
+    goalsReady: goalsData.loaded(),
+    goalsSettled: goalsData.settled(),
+    goalFile: goalsData.goal(),
     chiefEntry,
     focusKind,
     focused,
@@ -1146,8 +1159,10 @@ function Root() {
     pendingDlg = h.dlg;
     pendingNs = h.ns;
     jobsData.start();
+    goalsData.start();
     return () => {
       jobsData.stop();
+      goalsData.stop();
       clearInterval(tick);
       clearInterval(resync);
       document.removeEventListener("visibilitychange", onVis);
@@ -1208,6 +1223,10 @@ function Root() {
     const id = app.focusedId;
     const rec = id ? S.store.procs[id] : undefined;
     jobsData.sync({ self: rec?.self ?? null, pageOpen: app.assetView === null && app.focusKind === "process" && app.tab === 2, viewing: app.jobView !== null, liveEmpty: id ? streamingOutput(S.store, id) === "" : true });
+  });
+  // 聚焦进程的目标数据：换了聚焦就读；“目标”页开着时每 2 秒读（页还没做，开着的条件先是 false）。
+  useEffect(() => {
+    goalsData.sync({ id: app.focusedId, pageOpen: false });
   });
   // 换了聚焦的进程，任务查看器关掉。
   useEffect(() => {

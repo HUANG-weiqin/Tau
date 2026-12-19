@@ -6,6 +6,7 @@
 /** @typedef {import("./types.js").PhaseView} PhaseView */
 import { noticeJobs, resultJob } from "./jobs.js";
 import { plainFirstLine } from "./plain.js";
+import { goalCallView, goalLetterText, parseResume, progressOf } from "./goal.js";
 
 /** 新段第一条消息的开头和带过来的用户消息前的一行（`src/kernel/context.ts`）：只用来切出交接说明和带过来的消息。 */
 export const HANDOFF_HEADER = "（这是你在上一个工作段结束时写的交接说明。）\n\n";
@@ -25,13 +26,19 @@ export const CARRY_HEADER = "（下面是写交接说明时还没处理的用户
 /** @typedef {{ n: number, command: string, outcome: string, code?: number, ms?: number }} NoticeJob */
 /** @typedef {{ hash: string, mimeType: string }} ImageRef */
 /** `filled`：内核补的结果，`interrupted` 被中断，`skipped` 未执行；真实的工具结果是 null。`job`：这个结果和任务有关（D117，`running` 是放了手，`ended` 是结束了它），没有关系就没有这个键。 @typedef {{ seq: number, ts: number, text: string, summary: string, images: ImageRef[], isError: boolean, filled: "interrupted" | "skipped" | null, job?: { n: number, state: "running" | "ended", own?: true } }} CallResult */
-/** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null }} Call */
+/** `status`：`pending` 还没有结果，`ok`，`error`（工具报错），`interrupted`（被中断，结果未知），`skipped`（未执行）。`goal`：`todo`、`goal_set`、`goal_end` 三个调用的工具条视图（`lib/goal.js` 的 `goalCallView`），别的调用没有这个键。 @typedef {{ id: string, name: string, args: Record<string, unknown>, summary: string, status: "pending" | "ok" | "error" | "interrupted" | "skipped", result: CallResult | null, goal?: import("./goal.js").CallGoal }} Call */
 /**
  * @typedef {{ kind: "user", seq: number, ts: number, note: string | null, nearText: string | null, notice: Notice | null, letters: Letter[], images: ImageRef[] }
  *   | { kind: "handoff", seq: number, ts: number, note: string, carried: string | null, originals: string | null, brief: string | null, images: ImageRef[] }
  *   | { kind: "assistant", seq: number, ts: number, text: string, thinking: string, calls: Call[], stopReason: string | null, errorMessage: string | null }
  *   | { kind: "orphanResult", seq: number, ts: number, name: string, result: CallResult }
- *   | { kind: "fold", count: number, from: number, to: number }} Item
+ *   | { kind: "fold", count: number, from: number, to: number }
+ *   | { kind: "goalSet", seq: number, ts: number, text: string }
+ *   | { kind: "resume", seq: number, ts: number, n: number, left: number | null, next: string | null, from: { k: number, n: number } | null, idle: boolean, idleRun: number, raw: string }
+ *   | { kind: "halt", seq: number, ts: number, k: number | null, n: number | null, left: number | null }
+ *   | import("./goal.js").GoalEndItem} Item
+ * 目标的四种条目（D123，gui.md 5.5）：`goalSet` 设目标的信（`text` 是目标原文，前缀和末尾固定的话已去掉）；`resume` 续跑信（一行；`from` 是上一轮停在 k/n，`idle` 上一轮没有动作、`idleRun` 是连续第几次）；
+ * `halt` 是“这一轮停在半路”那一行，排在续跑前面；`goalEnd` 不由 `itemsOf` 产生，由 `withGoalEnd` 按目标文件插入。k、n 读本段里 `todo` 调用留下的清单，没有就是 null。
  */
 
 /**
@@ -228,10 +235,55 @@ export function toItems(messages, base = 0) {
   });
   /** @type {Item[]} */
   const items = [];
+  /** 上一次成功的 `todo` 清单（本段里）；是否开了一轮、这一轮有没有动作、连续没有动作的轮数（认续跑信的“上一轮没有动作”）。 @type {{ text: string, status: "todo" | "now" | "done" }[] | null} */
+  let lastTodo = null;
+  let haveTurn = false;
+  let acted = false;
+  let idleChain = 0;
   messages.forEach((m, seq) => {
     if (m.role === "user") {
       const p = parseUser(m);
-      items.push(p.handoff ? { kind: "handoff", seq: seq + base, ts: m.timestamp, ...p.handoff, images: p.images } : { kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, notice: p.notice, letters: p.letters, images: p.images });
+      if (p.handoff) {
+        items.push({ kind: "handoff", seq: seq + base, ts: m.timestamp, ...p.handoff, images: p.images });
+        haveTurn = true;
+        acted = false;
+        idleChain = 0;
+        return;
+      }
+      // 目标的信：设目标、续跑。它们是用户的信，认前缀；一条消息合并了几封信，`parseUser` 已按 `tau.letters` 的 `at` 切开，逐封认。
+      /** @type {Item[]} */
+      const extra = [];
+      /** @type {Letter[]} */
+      const rest = [];
+      const opener = opensGoalTurn(messages, seq);
+      let prevIdle = false;
+      if (opener) {
+        prevIdle = haveTurn && !acted;
+        idleChain = prevIdle ? idleChain + 1 : 0;
+        haveTurn = true;
+        acted = false;
+      }
+      for (const l of p.letters) {
+        const g = l.from === "user" ? goalLetterText(l.text) : null;
+        const r = l.from === "user" && g === null ? parseResume(l.text) : null;
+        if (g !== null) extra.push({ kind: "goalSet", seq: seq + base, ts: m.timestamp, text: g });
+        else if (r !== null) extra.push({ kind: "resume", seq: seq + base, ts: m.timestamp, n: r.n, left: r.left, next: r.next, from: progressOf(lastTodo), idle: prevIdle, idleRun: prevIdle ? idleChain : 0, raw: l.text });
+        else rest.push(l);
+      }
+      const bare = extra.length > 0 && rest.length === 0 && p.note === null && p.nearText === null && p.notice === null && p.images.length === 0;
+      if (!bare) items.push({ kind: "user", seq: seq + base, ts: m.timestamp, note: p.note, nearText: p.nearText, notice: p.notice, letters: rest, images: p.images });
+      // 上一条是正常结束的助手消息（没有工具调用）、紧接着是续跑：目标停在半路。
+      const resume = extra.find((x) => x.kind === "resume");
+      if (resume && resume.kind === "resume") {
+        let q = seq - 1;
+        while (q >= 0 && isNear(messages[q])) q--;
+        const prev = messages[q];
+        if (prev?.role === "assistant" && prev.stopReason !== "error" && prev.stopReason !== "aborted" && !prev.content.some((b) => b.type === "toolCall")) {
+          const pr = progressOf(lastTodo);
+          items.push({ kind: "halt", seq: seq + base, ts: m.timestamp, k: pr?.k ?? null, n: pr?.n ?? null, left: resume.left });
+        }
+      }
+      items.push(...extra);
     } else if (m.role === "assistant") {
       /** @type {Call[]} */
       const calls = [];
@@ -242,8 +294,12 @@ export function toItems(messages, base = 0) {
         const r = mine[k++];
         if (r) claimed.add(r.seq);
         const result = r ? resultOf(r.m, r.seq + base) : null;
-        calls.push({ id: b.id, name: b.name, args: b.arguments, summary: summarizeCall(b.name, b.arguments), status: statusOf(result), result });
+        const status = statusOf(result);
+        const gv = goalCallView(b.name, b.arguments, status, lastTodo);
+        lastTodo = gv.last;
+        calls.push({ id: b.id, name: b.name, args: b.arguments, summary: summarizeCall(b.name, b.arguments), status, result, ...(gv.view === null ? {} : { goal: gv.view }) });
       }
+      if (calls.length > 0) acted = true;
       items.push({
         kind: "assistant",
         seq: seq + base,
@@ -260,6 +316,15 @@ export function toItems(messages, base = 0) {
     if (m.role === "toolResult" && !claimed.has(seq)) items.push({ kind: "orphanResult", seq: seq + base, ts: m.timestamp, name: m.toolName, result: resultOf(m, seq + base) });
   });
   return items.sort((a, b) => seqOf(a) - seqOf(b));
+}
+
+/** 第 `i` 条用户消息是不是一轮的开头（给目标的“上一轮有没有动作”用）：前面（跳过程序提醒）不是工具结果，或带 `tau.after`；任务通知不算。 @param {readonly Message[]} messages @param {number} i */
+function opensGoalTurn(messages, i) {
+  const m = messages[i];
+  if (m?.role !== "user" || m.tau?.near === true || noticeJobs(m) !== null) return false;
+  let p = i - 1;
+  while (p >= 0 && isNear(messages[p])) p--;
+  return messages[p]?.role !== "toolResult" || m.tau?.after !== undefined;
 }
 
 /** @type {WeakMap<readonly Message[], { base: number, items: Item[] }>} */

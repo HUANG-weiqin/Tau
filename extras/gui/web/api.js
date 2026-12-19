@@ -283,3 +283,17 @@ export const agentsMd = (workdir) => post("/api/agents-md", { workdir });
 export const serviceStatus = () => post("/api/service", {});
 /** 重启服务和（或）桥。有进程在跑又没带 force，桥回 409（抛的 ApiError 的 status 是 409）。 */
 export const restartService = (/** @type {{ service?: boolean, bridge?: boolean, force?: boolean }} */ o) => post("/api/service/restart", o);
+
+// ---- 目标（D123）。桥读写 `~/.tau/extras/goal/`；形状见 kb-gui 的“POST 接口”。 ----
+/** 全部有目标文件的进程的摘要，新设的在前。 @returns {Promise<import("./lib/goal.js").GoalSummary[]>} */
+export const goalList = () => post("/api/goal/list", {}).then((r) => r.goals ?? []);
+/** 一个进程的整份目标 json，没有是 null。 @param {string} process @returns {Promise<import("./lib/goal.js").GoalFile | null>} */
+export const goalGet = (process) => post("/api/goal/get", { process }).then((r) => r.goal ?? null);
+/** 设目标，算用户设的。 @param {string} process @param {string} text @returns {Promise<{ ok: true, pending: boolean, warn?: string }>} */
+export const goalSet = (process, text) => post("/api/goal/set", { process, text });
+/** 结束目标，种类是“你结束的”。 @param {string} process @param {string} [reason] */
+export const goalEnd = (process, reason) => post("/api/goal/end", { process, ...(reason === undefined ? {} : { reason }) });
+/** 已结束的目标接着跑，寄第 `n` 封续跑信。 @param {string} process @returns {Promise<{ ok: true, n: number, pending: boolean, warn?: string }>} */
+export const goalResume = (process) => post("/api/goal/resume", { process });
+/** 收起：从会话的 `context` 里拿掉目标文件。 @param {string} process */
+export const goalClear = (process) => post("/api/goal/clear", { process });

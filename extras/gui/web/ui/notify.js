@@ -51,11 +51,11 @@ function setIcon(dot) {
   link.href = href;
 }
 
-/** @param {import("../app.js").App} app @param {string} id */
-function notifyFor(app, id) {
+/** @param {import("../app.js").App} app @param {string} id @param {{ kind: import("../lib/goal.js").EndKind, reason: string }} [goal] */
+function notifyFor(app, id, goal) {
   const e = app.byId[id];
   if (!e) return;
-  const t = notifyText(e.name, app.describe(e).endedText, lastReply(app.messages(id)));
+  const t = notifyText(e.name, app.describe(e).endedText, lastReply(app.messages(id)), goal);
   try {
     const n = new Notification(t.title, { body: t.body, tag: id });
     n.onclick = () => {
@@ -75,9 +75,9 @@ export function Notifier({ app }) {
   useEffect(() => applyTheme(app.gui.theme), [app.gui.theme]);
   useEffect(() => applyMotion(app.gui.motion !== false), [app.gui.motion]);
   useEffect(() => {
-    const ready = app.ready && app.procsReady;
+    const ready = app.ready && app.procsReady && app.goalsReady;
     const away = document.hidden || !document.hasFocus();
-    const t = trackResults(results, app.entries.map((e) => ({ id: e.id, root: e.self.parent === undefined, busy: e.status === "running" })), { focusedId: app.focusedId, away, ready });
+    const t = trackResults(results, app.entries.map((e) => ({ id: e.id, root: e.self.parent === undefined, busy: e.status === "running", goal: app.goals[e.id] ?? null })), { focusedId: app.focusedId, away, ready, settled: app.goalsSettled, now: Date.now() });
     results = t.next;
     document.title = tabTitle(unseenCount(ids, results?.results ?? new Set()));
     setIcon(unseenCount(ids, results?.results ?? new Set()) > 0);
@@ -87,7 +87,13 @@ export function Notifier({ app }) {
     if (fire.length === 0) return;
     const permission = typeof Notification === "undefined" ? "denied" : Notification.permission;
     if (!shouldNotify({ enabled: app.gui.notify === true, permission, away })) return;
-    for (const id of fire) notifyFor(app, id);
+    const goalEnds = new Map(t.goalEnded.map((g) => [g.id, g]));
+    for (const id of fire) {
+      // 出错的进程已经因为“待你看”弹过一条：它的目标随后被界面以“出错”结束，不再弹第二条。
+      const g = goalEnds.get(id);
+      if (g && g.kind === "error" && ids.includes(id) && !r.entered.includes(id)) continue;
+      notifyFor(app, id, g);
+    }
   });
   return null;
 }
