@@ -4,6 +4,8 @@
 export function newDraft() {
   const d = {
     text: "",
+    /** 这一封是信还是目标（写信框的拨档）。寄信、目标寄出成功都回到寄信。 @type {"letter" | "goal"} */
+    mode: /** @type {"letter" | "goal"} */ ("letter"),
     images: /** @type {Pic[]} */ ([]),
     busy: false,
     processing: 0,
@@ -12,6 +14,11 @@ export function newDraft() {
     /** @param {string} text */
     setText(text) {
       d.text = text;
+      d.refresh();
+    },
+    /** @param {"letter" | "goal"} mode */
+    setMode(mode) {
+      d.mode = mode;
       d.refresh();
     },
     /** @param {Pic[]} next */

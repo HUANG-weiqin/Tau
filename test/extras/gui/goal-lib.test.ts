@@ -177,9 +177,10 @@ test("goal: 没有动作的续跑——连续几次、有动作就清零", () =>
 });
 
 test("goal: 摘要——进行中、各种结束、收起、没有目标", () => {
-  const base: GoalSummary = { process: "p", text: "把测试跑绿", by: "user", at: 1, status: "run", cleared: false, stepsDone: 2, stepsTotal: 7, step: "写桥", resumes: 3, idleRuns: 0 };
-  assert.deepEqual(briefOf(base), { state: "run", kind: null, word: "进行中", by: "user", done: 2, total: 7, step: "写桥", resumes: 3, idleRuns: 0, line: "目标 03 · 写桥" });
-  assert.equal(briefOf({ ...base, step: null })?.line, "目标 03 · 把测试跑绿");
+  const base: GoalSummary = { process: "p", text: "把测试跑绿", by: "user", at: 1, status: "run", cleared: false, stepsDone: 2, stepsTotal: 7, step: "写桥", stepN: 3, resumes: 3, idleRuns: 0 };
+  assert.deepEqual(briefOf(base), { state: "run", kind: null, word: "进行中", by: "user", done: 2, total: 7, step: "写桥", stepN: 3, resumes: 3, idleRuns: 0, line: "目标 03 · 写桥" });
+  assert.equal(briefOf({ ...base, stepN: undefined })?.line, "目标 · 写桥", "没有序号不写编号");
+  assert.equal(briefOf({ ...base, step: null, stepN: null })?.line, "目标 · 把测试跑绿");
   const ended = briefOf({ ...base, status: "ended", end: { kind: "blocked", reason: "\n**要你定**：内核改不改\n第二行", at: 9 } });
   assert.equal(ended?.state, "ended");
   assert.equal(ended?.word, "需要你");

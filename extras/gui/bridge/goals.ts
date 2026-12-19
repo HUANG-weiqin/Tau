@@ -19,6 +19,8 @@ export interface GoalSummary {
   stepsTotal: number;
   /** 正在做的那一步的文字（`now`，没有就是第一个 `todo`）；没有是 null。 */
   step: string | null;
+  /** 正在做的那一步的序号，从 1 起，和 `step` 一起算；没有是 null。 */
+  stepN: number | null;
   /** 续跑几次。 */
   resumes: number;
   idleRuns: number;
@@ -32,6 +34,7 @@ function checkProcess(v: unknown): string {
 }
 
 export function summarize(process: string, g: Goal): GoalSummary {
+  const cur = currentStep(g);
   return {
     process,
     ...(g.text === undefined ? {} : { text: g.text }),
@@ -42,7 +45,8 @@ export function summarize(process: string, g: Goal): GoalSummary {
     cleared: g.cleared === true,
     stepsDone: g.steps.filter((s) => s.status === "done").length,
     stepsTotal: g.steps.length,
-    step: currentStep(g)?.text ?? null,
+    step: cur?.text ?? null,
+    stepN: cur?.k ?? null,
     resumes: g.resumes.length,
     idleRuns: g.idleRuns,
   };

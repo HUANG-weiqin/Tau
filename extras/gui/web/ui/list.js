@@ -5,6 +5,8 @@ import { formatAgo, formatDuration, contextPercent } from "../lib/format.js";
 import { removeAgent } from "../lib/state.js";
 import { jobCount } from "../lib/derive.js";
 import { askRemove } from "./remove.js";
+import { GoalMark } from "./goal.js";
+import { briefOf, markOf } from "../lib/goal.js";
 
 const FILTERS = /** @type {const} */ ([
   ["all", "全部"],
@@ -91,6 +93,11 @@ function JobMark({ n }) {
   return html`<span class="jm" title=${`${n} 个任务在跑`} aria-label=${`任务 ${n}`}><i class="pulse" aria-hidden="true"></i><b>${n}</b></span>`;
 }
 
+/** 有目标的进程，“在做什么”那一行换成目标的一行（进行中写正在做的那一步，结束了写种类和理由的开头）。没有目标是 null。 @param {import("../app.js").App} app @param {import("../lib/derive.js").Entry} e */
+function goalLine(app, e) {
+  return briefOf(app.goals[e.id])?.line ?? null;
+}
+
 /** 一行的右侧文字：阶段和时长。空闲但还有任务在跑时写出来：看起来没事，其实还有东西在跑。 */
 function rowSub(app, e) {
   const d = app.describe(e);
@@ -115,10 +122,11 @@ function TeamRow({ app, e, n, t, nested = false, tag }) {
     <span class="num rn">${n}</span>
     <span class="rmain">
       <span class="rname"><b>${e.name}</b><span class="mono dim ell">${sub}</span></span>
-      <span class="rsub ell">${tag}${e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : ""}${rowSub(app, e)}</span>
+      <span class="rsub ell">${tag}${e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : ""}${goalLine(app, e) ?? rowSub(app, e)}</span>
     </span>
     <span class="rend">
       <span class="rend1">
+        <${GoalMark} m=${markOf(briefOf(app.goals[e.id]))} />
         <${JobMark} n=${jobCount(e)} />
         ${kids > 0 && html`<span class="kids" title=${`它开的进程里有 ${kids} 个在跑`}><${Icon} name="reply" size=${11} sw=${2.8} />${kids}</span>`}
         <${Lamp} phase=${e.self.phase.tag} />
@@ -180,10 +188,11 @@ function TempRow({ app, e }) {
     <span class="rmain">
       <span class="ttitle ell" style=${t.known ? "" : "font-family:var(--mono);font-size:12px"}>${t.title}</span>
       <span class="tmeta"><span class="mono">${e.id}</span><span class="arrow" aria-hidden="true">←</span><span class="ell">${from}</span>${t.note && html`<span class="ell dim">· ${t.note}</span>`}</span>
+      ${goalLine(app, e) !== null && html`<span class="tmeta goalsub"><span class="ell">${goalLine(app, e)}</span></span>`}
       ${jobs > 0 && e.status !== "running" && html`<span class="tmeta jobsub"><span class="ell">空闲 · ${jobs} 个任务在跑</span></span>`}
     </span>
     <span class="rend">
-      <span class="rend1"><${JobMark} n=${jobs} />${e.status === "running" ? html`<${Lamp} phase=${e.self.phase.tag} />` : e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : html`<span class=${`ended ${endedLabel === "被停止" || endedLabel === "步数用完" ? "mid" : ""}`}>${endedLabel}</span>`}</span>
+      <span class="rend1"><${GoalMark} m=${markOf(briefOf(app.goals[e.id]))} /><${JobMark} n=${jobs} />${e.status === "running" ? html`<${Lamp} phase=${e.self.phase.tag} />` : e.status === "error" ? html`<span class="tag warn rtag">出错</span>` : html`<span class=${`ended ${endedLabel === "被停止" || endedLabel === "步数用完" ? "mid" : ""}`}>${endedLabel}</span>`}</span>
       <span class="mono dim tt">${e.status === "running" ? (d.tool ? `${d.tool} ${d.dur}` : d.dur) : at !== undefined ? formatAgo(app.now - at) : ""}</span>
     </span>
   </button>`;

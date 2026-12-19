@@ -1,5 +1,5 @@
 // 详情栏和竖选项卡。
-// 进程三页：概况、改动、任务。项目三页：概况、分支、任务。`app.tab` 是 0 到 2。任务页在 `jobs.js`。
+// 进程四页：概况、目标、改动、任务。项目三页：概况、分支、任务。`app.tab` 的编号在 `lib/tabs.js`。目标页在 `goalpage.js`，任务页在 `jobs.js`。
 // 改动页的文件树只列文件，点一个文件弹出 diff 窗（`diff.js`）。
 // git 的数据自己轮询：对象换了就重读，之后每 10 秒读一次，页面藏起来时不读。
 // 这里直接调 `api.js`，读 git 出错不弹提示（轮询会一直弹）：读不到就在页面上写“读不到”。
@@ -14,9 +14,13 @@ import { canHandoff } from "../lib/messages.js";
 import { pendingOf, pendingText } from "../lib/session.js";
 import { pathKey } from "../lib/state.js";
 import { JobsPage, jobTabCount } from "./jobs.js";
+import { GoalPage } from "./goalpage.js";
+import { briefOf, plateOf } from "../lib/goal.js";
+import { PROC_TAB, tabMax } from "../lib/tabs.js";
 
 const PROC_TABS = [
   ["grid", "概况"],
+  ["goal", "目标"],
   ["branch", "改动"],
   ["term", "任务"],
 ];
@@ -559,7 +563,7 @@ export function Inspector({ app }) {
   const isProc = app.focusKind === "process";
   const isProj = app.focusKind === "project";
   const tabs = isProc ? PROC_TABS : PROJ_TABS;
-  const tab = Math.min(app.tab, 2);
+  const tab = Math.min(app.tab, tabMax(app.focusKind));
   const workdir = isProc ? (app.focused?.workdir ?? app.entryOf(app.focusedId ?? "")?.workdir ?? null) : isProj ? (app.project?.path ?? null) : null;
 
   const status = usePoll(workdir !== null ? `st|${workdir}` : null, () => api.git(/** @type {string} */ (workdir), "status"), POLL_MS);
@@ -569,23 +573,28 @@ export function Inspector({ app }) {
   const files = status.value && status.value.repo ? status.value.files.length : 0;
   const running = jobTabCount(app);
   const unmerged = unmergedOf(branches.value).length;
-  const counts = isProc ? [null, files, running] : [null, unmerged, running];
-  const hot = [false, !isProc, false];
+  // 目标页的小计数：进行中写几步做完，结束了写种类；需要你时黄底。
+  const gb = isProc && app.focusedId !== null ? briefOf(app.goals[app.focusedId]) : null;
+  const goalMark = plateOf(gb);
+  const counts = isProc ? [null, goalMark?.text ?? null, files, running] : [null, unmerged, running];
+  const hot = isProc ? [false, gb?.kind === "blocked", false, false] : [false, true, false];
   const label = tabs[tab]?.[1] ?? "";
-  const en = isProc ? ["OVERVIEW", "CHANGES", "JOBS"][tab] : ["OVERVIEW", "BRANCHES", "JOBS"][tab];
+  const en = isProc ? ["OVERVIEW", "GOAL", "CHANGES", "JOBS"][tab] : ["OVERVIEW", "BRANCHES", "JOBS"][tab];
   const sub = isProc ? app.focusedId : app.project?.name;
+  const units = isProc ? ["", "", "个文件", "个任务在跑"] : ["", "个没合并", "个任务在跑"];
   const tabLabel = (/** @type {number} */ i) => {
     const n = counts[i];
     const name = tabs[i]?.[1] ?? "";
     if (!n) return name;
-    return `${name}，${n} ${i === 2 ? "个任务在跑" : isProc ? "个文件" : "个没合并"}`;
+    return `${name}，${n}${units[i] === "" ? "" : ` ${units[i]}`}`;
   };
 
   /** @type {any} */
   let page;
   if (!isProc && !isProj) page = html`<${Note}>还没有项目，先打开一个。<//>`;
   else if (tab === 0) page = isProc ? html`<${ProcOverview} app=${app} />` : html`<${ProjOverview} app=${app} status=${status} branches=${branches} />`;
-  else if (tab === 1) {
+  else if (isProc && tab === PROC_TAB.goal) page = html`<${GoalPage} app=${app} />`;
+  else if (tab === (isProc ? PROC_TAB.changes : 1)) {
     if (workdir === null) page = html`<div class="ipage"><div class="ibody"><${Note}>这个进程没有工作目录。<//></div></div>`;
     else page = isProc ? html`<${ProcChanges} key=${workdir} app=${app} workdir=${workdir} status=${status} />` : html`<${ProjBranches} key=${workdir} app=${app} workdir=${workdir} status=${status} branches=${branches} />`;
   } else page = html`<${JobsPage} app=${app} />`;
@@ -600,9 +609,9 @@ export function Inspector({ app }) {
       <${Tex} kind="tx-hatch-d" mask="linear-gradient(transparent 55%, #000 100%)" />
       ${tabs.map(([icon, name], i) => html`<button type="button" role="tab" class="itab" aria-selected=${tab === i} aria-label=${tabLabel(i)} onClick=${() => app.setTab(i)}>
         <span class="mono itab-n">${String(i + 1).padStart(2, "0")}</span><${Icon} name=${icon} size=${18} sw=${2.4} /><span class="itab-t">${name}</span>
-        <${Count} n=${counts[i]} hot=${hot[i]} run=${i === 2} />
+        <${Count} n=${counts[i]} hot=${hot[i]} run=${i === tabs.length - 1} />
       </button>`)}
-      <span class="label itab-foot" aria-hidden="true">INSPECTOR / 03</span>
+      <span class="label itab-foot" aria-hidden="true">INSPECTOR / ${String(tabs.length).padStart(2, "0")}</span>
     </div>
   </aside>`;
 }

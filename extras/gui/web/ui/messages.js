@@ -9,6 +9,7 @@ import { NEAR_NOTE } from "../lib/messages.js";
 import { tailLines, argsPreview, charCount } from "../lib/stream.js";
 import { callJob, firstPendingIndex } from "../lib/jobs.js";
 import { JobKeys, JobStrip, NoticeCard } from "./jobcall.js";
+import { GoalSelf, GoalStrip } from "./goalcall.js";
 
 /** 左边的时间戳，窄屏隐藏。 */
 export function Ts({ ts, app, pad = 9, children }) {
@@ -108,6 +109,8 @@ function CallStrip({ call, running, queued = false, app, since, seq, starts = nu
   const r = call.result;
   const can = !!r && (r.text.trim() !== "" || r.images.length > 0);
   const st = call.status;
+  // todo、goal_set、goal_end 成功的调用画成清单条；失败、被中断、未执行的走下面普通工具条的失败样子。
+  if (call.goal && !call.goal.failed && (st === "ok" || st === "pending")) return html`<${GoalStrip} call=${call} seq=${seq} />`;
   const name = call.name.toUpperCase();
   const label = html`<span class="cl">${name}</span>`;
   const right =
@@ -171,7 +174,8 @@ function AssistantRowView({ app, item, running, slot = "", out = "", starts = nu
   const hasBody = hasText || item.calls.length > 0 || item.thinking.trim() !== "" || item.errorMessage;
   if (!hasBody) return null;
   const head = firstPendingIndex(item.calls);
-  const calls = item.calls.length > 0 && html`<ul class="calls">${item.calls.map((c, i) => html`<${CallStrip} key=${c.id + ":" + i} call=${c} running=${running && i === head} queued=${running && i > head && c.status === "pending"} out=${i === head ? out : ""} app=${app} since=${item.ts} seq=${item.seq} starts=${starts} />`)}</ul>`;
+  const selves = item.calls.flatMap((/** @type {any} */ c) => (c.goal?.kind === "goalSet" && !c.goal.failed && c.status === "ok" ? [html`<${GoalSelf} key=${"gs" + c.id} app=${app} text=${c.goal.text} />`] : []));
+  const calls = item.calls.length > 0 && html`<${Fragment}><ul class="calls">${item.calls.map((c, i) => html`<${CallStrip} key=${c.id + ":" + i} call=${c} running=${running && i === head} queued=${running && i > head && c.status === "pending"} out=${i === head ? out : ""} app=${app} since=${item.ts} seq=${item.seq} starts=${starts} />`)}</ul>${selves}</${Fragment}>`;
   return html`<${Ts} ts=${item.ts} app=${app} pad=${4} />
     <div class="abox">
       ${item.thinking.trim() !== "" && html`<details class="think"><summary>思考 · ${charCount(item.thinking)} 字</summary><p>${item.thinking}</p></details>`}
@@ -187,6 +191,7 @@ function AssistantRowView({ app, item, running, slot = "", out = "", starts = nu
  * item 来自 itemsOf 的缓存，内容不变引用不变。子树读 app 的只有三处：
  * app.clock（闭包现读 S.skew，所以比 app.skew）、app.now（只在 pending 且 running 的调用条里显示运行时长）、app.blob（api.blobUrl，引用不变）。
  * 没有 pending 调用时，CallStrip 不读 running、queued、out、now（它们都由 running、out 和调用本身算出来，pending 调用不变时不会单独变）。子树以后多读 app 的别的东西，要同步改这里。
+ * 有模型设目标的暗卡的行还读 app.goalFile（换了引用就重画：目标变了，链接的有无跟着变）。
  * 和任务有关的调用（等待中的，或结果带 `job` 的）还读 app.jobs（任务表、末尾预览）：它换了引用就重画。app.now（跑了多久）只在有还没结果的调用，
  * 或有结果是 `running` 而任务现在还在跑（任务表里是 released、stopping）时才比；每条 bash 的结果都带 `job`，不能都跟着每秒重画。`starts` 变了也要重画。
  * @param {any} a
@@ -200,8 +205,14 @@ function same(a, b) {
     a.app.skew === b.app.skew &&
     (!b.item.calls.some((/** @type {any} */ c) => c.status === "pending") || (a.running === b.running && a.out === b.out && a.app.now === b.app.now)) &&
     (b.starts === null || !b.item.calls.some((/** @type {any} */ c) => c.status === "pending" || c.result?.job) || a.app.jobs === b.app.jobs) &&
-    (!ticks(b) || a.app.now === b.app.now)
+    (!ticks(b) || a.app.now === b.app.now) &&
+    (!readsGoal(b) || a.app.goalFile === b.app.goalFile)
   );
+}
+
+/** 这一行有没有读目标数据的东西：模型设目标的暗卡（它的链接看现在的目标是不是这一个、还在不在进行）。 @param {any} b */
+function readsGoal(b) {
+  return b.item.calls.some((/** @type {any} */ c) => c.goal?.kind === "goalSet" && c.status === "ok");
 }
 
 /** 这一行有没有要每秒更新的跑了多久。 @param {any} b */

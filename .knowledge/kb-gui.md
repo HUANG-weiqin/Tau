@@ -115,7 +115,7 @@
 | `/api/git` | `{ workdir, what, file? }` | 见下 |
 | `/api/job/list` | `{ process, createdAt }` | `{ jobs }`，见下“任务” |
 | `/api/job/read` | `{ process, createdAt, n, offset?, limit? }` | `{ data, offset, next, size, exit }`，见下“任务” |
-| `/api/goal/list` | `{}` | `{ goals }`，新设的在前。每项 `{ process, text?, by?, at?, status?, end?: { kind, reason, at }, cleared, stepsDone, stepsTotal, step, resumes, idleRuns }`；`step` 是正在做的那一步，没有是 `null`。读不出的文件跳过 |
+| `/api/goal/list` | `{}` | `{ goals }`，新设的在前。每项 `{ process, text?, by?, at?, status?, end?: { kind, reason, at }, cleared, stepsDone, stepsTotal, step, stepN, resumes, idleRuns }`；`step` 是正在做的那一步，`stepN` 是它的序号（从 1 起），没有都是 `null`。读不出的文件跳过 |
 | `/api/goal/get` | `{ process }` | `{ goal }`：整份目标 json，没有是 `null` |
 | `/api/goal/set` | `{ process, text }` | `{ ok: true, pending, warn? }`。设目标，算用户设的（[kb-extras 的目标](kb-extras.md#目标d123)）。`pending` 是目标文件进了待换配置；`warn` 是没挂进会话的原因 |
 | `/api/goal/end` | `{ process, reason? }` | `{ ok: true }`。结束目标，种类是用户结束 |

@@ -83,3 +83,9 @@
 :root[data-theme="vscode"] .asecs { background: transparent; clip-path: none; padding: 0; }
 :root[data-theme="vscode"] .asec { background: transparent; }
 :root[data-theme="vscode"] .asec[aria-current="page"] { background: var(--sel); }
+
+/* 目标（css/goal.css）：令牌换不掉的几处 */
+/* 铭牌上的“目标”牌：上面的通用规则会把它的底色也换成灰，出错的橙要补回来 */
+:root[data-theme="vscode"] .plate-tags dd.g.w { background: var(--warn); color: var(--on-fill); }
+/* 写信框拨到设目标：顶边在这里只是一道细线，用整条的蓝标出来 */
+:root[data-theme="vscode"] .dock.k-goal .dk-edge { background: var(--acc); }

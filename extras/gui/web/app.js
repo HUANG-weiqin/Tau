@@ -14,6 +14,8 @@ import { formatDuration } from "./lib/format.js";
 import { jobTable, jobCounts, NO_CALL } from "./lib/jobs.js";
 import { createJobsData } from "./jobsdata.js";
 import { createGoalsData } from "./goalsdata.js";
+import { briefOf, stopToast } from "./lib/goal.js";
+import { carryTab, tabMax, PROC_TAB } from "./lib/tabs.js";
 import * as gs from "./lib/state.js";
 import { formatHash, parseHash } from "./lib/route.js";
 import { Rail } from "./ui/rail.js";
@@ -35,6 +37,7 @@ import { PresetsPage } from "./ui/presets-page.js";
 import { MemoriesPage } from "./ui/memories-page.js";
 import { ToolsPage } from "./ui/tools-page.js";
 import { Notifier } from "./ui/notify.js";
+import { toggleGoalMode, focusCompose, editGoal } from "./ui/compose.js";
 import { pushRecent } from "./lib/models.js";
 import { ConfirmLayer, confirmOpen } from "./ui/remove.js";
 import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
@@ -86,7 +89,7 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {AssetView | null} assetView 资产页选中了什么：`id` 是预设 ID，`ns` 是记忆库名，`sec` 是工具页的分节，`isNew` 是新建态。
  * @property {"all" | "running" | "error"} filter 进程栏的筛选。
  * @property {string} query 进程栏的搜索词。
- * @property {number} tab 详情栏现在的选项卡，0 到 2。聚焦进程时 0 概况、1 改动、2 任务；聚焦项目时 0 概况、1 分支、2 任务。
+ * @property {number} tab 详情栏现在的选项卡（`lib/tabs.js`）。聚焦进程时 0 概况、1 目标、2 改动、3 任务；聚焦项目时 0 概况、1 分支、2 任务。
  * @property {JobsView} jobs 聚焦进程的任务表（`lib/jobs.js` 的 `jobTable`）。聚焦的不是进程时 `process` 是 null，`rows` 是空的。
  * @property {{ process: string, n: number } | null} jobView 任务查看器现在看的是哪个进程的哪个任务。换了聚焦的进程它就是 null。
  * @property {{ process: string, seq: number, id: string } | null} goto 等着消息流去办的“跳到调用”：哪个进程、调用所在的助手消息在段里的序号、调用 id。消息流办完（滚过去，或找不到弹提示）就用 `clearGoto` 清掉。
@@ -157,6 +160,12 @@ import { ServiceBanner, StartServiceButton } from "./ui/banner.js";
  * @property {(path: string, delta: number) => Promise<void>} movePinned 在钉住的顺序里挪一格。
  * @property {(from: string, to: string) => Promise<void>} reorderPinned 把 `from` 项目挪到 `to` 项目的位置。
  * @property {(key: string, pid: string) => Promise<void>} makeCurrent 把 `pid` 设成这个长期 Agent 的当前进程。`key` 是记忆库名（没有记忆的进程用预设 ID，D112）。
+ * @property {(id: string, text: string) => Promise<void>} goalSet 给进程设目标（`/api/goal/set`，算用户设的），成功后立刻重读目标。没挂进会话时弹提示。
+ * @property {(id: string) => Promise<void>} goalEnd 结束目标（种类是“你结束的”）。
+ * @property {(id: string) => Promise<void>} goalResume 已结束的目标接着跑（寄一封续跑信）。
+ * @property {(id: string) => Promise<void>} goalClear 收起目标条（目标文件从会话的 `context` 里拿掉）。
+ * @property {(id: string, text?: string) => void} goalEdit 写信框拨到设目标；给了 `text` 就填进去（“改”、“改成我的”）。
+ * @property {(id: string) => void} goalReply 聚焦写信框，拨回寄信（“去回话”）。
  * @property {(text: string) => void} toast 底下弹一句提示。
  * @typedef {AppData & AppReaders & AppActions} App
  */
@@ -672,7 +681,7 @@ function compute() {
     goals: goalsData.summaries(),
     goalsReady: goalsData.loaded(),
     goalsSettled: goalsData.settled(),
-    goalFile: goalsData.goal(),
+    goalFile: goalsData.goal(focusedId),
     chiefEntry,
     focusKind,
     focused,
@@ -731,7 +740,7 @@ function compute() {
       guardedNav(() => {
         follow(id);
         const keep = byId[id]?.kind === "chief" ? (project?.key ?? null) : null;
-        S.tab = Math.min(S.tab, 2);
+        S.tab = carryTab(S.tab, S.route.proc !== null ? "process" : "project", "process");
         // 从资产页点过来的：立刻切回项目调度台，现场（进程、项目）原样留着。
         S.view = null;
         setRoute({ proc: id, proj: keep });
@@ -739,6 +748,7 @@ function compute() {
     focusProject: (key) =>
       guardedNav(() => {
         if (key !== (project?.key ?? null)) S.query = "";
+        S.tab = carryTab(S.tab, S.route.proc !== null ? "process" : "project", "project");
         S.view = null;
         setRoute({ proc: null, proj: key });
       }),
@@ -921,7 +931,7 @@ function compute() {
       schedule();
     },
     setTab: (n) => {
-      S.tab = Math.max(0, Math.min(2, n));
+      S.tab = Math.max(0, Math.min(tabMax(focusKind), n));
       schedule();
     },
     setFilter: (f) => {
@@ -947,6 +957,24 @@ function compute() {
       });
     },
     makeCurrent: (preset, pid) => setGui((g) => gs.setCurrent(g, preset, pid)),
+    goalSet: (id, text) =>
+      loud(
+        api.goalSet(id, text).then((r) => {
+          goalsData.touch();
+          if (r.warn) toast(`目标设好了，但没挂进会话：${r.warn}`);
+        }),
+      ),
+    goalEnd: (id) => loud(api.goalEnd(id).then(() => goalsData.touch())),
+    goalResume: (id) =>
+      loud(
+        api.goalResume(id).then((r) => {
+          goalsData.touch();
+          if (r.warn) toast(`续跑信寄出了，但目标没挂进会话：${r.warn}`);
+        }),
+      ),
+    goalClear: (id) => loud(api.goalClear(id).then(() => goalsData.touch())),
+    goalEdit: (id, text) => editGoal(id, text),
+    goalReply: (id) => focusCompose(id),
     toast,
   };
   return { app, entries };
@@ -1024,6 +1052,12 @@ function onKey(e, app) {
     return;
   }
   // Alt+P / Alt+M / Alt+T：开全局资产页（预设、记忆库、工具）。停在同一页时再按一次回项目现场。输入时不抢。
+  // Alt+G：写信框在“寄信”和“设目标”之间拨档。输入时也管用。
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === "g" && app.focused && app.assetView === null) {
+    e.preventDefault();
+    toggleGoalMode(app.focused.id);
+    return;
+  }
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !typing) {
     const k = e.key.toLowerCase();
     const kind = k === "p" ? "presets" : k === "m" ? "memories" : k === "t" ? "tools" : null;
@@ -1057,9 +1091,10 @@ function onKey(e, app) {
     return;
   }
   // 资产页盖着项目调度台：看不见的详情栏选项卡和聚焦进程都不盲动。
-  if (e.ctrlKey && !e.altKey && /^[1-3]$/.test(e.key) && app.assetView === null) {
+  if (e.ctrlKey && !e.altKey && /^[1-4]$/.test(e.key) && app.assetView === null) {
     e.preventDefault();
-    app.setTab(Number(e.key) - 1);
+    // 项目只有三页：Ctrl+4 不动。
+    if (Number(e.key) - 1 <= tabMax(app.focusKind)) app.setTab(Number(e.key) - 1);
     return;
   }
   if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "n") {
@@ -1085,7 +1120,7 @@ function onKey(e, app) {
       if (app.focused.status === "running") app.stop(app.focused.id);
     } else {
       lastStopKey = now;
-      app.toast("再按一次 Ctrl+. 停止这一轮");
+      app.toast(stopToast(briefOf(app.goals[app.focused.id])));
     }
     return;
   }
@@ -1222,11 +1257,11 @@ function Root() {
   useEffect(() => {
     const id = app.focusedId;
     const rec = id ? S.store.procs[id] : undefined;
-    jobsData.sync({ self: rec?.self ?? null, pageOpen: app.assetView === null && app.focusKind === "process" && app.tab === 2, viewing: app.jobView !== null, liveEmpty: id ? streamingOutput(S.store, id) === "" : true });
+    jobsData.sync({ self: rec?.self ?? null, pageOpen: app.assetView === null && app.focusKind === "process" && app.tab === PROC_TAB.jobs, viewing: app.jobView !== null, liveEmpty: id ? streamingOutput(S.store, id) === "" : true });
   });
-  // 聚焦进程的目标数据：换了聚焦就读；“目标”页开着时每 2 秒读（页还没做，开着的条件先是 false）。
+  // 聚焦进程的目标数据：换了聚焦就读；“目标”页开着时每 2 秒读。
   useEffect(() => {
-    goalsData.sync({ id: app.focusedId, pageOpen: false });
+    goalsData.sync({ id: app.focusedId, pageOpen: app.assetView === null && app.focusKind === "process" && app.tab === PROC_TAB.goal });
   });
   // 换了聚焦的进程，任务查看器关掉。
   useEffect(() => {

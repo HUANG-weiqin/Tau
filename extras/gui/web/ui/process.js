@@ -8,6 +8,10 @@ import { jobCount, rulerOf } from "../lib/derive.js";
 import { jobStartsOf, NO_CALL } from "../lib/jobs.js";
 import { motionOn } from "../lib/motion.js";
 import { Band, FoldRow, Ts, UserRow, HandoffRow, AssistantRow, OrphanRow, LiveRow, HeldRow } from "./messages.js";
+import { GoalSetRow, ResumeRow, HaltRow, GoalEndRow } from "./goalmsg.js";
+import { GoalBar } from "./goal.js";
+import { barOf, briefOf, plateOf, stopTitle, withGoalEnd } from "../lib/goal.js";
+import { PROC_TAB } from "../lib/tabs.js";
 import { Compose } from "./compose.js";
 import { JobDock } from "./jobs.js";
 import { JobViewer } from "./jobview.js";
@@ -52,6 +56,8 @@ function Plate({ app, e }) {
   const seg = e.self.segment;
   const lastLabel = running ? "已等" : "已空闲";
   const jobs = jobCount(e);
+  const gb = briefOf(app.goals[e.id]);
+  const gp = plateOf(gb);
   return html`<section class=${`plate-wrap ${error ? "err" : ""}`} aria-label="当前聚焦的进程">
     <${Tex} kind="tx-grid-d2" />
     <div class=${`plate ${error ? "err" : ""}`} key=${error ? "e" : "n"}>
@@ -65,7 +71,8 @@ function Plate({ app, e }) {
         ${e.kind === "temp" && title.note && html`<div class="mono" style="font-size:11px;margin-top:6px">${title.note}</div>`}
         <dl class="plate-tags">
           <div><dt>阶段</dt><dd>${d.label}</dd></div>
-          ${jobs > 0 && html`<div><dt>任务</dt><dd class="jmd"><button type="button" class="jm jm-b" aria-label=${`任务 ${jobs}，打开详情栏的任务页`} title="已放手、还在跑的任务。点一下打开详情栏的“任务”页" onClick=${() => app.setTab(2)}><i class="pulse" aria-hidden="true"></i><b>${jobs}</b></button></dd></div>`}
+          ${gp && html`<div><dt>目标</dt><dd class=${`mono g${gp.warn ? " w" : ""}`}>${gp.text}</dd></div>`}
+          ${jobs > 0 && html`<div><dt>任务</dt><dd class="jmd"><button type="button" class="jm jm-b" aria-label=${`任务 ${jobs}，打开详情栏的任务页`} title="已放手、还在跑的任务。点一下打开详情栏的“任务”页" onClick=${() => app.setTab(PROC_TAB.jobs)}><i class="pulse" aria-hidden="true"></i><b>${jobs}</b></button></dd></div>`}
           ${error && html`<div><dt>上一轮</dt><dd class="w">出错</dd></div>`}
           ${e.self.phase.tag === "idle" && e.self.phase.ended && !error ? html`<div><dt>上一轮</dt><dd>${d.endedText}</dd></div>` : null}
           <div><dt>${lastLabel}</dt><dd class="mono">${d.dur}</dd></div>
@@ -84,7 +91,7 @@ function Plate({ app, e }) {
           <${Pill} size="sm" label="换段" icon="reply" chip="gray" disabled=${running || !canHandoff(app.messages(e.id))} title=${running ? "进程在跑时不能换段" : !canHandoff(app.messages(e.id)) ? "这一段里还没有助手的回复，没有可交接的内容" : "寄一封换段信：下一轮只带交接说明，不用按整段重新算"} onClick=${() => app.handoff(e.id)} />
         </div>
         <div class="plate-act-row">
-          <${Pill} size="sm" label="停止" icon="stop" chip="red" disabled=${!running} title="Ctrl+. 按两次" onClick=${() => app.stop(e.id)} />
+          <${Pill} size="sm" label="停止" icon="stop" chip="red" disabled=${!running} title=${stopTitle(gb)} onClick=${() => app.stop(e.id)} />
           <${Pill} size="sm" label="删除" icon="trash" chip="red" disabled=${running} title=${running ? "进程在跑时不能删除" : "删掉这个进程和它的全部段"} onClick=${(/** @type {Event} */ ev) => askRemove(e.id, /** @type {Element} */ (ev.currentTarget))} />
         </div>
       </div>
@@ -106,7 +113,7 @@ function EndBand({ app, e, ts, turn, msgs }) {
       <h2>出错：${reason}</h2>
       <p>${broke ? "正在跑的命令记为“被中断，结果未知”，后面的记为“未执行”。" : ""}tau 不自动重做任何事，重不重做由你定。</p>
       <div style="display:flex;flex-wrap:wrap;gap:8px">
-        <${Pill} kind="warn" icon="arrow" label="看它改了什么" onClick=${() => app.setTab(1)} />
+        <${Pill} kind="warn" icon="arrow" label="看它改了什么" onClick=${() => app.setTab(PROC_TAB.changes)} />
         <${Pill} icon="fork" label=${turn === null ? "复制整个当前段分叉（这一轮的开头在上一段）" : "从出错前分叉"} onClick=${() => (turn === null ? app.fork(e.id) : app.fork(e.id, turn))} />
       </div>
     </div>
@@ -138,6 +145,10 @@ function Stream({ app, e }) {
   const onFork = (/** @type {number} */ seq) => app.fork(e.id, seq);
   const items = itemsOf(msgs, base);
   const starts = jobStartsOf(items);
+  // 目标结束的结算卡按目标文件的结束时刻插进消息流（预览只有末尾一截，不插）。
+  // 折叠中间的消息以后再插，免得卡被折进去；进程出错时，卡排在出错带下面，不在消息里找位置（gui.md 5.5）。
+  const withEnd = (/** @type {any[]} */ list) => (pv || error ? list : withGoalEnd(list, app.goalFile, msgs, base));
+  const endCards = pv || !error ? [] : withGoalEnd([], app.goalFile, msgs, base);
   // 正在写的字将来是当前段第 e.self.messages 条消息。写完了、历史还没读到那条的，先留住（typer.js）。
   const awaiting = e.self.phase.tag === "awaitingModel";
   const liveSeq = awaiting ? e.self.messages : -1;
@@ -244,11 +255,11 @@ function Stream({ app, e }) {
     rows.push(html`<${Band} label="这一轮" text="开头在上一段，这一段里是它的后半" warn=${true} />`);
     rows.push(...renderItems(app, e, items, cur, running, onFork, starts));
   } else {
-    const shown = openMid ? items : foldMiddle(items, 2, 14);
+    const shown = withEnd(openMid ? items : foldMiddle(items, 2, 14));
     const folded = shown.length !== items.length || shown.some((x) => x.kind === "fold");
     shown.forEach((it, i) => {
       if (it.kind === "fold") {
-        const next = shown[i + 1];
+        const next = shown.slice(i + 1).find((x) => x.kind !== "goalEnd");
         const n = next && next.kind !== "fold" ? next.seq - it.from : it.to - it.from + 1;
         rows.push(html`<${FoldRow} text=${`中间还有 ${n} 条消息`} onOpen=${() => setOpenMid(true)} />`);
       } else rows.push(...renderItems(app, e, [it], cur, running, onFork, starts));
@@ -262,6 +273,7 @@ function Stream({ app, e }) {
       const last = msgs[msgs.length - 1];
       const turnMsgs = turn !== null ? msgs.slice(turn) : msgs;
       rows.push(html`<${EndBand} app=${app} e=${e} ts=${last ? last.timestamp : null} turn=${turn} msgs=${turnMsgs} />`);
+      for (const c of endCards) rows.push(html`<${GoalEndRow} key=${`ge${e.id}:${cur}`} app=${app} item=${c} />`);
     }
   } else {
     // 写完了、历史还没到的字留着；后面有新的正在写的行时，工作条只留在最后那行。
@@ -299,6 +311,10 @@ function renderItems(app, e, items, seg, running, onFork, starts) {
     if (it.kind === "user") out.push(html`<${UserRow} key=${`u${e.id}:${seg}:${it.seq}`} app=${app} item=${it} onFork=${onFork} />`);
     else if (it.kind === "handoff") out.push(html`<${HandoffRow} key=${`h${e.id}:${seg}:${it.seq}`} app=${app} item=${it} segment=${seg} />`);
     else if (it.kind === "assistant") out.push(html`<${AssistantRow} key=${`a${e.id}:${seg}:${it.seq}`} app=${app} item=${it} running=${running && e.self.phase.tag === "awaitingTool"} slot=${slotKey(e.id, seg, it.seq)} out=${app.streamOutput(e.id)} starts=${starts} />`);
+    else if (it.kind === "goalSet") out.push(html`<${GoalSetRow} key=${`gs${e.id}:${seg}:${it.seq}`} app=${app} item=${it} onFork=${onFork} />`);
+    else if (it.kind === "resume") out.push(html`<${ResumeRow} key=${`gr${e.id}:${seg}:${it.seq}`} app=${app} item=${it} />`);
+    else if (it.kind === "halt") out.push(html`<${HaltRow} key=${`gh${e.id}:${seg}:${it.seq}`} item=${it} />`);
+    else if (it.kind === "goalEnd") out.push(html`<${GoalEndRow} key=${`ge${e.id}:${seg}`} app=${app} item=${it} />`);
     else if (it.kind === "orphanResult") out.push(html`<${OrphanRow} key=${`o${e.id}:${seg}:${it.seq}`} app=${app} item=${it} />`);
   }
   return out;
@@ -314,8 +330,10 @@ export function ProcessView({ app }) {
   const note = e.status === "error" || ended === "stopped" || ended === "stepLimit" ? carryNote(ended) : null;
   // 临时进程的标题是第一封信的第一行，可能很长；写信框里只写开头。
   const name = e.kind === "temp" ? clipText(app.titleOf(e.id).title, 16) : e.name;
+  const bar = barOf(app.goalFile);
   return html`<${Fragment}>
     <${Plate} app=${app} e=${e} />
+    ${bar && html`<${GoalBar} key=${e.id} app=${app} id=${e.id} b=${bar} />`}
     <${Stream} app=${app} e=${e} />
     <${JobDock} app=${app} e=${e} />
     <${Compose} key=${e.id} app=${app} e=${e} name=${name} note=${note} />

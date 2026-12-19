@@ -135,6 +135,8 @@ export function createGoalsData(io) {
   let gen = 0;
   /** `undefined` 是还没读到；`null` 是读到了、没有目标文件。 @type {GoalFile | null | undefined} */
   let focusGoal = undefined;
+  /** `focusGoal` 是哪个进程的。聚焦刚换、`sync` 还没跑的那一帧，旧进程的目标不能当新进程的。 @type {string | null} */
+  let focusFor = null;
   let focusJson = "";
   const getLane = lane(async () => {
     const g = gen;
@@ -145,6 +147,7 @@ export function createGoalsData(io) {
     const j = JSON.stringify(goal);
     if (focusGoal === undefined || j !== focusJson) {
       focusGoal = goal;
+      focusFor = id;
       focusJson = j;
       io.changed();
     }
@@ -166,8 +169,8 @@ export function createGoalsData(io) {
     loaded: () => loaded,
     /** 摘要是不是不比已经收到的 `update` 旧：每个 `update` 之后，要等一次在它之后开始、并且成功的读。通知拿它判断“目标还在不在进行”（lib/notify.js）。 */
     settled: () => covered === wanted,
-    /** 聚焦进程的整份目标：`undefined` 还没读到，`null` 没有目标文件。读的是不是聚焦的那个由 `sync` 保证，聚焦换了就清掉。 */
-    goal: () => focusGoal,
+    /** 聚焦进程的整份目标：`undefined` 还没读到，`null` 没有目标文件。聚焦换了就清掉；给了 `id` 的，读到的不是它的也是 `undefined`。 @param {string | null} [id] */
+    goal: (id) => (id !== undefined && id !== focusFor ? undefined : focusGoal),
     /** 任何进程的 `update` 到了：摘要重读；是聚焦的进程，整份也重读（都节流 1 秒）。 @param {string} id */
     noteUpdate(id) {
       wanted++;
@@ -198,6 +201,7 @@ export function createGoalsData(io) {
         getLane.stop();
         const had = focusGoal !== undefined;
         focusGoal = undefined;
+        focusFor = null;
         focusJson = "";
         if (had) io.changed();
         if (f.id !== null) getLane.now();

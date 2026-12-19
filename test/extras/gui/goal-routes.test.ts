@@ -128,13 +128,13 @@ describe("/api/goal/list 和 /api/goal/get", () => {
     assert.deepEqual(mine.map((g) => g.process), [b, a, c], "按设定时刻，新的在前；没有目标的排最后");
     assert.deepEqual(mine.find((g) => g.process === a), {
       process: a, text: "把测试跑通", by: "user", at: 100, status: "run", cleared: false,
-      stepsDone: 1, stepsTotal: 3, step: "改代码", resumes: 2, idleRuns: 1,
+      stepsDone: 1, stepsTotal: 3, step: "改代码", stepN: 2, resumes: 2, idleRuns: 1,
     });
     assert.deepEqual(mine.find((g) => g.process === b), {
       process: b, text: "把测试跑通", by: "model", at: 300, status: "ended", end: { kind: "blocked", reason: "要你定", at: 400 }, cleared: true,
-      stepsDone: 0, stepsTotal: 0, step: null, resumes: 0, idleRuns: 0,
+      stepsDone: 0, stepsTotal: 0, step: null, stepN: null, resumes: 0, idleRuns: 0,
     });
-    assert.deepEqual(mine.find((g) => g.process === c), { process: c, cleared: false, stepsDone: 0, stepsTotal: 1, step: "只有清单", resumes: 0, idleRuns: 0 });
+    assert.deepEqual(mine.find((g) => g.process === c), { process: c, cleared: false, stepsDone: 0, stepsTotal: 1, step: "只有清单", stepN: 1, resumes: 0, idleRuns: 0 });
   });
 
   test("list：目录不在是空数组", async () => {

@@ -81,7 +81,7 @@
 .dk-fate { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .dk-tok { flex: none; font-stretch: 62%; font-weight: 900; font-size: 26px; line-height: 1; letter-spacing: -.005em; color: var(--fg); }
 .dk-tcap { flex: none; font-size: 12px; font-weight: 900; color: var(--fg2); white-space: nowrap; }
-.dk-fate p { min-width: 0; font-size: 12px; font-weight: 800; line-height: 1.3; color: var(--fg); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.dk-fate p { min-width: 0; font-size: 12px; font-weight: 800; line-height: 1.3; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dock.k-run .dk-tok { color: var(--acc-t); }
 .dock.k-err .dk-tok { color: var(--warn-t); }
 

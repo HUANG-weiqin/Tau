@@ -12,6 +12,7 @@ import { Markdown, CopyReply } from "./mdview.js";
 import { Follower } from "./follow.js";
 import { askRemove } from "./remove.js";
 import { noticeFailed, noticeTitle } from "../lib/jobs.js";
+import { PROC_TAB } from "../lib/tabs.js";
 
 /**
  * 总管按哪个键记当前进程（D112）：有记忆库就是库名，没有就是预设 ID。
@@ -110,7 +111,7 @@ function ForYou({ app, close }) {
                 <p>${proj ? html`<span class="dim ch-gap">${proj.name}</span>` : null}<b class="ch-gap">${e ? nameOf(app, e) : a.preset}</b><span class="mono dim ch-gap">${a.id}</span>
                   ${err ? ` 这一轮出错${a.detail ? "：" + clipText(a.detail, 60) : ""}。` : ` 做完了。分支 ${a.detail} 还没合并。`}</p>
                 <div class="ch-acts">
-                  <${Pill} size="sm" kind=${err ? "" : "accent"} label=${err ? "去看看" : "看改动"} onClick=${() => go(a.id, err ? 0 : 1)} />
+                  <${Pill} size="sm" kind=${err ? "" : "accent"} label=${err ? "去看看" : "看改动"} onClick=${() => go(a.id, err ? PROC_TAB.overview : PROC_TAB.changes)} />
                   ${!err && html`<${Pill} size="sm" label="稍后" onClick=${() => { later.add(`${a.kind}:${a.id}`); again((n) => n + 1); }} />`}
                 </div>
               </div>

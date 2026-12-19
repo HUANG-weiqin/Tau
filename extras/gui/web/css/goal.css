@@ -1,0 +1,297 @@
+/* 目标（D123）的样式：目标条、进程栏小标、消息流里的目标条目、写信框的拨档、详情栏的目标页。
+   实样在 docs/design/mock/goal/（2026-12-18 用户定的）。取值照 docs/design/gui.md 第 8、9 节：墨黑加一种专色黄；字号差八倍；暗边亮台；直角和 45° 切角；不用透视。
+   一屏最多一大块黄：大块留给铭牌。目标条是暗的，黄只做小记号（左边一条、步骤格、括号、标签）。
+   警示橙只用于出错。卡住不是出错：用斜纹，不用橙。
+   只用令牌（base.css），不写死颜色：亮、夜间、VS Code 三套配色靠令牌换。VS Code 里令牌换不掉的在 vscode.css 末尾。 */
+
+/* 小键：和任务实样的 .jk 同一家族 */
+.gkey { height: 24px; min-width: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--ink5); background: var(--ink3); color: var(--fg); font-family: var(--ui); font-size: var(--fs-xs); font-weight: 800; white-space: nowrap; box-shadow: 0 1.5px 0 var(--ink0); transition: color var(--t-fast) var(--ease-in), background-color var(--t-fast) var(--ease-in), border-color var(--t-fast) var(--ease-in), transform 70ms var(--ease-in); }
+.gkey:hover:not([disabled]) { border-color: var(--acc); background: var(--acc); color: var(--on-fill); }
+.gkey:active:not([disabled]) { transform: translateY(1px); box-shadow: none; }
+.gkey.pri { background: var(--acc); border-color: var(--acc); color: var(--on-fill); }
+.gkey.pri:hover { background: var(--acc-hot); border-color: var(--acc-hot); }
+.gkey.arm { border-color: var(--warn); background: var(--warn); color: var(--on-fill); }
+.gkey svg { flex: none; }
+
+/* ============================================================
+   1. 目标条：铭牌下面一条暗色的任务带。
+      左块和写信框左块同宽，上下对齐：上面是你定的目标，下面是你写的信。
+      中间是你的原话（左边一条竖线，和“你”的信同一个记号）。
+      右边是它自己记的步骤：压窄的大数字，加一排格子，一格一步。
+   ============================================================ */
+.gbar { position: relative; z-index: 2; flex: none; display: grid; grid-template-rows: 1fr; container: gbar / inline-size; background: var(--ink1); color: var(--fg); box-shadow: 0 10px 22px color-mix(in srgb, var(--ink0) 18%, transparent); transition: grid-template-rows var(--t-mid) var(--ease-in); }
+.gbar.out { grid-template-rows: 0fr; transition: grid-template-rows var(--t-leave) var(--ease-out); }
+.gbar[hidden] { display: none; }
+.gb-in { position: relative; min-height: 0; overflow: hidden; display: grid; grid-template-columns: 200px minmax(0, 1fr) minmax(232px, 300px); border-top: 1px solid var(--ink0); box-shadow: inset 0 -1px 0 var(--ink4); }
+.gbar.in .gb-in { animation: tau-fade var(--t-slow) var(--ease-in); }
+
+.gb-side { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 14px 9px 18px; background: var(--ink3); border-right: 1px solid var(--ink0); overflow: hidden; }
+.gb-side > :not(.tx) { position: relative; }
+.gb-side::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 4px; background: var(--acc); transition: background-color var(--t-mid) var(--ease-in); }
+.gb-hatch { opacity: 0; transition: opacity var(--t-mid) var(--ease-in); }
+.gb-k { font-stretch: 125%; font-weight: 800; font-size: 10px; line-height: 1.2; letter-spacing: .32em; color: var(--acc-t); }
+.gb-rs { flex: none; font-size: 10.5px; color: var(--fg3); }
+.gb-rs.on { color: var(--fg); }
+.gb-st { display: flex; align-items: center; gap: 9px; margin-top: 2px; min-width: 0; }
+.gb-st b { font-size: 21px; font-weight: 900; line-height: 1.12; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gb-lamp { width: 11px; height: 11px; flex: none; background: var(--acc); animation: tau-pulse 1.6s ease-in-out infinite; }
+.gb-meta { font-size: 10.5px; line-height: 1.4; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.gb-main { display: flex; flex-direction: column; justify-content: center; gap: 7px; min-width: 0; padding: 10px 20px 10px 20px; }
+.gb-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; margin: 0; padding: 0 0 0 12px; border: 0; background: none; color: var(--fg); text-align: left; font-family: var(--ui); font-size: 14.5px; font-weight: 800; line-height: 1.5; box-shadow: inset 3px 0 0 var(--fg3); cursor: pointer; }
+.gb-text:hover { box-shadow: inset 3px 0 0 var(--fg); }
+.gb-text[aria-expanded="true"] { -webkit-line-clamp: unset; line-clamp: unset; }
+.gb-now { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 15px; font-size: 12px; color: var(--fg2); white-space: nowrap; }
+.gb-now .tag { flex: none; }
+.gb-now .tag.line { color: var(--acc-t); }
+.gb-now b { color: var(--fg); font-weight: 800; overflow: hidden; text-overflow: ellipsis; }
+.gb-now .mono { flex: none; color: var(--fg3); font-size: 11px; }
+.gb-now .q { overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-weight: 700; }
+
+.gb-track { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; column-gap: 14px; row-gap: 8px; align-items: end; min-width: 0; padding: 9px 14px 9px 16px; background: var(--ink2); border-left: 1px solid var(--ink0); }
+.gb-n { grid-row: 1; display: flex; align-items: baseline; gap: 1px; white-space: nowrap; }
+.gb-big { font-size: 50px; font-weight: 900; line-height: .82; letter-spacing: -.01em; color: var(--fg); }
+.gb-of { font-size: 22px; font-weight: 800; color: var(--fg2); }
+.gb-nl { margin-left: 6px; font-size: 11px; font-weight: 700; color: var(--fg3); }
+.gb-cells { grid-row: 1; align-self: end; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; min-width: 0; padding-bottom: 3px; }
+.gb-cells i { height: 9px; background: var(--ink4); transition: background-color var(--t-mid) var(--ease-in); }
+.gb-cells i.d { background: var(--acc); }
+.gb-cells i.n { background: repeating-linear-gradient(-45deg, var(--acc) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--acc); animation: tau-pulse 1.6s ease-in-out infinite; }
+.gb-cells .gb-empty { font-size: 11px; color: var(--fg3); white-space: nowrap; }
+.gb-keys { grid-column: 1 / -1; grid-row: 2; display: flex; justify-content: flex-end; gap: 4px; }
+
+.gb-who { flex: none; font-size: 11px; font-weight: 800; color: var(--fg2); }
+.gb-who.m { color: var(--acc-t); }
+/* 结束以后，主角换成理由：你回来第一眼要看的是“为什么停了” */
+.gb-text.rsn { box-shadow: none; padding-left: 0; }
+.gb-text.rsn .tag { margin-right: 8px; vertical-align: 1px; }
+.gb-now .q { color: var(--fg2); font-weight: 400; }
+
+/* 状态 */
+.gbar[data-st="resume"] .gb-lamp { animation-duration: .5s; }
+.gbar[data-st="resume"] .gb-st b { color: var(--acc-t); }
+.gbar[data-st="ended"] .gb-lamp { animation: none; }
+.gbar[data-st="ended"] .gb-cells i.n { animation: none; }
+.gbar[data-st="ended"] .gb-side::before { background: var(--fg3); }
+/* 完成：安静。格子满了，大数字黄 */
+.gbar[data-end="done"] .gb-lamp { background: var(--fg2); }
+.gbar[data-end="done"] .gb-big { color: var(--acc-t); }
+/* 需要你：唯一要你动手的结束。黄括号把整条框起来 */
+.gbar[data-end="blocked"] .gb-side::before { background: var(--acc); }
+.gbar[data-end="blocked"] .gb-st b { color: var(--acc-t); }
+.gbar[data-end="blocked"] .gb-in::after { content: ""; position: absolute; inset: 3px; pointer-events: none; --c: var(--acc); --a: 14px; --w: 3px;
+  background:
+    linear-gradient(var(--c), var(--c)) 0 0 / var(--a) var(--w) no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 0 / var(--w) var(--a) no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 0 / var(--a) var(--w) no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 0 / var(--w) var(--a) no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 100% / var(--a) var(--w) no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 100% / var(--w) var(--a) no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 100% / var(--a) var(--w) no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 100% / var(--w) var(--a) no-repeat;
+  animation: tau-fade var(--t-mid) var(--ease-in); }
+.gbar[data-end="blocked"] .gb-lamp { background: var(--acc); }
+/* 卡住：斜纹，不用橙。它不是出错 */
+.gbar[data-end="stuck"] .gb-hatch { opacity: 1; background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--fg) 7%, transparent) 0 2px, transparent 2px 8px); }
+.gbar[data-end="stuck"] .gb-lamp, .gbar[data-end="stopped"] .gb-lamp, .gbar[data-end="user"] .gb-lamp { background: transparent; box-shadow: inset 0 0 0 2px var(--fg2); }
+/* 出错：橙只用在这里 */
+.gbar[data-end="error"] .gb-side::before { background: var(--warn); }
+.gbar[data-end="error"] .gb-st b { color: var(--warn-t); }
+.gbar[data-end="error"] .gb-lamp { background: var(--warn); }
+.gbar[data-st="ended"] .gb-k { color: var(--fg2); }
+
+@container gbar (max-width: 760px) {
+  .gb-in { grid-template-columns: minmax(0, 1fr) auto; }
+  .gb-side { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; padding: 6px 12px 6px 16px; border-right: 0; border-bottom: 1px solid var(--ink0); }
+  .gb-side .dk-lbl { flex: none; }
+  .gb-side .dk-tick { display: none; }
+  .gb-st { margin-top: 0; }
+  .gb-st b { font-size: 16px; }
+  .gb-meta { margin-left: auto; }
+  .gb-main { padding: 8px 12px; }
+  .gb-track { padding: 8px 12px; }
+  .gb-cells { display: none; }
+  .gb-big { font-size: 38px; }
+}
+@container gbar (min-width: 1200px) {
+  .gb-in { grid-template-columns: 236px minmax(0, 1fr) minmax(260px, 340px); }
+}
+
+/* 铭牌上多一格“目标” */
+.plate-tags dd.g { background: var(--ink); color: var(--fg); box-shadow: none; }
+.plate-tags dd.g.w { background: var(--warn); color: var(--on-fill); }
+
+/* ============================================================
+   2. 进程栏上的目标记号：一排细格加“3/7”。等你回话时写“等你”
+   ============================================================ */
+.gm { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-family: var(--mono); font-size: var(--fs-micro); line-height: 1.5; box-shadow: inset 0 0 0 1px currentColor; white-space: nowrap; }
+.gm b { font-weight: 700; }
+.gm-c { display: inline-flex; gap: 1px; }
+.gm-c i { width: 3px; height: 8px; background: var(--ink5); }
+.gm-c i.d { background: var(--acc); }
+.gm-c i.n { background: var(--fg); animation: tau-pulse 1.6s ease-in-out infinite; }
+.gm.end { font-family: var(--ui); font-weight: 800; }
+.gm.k-done, .gm.done { opacity: .6; font-family: var(--mono); font-weight: 400; }
+.gm.k-blocked { background: var(--acc); color: var(--on-fill); box-shadow: none; }
+.gm.k-stuck { background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--fg) 16%, transparent) 0 1.5px, transparent 1.5px 5px); }
+.gm.k-error { background: var(--warn); color: var(--on-fill); box-shadow: none; }
+.gm.k-stopped, .gm.k-user { opacity: .7; }
+.row[aria-current] .gm-c i { background: color-mix(in srgb, var(--on-fill) 22%, transparent); }
+.row[aria-current] .gm-c i.d { background: var(--on-fill); }
+.row[aria-current] .gm-c i.n { background: var(--on-fill); }
+.row[aria-current] .gm.k-blocked { background: var(--ink); color: var(--acc); }
+
+/* ============================================================
+   3. 消息流
+   ============================================================ */
+/* 3.1 你设的目标：你的信的一种。左边一条黄，抬头写“设目标”，正文大一号 */
+.card.letter.me.goalset { box-shadow: inset 4px 0 0 var(--acc), 0 1px 2px color-mix(in srgb, var(--ink0) 6%, transparent); }
+.goalset .lh.me { gap: 4px 10px; padding-left: 16px; }
+.goalset .lh.me .label { margin-left: auto; color: var(--tx2); }
+.goalset .lbody { padding: 10px 18px 12px 18px; font-size: 16px; font-weight: 700; line-height: 1.65; }
+.gs-f { display: flex; align-items: center; gap: 8px; margin: 0 18px; padding: 8px 0 11px; border-top: 1px dashed var(--line-l); font-size: var(--fs-sm); color: var(--tx2); }
+.gs-f::before { content: ""; width: 6px; height: 6px; flex: none; background: var(--tx); }
+
+/* 3.2 自动续跑：不是你写的信，是界面替你寄的。写成一行，原文折起 */
+.cont { display: flex; flex-direction: column; max-width: var(--col); min-width: 0; animation: tau-rise var(--t-mid) var(--ease-in); }
+.cont-r { display: flex; align-items: stretch; min-width: 0; font-size: var(--fs-sm); line-height: 1.5; filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--ink0) 8%, transparent)); }
+.cont-k { flex: none; display: flex; align-items: center; gap: 7px; padding: 3px 11px 3px 10px; background: var(--ink); color: var(--acc-t); font-weight: 900; white-space: nowrap; }
+.cont-k .num { font-size: 15px; line-height: 1; color: var(--fg); }
+.cont-t { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 3px 26px 3px 12px; background: var(--card); color: var(--tx); clip-path: polygon(0 0, 100% 0, calc(100% - 12px) 100%, 0 100%); }
+.cont-t > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cont-t .dim { color: var(--tx2); }
+.cont-t .link { min-height: 22px; flex: none; color: var(--tx); font-size: var(--fs-xs); }
+.cont pre { margin: 4px 0 0; padding: 8px 12px; max-width: 760px; background: rgb(var(--k) / .055); box-shadow: inset 2px 0 0 rgb(var(--k) / .38); font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.6; color: var(--tx); white-space: pre-wrap; }
+.cont.idle .cont-k { color: var(--fg2); }
+.cont.idle .cont-t { background: transparent; box-shadow: inset 0 0 0 1px rgb(var(--k) / .3); clip-path: none; }
+
+/* 3.3 清单的工具条：不列全文，只写这一次改了什么 */
+.call.td .clabel { background: var(--ink0); box-shadow: inset 3px 0 0 var(--acc); }
+.call.td .cbody { font-family: var(--ui); gap: 4px 6px; }
+.tdc { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 1px 8px 1px 6px; font-size: var(--fs-sm); font-weight: 700; line-height: 1.5; color: var(--fg2); box-shadow: inset 0 0 0 1px var(--ink5); white-space: nowrap; }
+.tdc .mono { font-size: 10.5px; color: var(--fg3); }
+.tdc i { width: 8px; height: 8px; flex: none; box-shadow: inset 0 0 0 1.5px var(--fg3); }
+.tdc.ok { color: var(--fg); }
+.tdc.ok i { background: var(--acc); box-shadow: none; }
+.tdc.now { color: var(--acc-t); box-shadow: inset 0 0 0 1px var(--acc); }
+.tdc.now i { background: repeating-linear-gradient(-45deg, var(--acc) 0 1.5px, transparent 1.5px 4px); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.tdc.new { color: var(--fg); }
+.call.td .cr { margin-left: auto; color: var(--fg2); font-weight: 700; }
+.call.td .cr b { color: var(--fg); }
+.td-all { margin: 0; padding: 6px 0 8px; list-style: none; border-top: 1px solid var(--ink4); background: var(--ink2); }
+.td-all li { display: flex; align-items: center; gap: 10px; padding: 3px 14px; font-size: var(--fs-sm); color: var(--fg2); }
+.td-all li .mono { width: 18px; font-size: 10.5px; color: var(--fg3); }
+.td-all li.ok { color: var(--fg); }
+.td-all li.now { color: var(--acc-t); font-weight: 800; }
+
+/* 3.4 目标结束：一张结算卡。只是报告，不用你点什么。
+   左边一条竖线标结束的种类：完成是墨色，需要你是黄，出错是橙，卡住和你结束的是灰。 */
+.gend { position: relative; max-width: 760px; background: var(--card); color: var(--tx); clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--ink0) 10%, transparent)); animation: tau-rise var(--t-slow) var(--ease-in); overflow: hidden; }
+.gend::before { content: ""; position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ink); }
+.gend.k-blocked::before { background: var(--acc); }
+.gend.k-error::before { background: var(--warn); }
+.gend.k-stuck::before, .gend.k-stopped::before, .gend.k-user::before { background: rgb(var(--k) / .35); }
+.gend .lh { padding-left: 18px; }
+.gend .lh .mono { color: var(--fg2); }
+.ge-by { margin-left: auto; font-weight: 800; color: var(--fg); }
+.gend.k-error .lh-k { color: var(--warn-t); }
+.ge-b { position: relative; padding: 12px 18px 14px 20px; display: flex; flex-direction: column; gap: 8px; }
+.ge-ghost { position: absolute; z-index: 0; right: 18px; top: -10px; font-size: 104px; font-weight: 900; line-height: .9; color: transparent; -webkit-text-stroke: 1.5px rgb(var(--k) / .12); pointer-events: none; user-select: none; }
+.ge-b > :not(.ge-ghost) { position: relative; z-index: 1; }
+.ge-k { display: flex; align-items: center; gap: 10px; }
+.ge-k .dim { font-size: var(--fs-xs); color: var(--tx2); }
+.ge-lead { margin: 0; font-size: 18px; font-weight: 900; line-height: 1.45; }
+.gend.k-blocked .ge-lead, .gend.k-error .ge-lead, .gend.k-stuck .ge-lead { font-size: 15.5px; font-weight: 800; line-height: 1.7; }
+.ge-sum { margin: 0; padding: 0 0 0 18px; font-size: var(--fs-body); line-height: 1.7; }
+.ge-sum li { list-style: square; }
+.ge-sum li::marker { color: rgb(var(--k) / .45); }
+.gend code { font-family: var(--mono); font-size: .9em; padding: 0 3px; background: rgb(var(--k) / .07); }
+.ge-a { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.ge-a .dim { font-size: var(--fs-sm); color: var(--tx2); }
+
+/* 3.5 它自己设的目标：在它的回复里，一张暗卡，标明是它设的 */
+.gself { max-width: 760px; background: var(--ink2); color: var(--fg); box-shadow: inset 0 0 0 1px var(--ink4), inset 4px 0 0 var(--acc); animation: tau-rise var(--t-slow) var(--ease-in); }
+.gself-h { display: flex; align-items: center; gap: 10px; padding: 9px 14px 0 18px; }
+.gself-h .tag.line { color: var(--acc-t); }
+.gself-h .label { margin-left: auto; color: var(--fg3); }
+.gself p { margin: 0; padding: 7px 18px 6px 18px; font-size: 15px; font-weight: 800; line-height: 1.6; }
+.gself-f { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 4px 14px 8px 18px; border-top: 1px dashed var(--ink4); font-size: var(--fs-sm); color: var(--fg2); }
+.gself-f .link { color: var(--fg); min-height: 24px; }
+.gself-f .link:first-of-type { margin-left: auto; }
+.tdc.hot { background: var(--acc); color: var(--on-fill); box-shadow: none; font-weight: 900; }
+
+/* 3.6 这一轮停在半路：它自己结束了这一轮，目标还没标完成。一行灰字，紧跟着就是续跑 */
+.stopline { display: flex; align-items: center; gap: 10px; font-size: var(--fs-xs); color: var(--tx2); min-width: 0; }
+.stopline::before { content: ""; width: 24px; height: 1px; flex: none; background: rgb(var(--k) / .32); }
+.stopline b { color: var(--tx); font-weight: 800; }
+
+/* ============================================================
+   4. 写信框：左块多一个拨档。拨到“设目标”，这一封就是目标
+   ============================================================ */
+.chips.gk { margin: 5px 0 1px; }
+.chips.gk .chip { min-height: 24px; font-size: 11.5px; padding: 0 6px; }
+.dock.k-goal .dk-letter { color: var(--acc-t); }
+.dock.k-goal .dk-edge::before { background: repeating-linear-gradient(-45deg, var(--acc) 0 2px, transparent 2px 7px); opacity: .7; }
+.dock.k-goal .dk-well { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 45%, var(--ink4)); }
+.dock.k-goal .dk-in { font-weight: 700; }
+.dock.k-goal .dk-tok { color: var(--acc-t); }
+.dk-pre.gpre { border-left-color: var(--acc); }
+.dk-pre.gpre p { color: var(--fg); }
+
+/* ============================================================
+   5. 详情栏：目标页
+   ============================================================ */
+.gcard { position: relative; background: var(--ink2); box-shadow: inset 0 0 0 1px var(--ink4); }
+.gcard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--fg3); }
+.gcard.run::before { background: var(--acc); }
+.gcard p { margin: 0; padding: 11px 14px 9px 16px; font-size: 13.5px; font-weight: 700; line-height: 1.7; color: var(--fg); white-space: pre-wrap; }
+.gcard-f { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 6px 12px 7px 16px; border-top: 1px solid var(--ink4); font-size: 11.5px; color: var(--fg2); }
+.gcard-f .link { color: var(--fg); min-height: 24px; }
+.gcard-f .link.k { color: var(--warn-t); }
+.gcard-f .sp { flex: 1; }
+.gcard-h { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0 16px; font-size: 11px; color: var(--fg2); }
+.gcard p.sub { padding-top: 0; padding-bottom: 4px; font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--fg2); }
+.gcard p.sub::before { content: "· "; color: var(--fg3); }
+.gcard.k-done::before { background: var(--fg); }
+.gcard.k-blocked::before { background: var(--acc); }
+.gcard.k-error::before { background: var(--warn); }
+
+.gsteps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.gsteps li { position: relative; display: grid; grid-template-columns: 22px 12px minmax(0, 1fr) auto; align-items: center; column-gap: 9px; min-height: 30px; padding: 4px 10px 4px 10px; background: var(--ink2); font-size: 12.5px; color: var(--fg2); }
+.gsteps li .mono { font-size: 10.5px; color: var(--fg3); text-align: right; }
+.gsteps li i { width: 10px; height: 10px; box-shadow: inset 0 0 0 1.5px var(--fg3); }
+.gsteps li.ok { color: var(--fg); }
+.gsteps li.ok i { background: var(--acc); box-shadow: none; }
+.gsteps li.now { background: var(--ink3); color: var(--fg); font-weight: 800; box-shadow: inset 3px 0 0 var(--acc); }
+.gsteps li.now i { background: repeating-linear-gradient(-45deg, var(--acc) 0 1.5px, transparent 1.5px 4px); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.gsteps li .t { min-width: 0; overflow-wrap: anywhere; }
+.gsteps li .w { font-family: var(--mono); font-size: 10.5px; color: var(--fg3); white-space: nowrap; }
+.gsteps li.now .w { color: var(--acc-t); }
+.gresumes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.gresumes li { display: grid; grid-template-columns: 34px 52px minmax(0, 1fr); align-items: center; column-gap: 8px; min-height: 26px; padding: 3px 10px; background: var(--ink2); font-size: 12px; color: var(--fg); }
+.gresumes li .num { font-size: 17px; color: var(--fg2); }
+.gresumes li .mono { font-size: 10.5px; color: var(--fg3); }
+.gresumes li.none { color: var(--fg3); background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--fg) 3.5%, transparent) 0 1.5px, transparent 1.5px 6px), var(--ink1); }
+.gmeter { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--fg2); }
+.gmeter .seg { display: inline-flex; gap: 2px; }
+.gmeter .seg i { width: 16px; height: 6px; background: var(--ink4); }
+.gmeter .seg i.on { background: var(--fg2); }
+.gmeter.hot .seg i.on { background: var(--acc); }
+.grules { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 12px; line-height: 1.55; color: var(--fg2); }
+.grules li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+.grules li b { color: var(--fg); font-weight: 800; }
+.gempty { display: flex; flex-direction: column; gap: 12px; padding: 4px 0; }
+.gempty h3 { font-size: 20px; font-weight: 900; line-height: 1.3; }
+.gempty p { font-size: 12.5px; line-height: 1.7; color: var(--fg2); }
+
+
+/* 真界面比实样多的几处 */
+.goalset .lh-fork { margin-left: 0; }
+.ge-lead { white-space: pre-line; overflow-wrap: anywhere; }
+.gb-text[aria-expanded="true"] { white-space: pre-line; overflow-wrap: anywhere; }
+.gb-text { max-width: 100%; overflow-wrap: anywhere; }
+.gkey[disabled] { opacity: .5; cursor: default; }
+.gcard-f .link.k { color: var(--warn-t); }
+.td-all li.todo { color: var(--fg2); }
+.goalsub { color: var(--fg2); }
+.row[aria-current] .goalsub { color: var(--ink-2); }
