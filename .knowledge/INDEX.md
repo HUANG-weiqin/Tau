@@ -29,7 +29,7 @@
 | 改预设的格式和读取规则 | [设计稿第 2 节](../docs/design/mvp.md#2-预设) |
 | v2 为什么这样设计、冻结了什么、每个原语为什么在内核 | [kb-contract.md](kb-contract.md)、[D47](kb-decisions.md#d47-v2-的来由六个缺口和-v1v2-的对照) |
 | 管理运行环境：重启、查库、备份恢复、清理、排错 | [运维入口](kb-ops.md) → [运维步骤](kb-ops-guide.md) |
-| 下一步做什么 | [目标执行清单](../docs/plan/goal-checklist.md)（进行中，D123：目标和步骤清单）；[任务执行清单](../docs/plan/jobs-checklist.md)（D117）；[v2 执行清单](../docs/plan/kernel-v2-checklist.md)已完成 |
+| 下一步做什么 | [目标执行清单](../docs/plan/goal-checklist.md)（已上线，剩真模型验收，D123：目标和步骤清单）；[任务执行清单](../docs/plan/jobs-checklist.md)（D117）；[v2 执行清单](../docs/plan/kernel-v2-checklist.md)已完成 |
 | 目标、步骤清单、自动续跑 | [D123](kb-decisions.md#d123-目标和步骤清单弱模型做到自己结束为止)（为什么、每种结束）、[kb-extras 的目标](kb-extras.md#目标d123)（文件、工具、续跑循环）、[界面设计稿 5.5](../docs/design/gui.md#55-目标) |
 
 ## 每类事实由谁负责
